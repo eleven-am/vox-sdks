@@ -16,7 +16,7 @@ pub(crate) const EVENT_BACKLOG: usize = 4096;
 pub(crate) trait Incoming {
     fn conversation_event(&mut self) -> Option<&mut Event>;
 
-    fn ends_the_call(&self) -> bool;
+    fn end_detail(&self) -> Option<&str>;
 }
 
 impl Incoming for Event {
@@ -24,8 +24,8 @@ impl Incoming for Event {
         Some(self)
     }
 
-    fn ends_the_call(&self) -> bool {
-        false
+    fn end_detail(&self) -> Option<&str> {
+        None
     }
 }
 
@@ -98,16 +98,20 @@ impl<Message, Item: Incoming> Reader<Message, Item> {
             if let Some(event) = item.as_mut().ok().and_then(Incoming::conversation_event) {
                 self.pending.observe(event);
             }
-            if item.as_ref().is_ok_and(Incoming::ends_the_call) {
-                self.pending.close(CloseReason::Ended);
-            }
             let failed = item.as_ref().err().cloned();
             if let Some(Error::Closed(why)) = &failed {
                 reason = *why;
             }
-            if matches!(self.queue.try_send(item), Err(TrySendError::Full(_))) {
-                reason = CloseReason::ConsumerStalled;
-                break;
+            match self.queue.try_reserve() {
+                Ok(slot) => {
+                    self.record_terminal(&item, reason);
+                    slot.send(item);
+                }
+                Err(TrySendError::Full(())) => {
+                    reason = CloseReason::ConsumerStalled;
+                    break;
+                }
+                Err(TrySendError::Closed(())) => self.record_terminal(&item, reason),
             }
             if failed.is_some() {
                 failure = failed;
@@ -115,6 +119,17 @@ impl<Message, Item: Incoming> Reader<Message, Item> {
             }
         }
         self.pending.close_with(reason, failure);
+    }
+
+    fn record_terminal(&self, item: &Result<Item>, reason: CloseReason) {
+        match item {
+            Ok(event) => {
+                if let Some(detail) = event.end_detail() {
+                    self.pending.close_by_event(detail);
+                }
+            }
+            Err(error) => self.pending.close_with(reason, Some(error.clone())),
+        }
     }
 
     async fn next_message(&mut self) -> Option<std::result::Result<Message, Status>> {

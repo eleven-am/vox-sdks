@@ -143,6 +143,14 @@ impl RtcCall {
         self.link.pending().closed().is_some()
     }
 
+    pub(crate) fn ending_failure(&self) -> Option<Error> {
+        self.link.pending().ending_failure()
+    }
+
+    pub(crate) fn ending_detail(&self) -> Option<String> {
+        self.link.pending().ending_detail()
+    }
+
     pub(crate) async fn reader_caught_up(&self) {
         self.link.pending().reader_caught_up().await;
     }

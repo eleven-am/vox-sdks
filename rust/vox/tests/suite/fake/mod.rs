@@ -32,8 +32,7 @@ pub const MALFORMED_SESSION_ID: &str = "sess-malformed";
 pub enum Expiry {
     #[default]
     Never,
-    OnUpdateAfterDelay,
-    OnUpdateAtOnce,
+    OnUpdate(std::time::Duration),
     AfterAttachAtOnce,
 }
 

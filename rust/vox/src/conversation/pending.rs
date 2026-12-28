@@ -69,6 +69,7 @@ impl Default for ReaderProgress {
 struct StartState {
     closed: Option<CloseReason>,
     failure: Option<Error>,
+    end_detail: Option<String>,
     next_ticket: u64,
     waiting: HashMap<String, Waiter>,
     configuring: Option<Configuring>,
@@ -204,15 +205,32 @@ impl PendingStarts {
     }
 
     pub(crate) fn close_with(&self, reason: CloseReason, failure: Option<Error>) {
+        self.finish(reason, failure, None);
+    }
+
+    pub(crate) fn close_by_event(&self, detail: &str) {
+        self.finish(CloseReason::Ended, None, Some(detail.to_owned()));
+    }
+
+    fn finish(&self, reason: CloseReason, failure: Option<Error>, detail: Option<String>) {
         let mut state = self.state();
         if state.closed.is_none() {
             state.closed = Some(reason);
             state.failure = failure;
+            state.end_detail = detail;
         }
         state.waiting.clear();
         state.configuring = None;
         drop(state);
         self.reader_is_idle(true);
+    }
+
+    pub(crate) fn ending_failure(&self) -> Option<Error> {
+        self.state().failure.clone()
+    }
+
+    pub(crate) fn ending_detail(&self) -> Option<String> {
+        self.state().end_detail.clone()
     }
 
     fn terminal_error(&self) -> Error {

@@ -196,8 +196,7 @@ async fn serve_control(
     let Some(msg) = message.msg else { return true };
     if matches!(msg, Msg::SessionUpdate(_)) {
         match log.expiry() {
-            Expiry::OnUpdateAfterDelay => return expire(sender, EXPIRY_END_DELAY).await,
-            Expiry::OnUpdateAtOnce => return expire(sender, std::time::Duration::ZERO).await,
+            Expiry::OnUpdate(end_delay) => return expire(sender, end_delay).await,
             Expiry::Never | Expiry::AfterAttachAtOnce => {}
         }
     }

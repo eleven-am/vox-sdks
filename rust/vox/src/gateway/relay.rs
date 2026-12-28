@@ -60,7 +60,7 @@ pub(super) async fn serve(
         }
     };
     if admitted.ended || call.has_ended() {
-        end_before_ready(&state, &mut browser, &call, &admitted.held).await;
+        end_before_ready(&state, &mut browser, &call).await;
         return;
     }
     let ready = wire::ready_data(&bootstrap);
@@ -82,29 +82,19 @@ pub(super) async fn serve(
     relay.run(receiver, events, shutdown).await;
 }
 
-async fn end_before_ready(
-    state: &GatewayState,
-    browser: &mut Browser,
-    call: &RtcCall,
-    held: &[Result<RtcEvent>],
-) {
-    let reason = ending_reason(state, held);
+async fn end_before_ready(state: &GatewayState, browser: &mut Browser, call: &RtcCall) {
+    let reason = ending_reason(state, call);
     browser.close(CLOSE_INTERNAL_ERROR, &reason).await;
     call.close(&reason).await;
 }
 
-fn ending_reason(state: &GatewayState, held: &[Result<RtcEvent>]) -> String {
-    for item in held {
-        match item {
-            Err(error) => {
-                state.report(error);
-                return error.to_string();
-            }
-            Ok(RtcEvent::Closed { reason }) => return reason.clone(),
-            Ok(_) => {}
-        }
+fn ending_reason(state: &GatewayState, call: &RtcCall) -> String {
+    if let Some(error) = call.ending_failure() {
+        state.report(&error);
+        return error.to_string();
     }
-    REASON_VOX_ENDED.to_owned()
+    call.ending_detail()
+        .unwrap_or_else(|| REASON_VOX_ENDED.to_owned())
 }
 
 async fn start_session(

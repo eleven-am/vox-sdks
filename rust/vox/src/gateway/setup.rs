@@ -63,7 +63,6 @@ pub(super) async fn configure(
     call: &Arc<RtcCall>,
     events: &mut RtcEvents,
 ) -> std::result::Result<Admitted, BoxError> {
-    let hooked = state.options.on_session.is_some();
     call.reader_caught_up().await;
     let already_ended = call.has_ended();
     let (mut tee, mut running) = match &state.options.on_session {
@@ -88,7 +87,7 @@ pub(super) async fn configure(
         tokio::select! {
             outcome = &mut running, if !finished => {
                 finished = true;
-                rejected_by_end = refusal_is_the_end(outcome, hooked, call)?;
+                rejected_by_end = refusal_is_the_end(outcome, call)?;
             }
             item = events.next() => {
                 let ended = match item {
@@ -109,15 +108,20 @@ async fn ended_once_caught_up(call: &RtcCall) -> bool {
     call.has_ended()
 }
 
+fn is_end(error: &Error) -> bool {
+    matches!(error, Error::Closed(_))
+}
+
 fn refusal_is_the_end(
     outcome: std::result::Result<(), BoxError>,
-    hooked: bool,
     call: &RtcCall,
 ) -> std::result::Result<bool, BoxError> {
     match outcome {
         Ok(()) => Ok(false),
-        Err(failure) if hooked || !call.has_ended() => Err(failure),
-        Err(_) => Ok(true),
+        Err(failure) if call.has_ended() && failure.downcast_ref::<Error>().is_some_and(is_end) => {
+            Ok(true)
+        }
+        Err(failure) => Err(failure),
     }
 }
 
@@ -129,10 +133,10 @@ fn hold(
     if held.len() >= EVENT_BACKLOG {
         return Err(SETUP_OVERFLOW.into());
     }
-    let failed = item.is_err();
+    let terminal = matches!(&item, Err(_) | Ok(RtcEvent::Closed { .. }));
     tee.deliver(&item);
     held.push(item);
-    Ok(failed)
+    Ok(terminal)
 }
 
 type Running = BoxFuture<'static, std::result::Result<(), BoxError>>;

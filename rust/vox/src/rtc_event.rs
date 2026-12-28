@@ -162,8 +162,11 @@ impl crate::conversation::pump::Incoming for RtcEvent {
         }
     }
 
-    fn ends_the_call(&self) -> bool {
-        matches!(self, Self::Closed { .. })
+    fn end_detail(&self) -> Option<&str> {
+        match self {
+            Self::Closed { reason } => Some(reason),
+            _ => None,
+        }
     }
 }
 

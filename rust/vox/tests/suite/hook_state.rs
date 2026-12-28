@@ -4,6 +4,7 @@ use eleven_vox::{ConversationCommands, GatewayOptions, GatewaySession, SessionCo
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
@@ -180,7 +181,8 @@ async fn no_ready_follows_a_closed_event_even_before_the_stream_ends() {
 #[tokio::test]
 async fn the_default_path_reports_the_closed_reason_and_never_sends_ready() {
     let vox = start().await;
-    vox.log.set_expiry(Expiry::OnUpdateAfterDelay);
+    vox.log
+        .set_expiry(Expiry::OnUpdate(Duration::from_millis(300)));
     let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
     let mut socket = browser(&url).await;
     let ended = ended(&mut socket).await;
@@ -200,7 +202,8 @@ async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxErr
 #[tokio::test]
 async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
     let vox = start().await;
-    vox.log.set_expiry(Expiry::OnUpdateAfterDelay);
+    vox.log
+        .set_expiry(Expiry::OnUpdate(Duration::from_millis(300)));
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: Some(hook),
@@ -230,7 +233,7 @@ async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
 
 async fn expired_run(hooked: bool) -> Ended {
     let vox = start().await;
-    vox.log.set_expiry(Expiry::OnUpdateAtOnce);
+    vox.log.set_expiry(Expiry::OnUpdate(Duration::ZERO));
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: hooked.then_some(hook),
@@ -331,5 +334,95 @@ async fn the_hook_does_not_start_for_a_call_that_ended_after_attach() {
     assert_eq!(
         starts, 0,
         "input: Closed and EOF right after attach, 30 runs; got {starts} hook starts, want 0"
+    );
+}
+
+const TRANSPORT_HELD_OPEN: Duration = Duration::from_secs(5);
+
+async fn run_with_transport_held_open(hooked: bool) -> (Ended, Duration) {
+    let vox = start().await;
+    vox.log.set_expiry(Expiry::OnUpdate(TRANSPORT_HELD_OPEN));
+    let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
+    let options = GatewayOptions {
+        on_session: hooked.then_some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let started = std::time::Instant::now();
+    let ended = ended(&mut socket).await;
+    (ended, started.elapsed())
+}
+
+#[tokio::test]
+async fn a_typed_closed_ends_a_hung_hook_while_the_transport_stays_open() {
+    let (ended, elapsed) = run_with_transport_held_open(true).await;
+    assert_eq!(
+        (
+            ended.kinds,
+            ended.reason.as_str(),
+            elapsed < Duration::from_secs(1)
+        ),
+        (Vec::<String>::new(), "expired", true),
+        "input: Closed(expired), transport held open {TRANSPORT_HELD_OPEN:?}, hook pending; got close after {elapsed:?}, want no frames, expired, under 1 s"
+    );
+}
+
+#[tokio::test]
+async fn a_typed_closed_ends_the_default_path_while_the_transport_stays_open() {
+    let (ended, elapsed) = run_with_transport_held_open(false).await;
+    assert_eq!(
+        (
+            ended.kinds,
+            ended.reason.as_str(),
+            elapsed < Duration::from_secs(1)
+        ),
+        (Vec::<String>::new(), "expired", true),
+        "input: Closed(expired), transport held open {TRANSPORT_HELD_OPEN:?}, no hook; got close after {elapsed:?}, want no frames, expired, under 1 s"
+    );
+}
+
+async fn propagate_configure_failure(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    session.call.configure(SessionConfig::default()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hook_that_propagates_the_failure_of_an_expired_call_reports_the_expiry() {
+    let vox = start().await;
+    vox.log
+        .set_expiry(Expiry::OnUpdate(Duration::from_millis(300)));
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|session| Box::pin(propagate_configure_failure(session)));
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let ended = ended(&mut socket).await;
+    assert_eq!(
+        (ended.kinds, ended.reason.as_str()),
+        (Vec::<String>::new(), "expired"),
+        "input: hook returns configure's failure with ? after Closed(expired); want no frames and reason expired"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_the_hook_returned_before_any_end_still_wins() {
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|_session| Box::pin(async { Err("not allowed".into()) }));
+    let vox = start().await;
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let ended = ended(&mut socket).await;
+    assert_eq!(
+        (ended.kinds, ended.reason.as_str()),
+        (vec!["gateway.error".to_owned()], "not allowed"),
+        "input: hook refuses with 'not allowed' on a live call; want gateway.error and that reason"
     );
 }
