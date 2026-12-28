@@ -1,6 +1,6 @@
 # ElevenVox
 
-Elixir gRPC client for Vox. Requires Elixir 1.19.5 or later in the 1.x series. CI tests Elixir 1.20.5 with Erlang/OTP 29.1.3, and the minimum, Elixir 1.19.5 with OTP 28. Add `{:eleven_vox, "~> 0.1.0"}` once available on Hex. Use a confidential backend for remote calls. Each RPC requests a fresh raw token. The provider may return a Task, a token, `{:ok, token}` or `{:error, cause}`. Only loopback allows an omitted provider.
+Elixir gRPC client for Vox. Requires Elixir 1.19.5 or later in the 1.x series. CI tests the minimum Elixir and the pinned current release. Add `{:eleven_vox, "~> 0.1.0"}` once available on Hex. Use a confidential backend for remote calls. Each RPC requests a fresh raw token. The provider may return a Task, a token, `{:ok, token}` or `{:error, cause}`. Only loopback allows an omitted provider.
 
 ```elixir
 alias ElevenVox, as: V
