@@ -439,3 +439,50 @@ test("a second configure waits for the first one's answer, and a response error 
     speechContext: true,
   });
 });
+
+test("a configure that timed out keeps its slot until Vox answers it, so a late answer never completes the next one", async () => {
+  for (const lateAnswer of [
+    { conversation: { session_created: {} } },
+    {
+      conversation: {
+        error: { code: "command_invalid", message: "unknown voice", recoverable: true },
+      },
+    },
+  ]) {
+    const updates: unknown[] = [];
+    serveAttach((message) => {
+      if (memberOf(message) === "session_update") updates.push(message["session_update"]);
+    });
+    const call = await attached();
+    await expectVoxError(
+      "first update",
+      "no answer within 50 ms",
+      () => call.configure({ includeWordTimestamps: true }, { timeoutMs: 50 }),
+      { kind: "timeout", what: "session update" },
+    );
+    let secondSettled = false;
+    const second = call.configure({ speechContext: true }).then(
+      () => void (secondSettled = true),
+      () => void (secondSettled = true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expectEqual("second update sent early", "first still unanswered", updates.length, 1);
+    stream.send(lateAnswer);
+    await until("second update sent after the late answer", () => updates.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expectEqual(
+      "second settled by the late answer",
+      "late answer for the first",
+      secondSettled,
+      false,
+    );
+    stream.send({ conversation: { session_created: {} } });
+    await second;
+    expectEqual("recognition", "second update applied last", call.recognition, {
+      includeWordTimestamps: false,
+      speechContext: true,
+    });
+    client.close();
+    client = new Client({ endpoint: fake.endpoint, tokenSource: () => Promise.resolve("tok") });
+  }
+});

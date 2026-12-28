@@ -23,7 +23,8 @@ export interface EventWait<Outcome> {
 
 /** How long to wait and what to call the wait in a timeout error. */
 export interface EventWaitOptions {
-  readonly timeoutMs: number;
+  /** The longest to wait, in milliseconds; omitted waits until the event or the end of the stream. */
+  readonly timeoutMs?: number;
   readonly what: string;
   /** The response generation the wait is for, carried on a timeout error. */
   readonly generationId?: string;
@@ -54,10 +55,13 @@ export function awaitEvent<Event, Outcome>(
   let settlement: Settlement<Outcome> | undefined;
   let deliver: (() => void) | undefined;
   const subscription: { stop?: Unsubscribe } = {};
-  const timer = setTimeout(
-    () => settle({ ok: false, failure: timeoutError(options.what, options.generationId) }),
-    options.timeoutMs,
-  );
+  const timer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(
+          () => settle({ ok: false, failure: timeoutError(options.what, options.generationId) }),
+          options.timeoutMs,
+        );
   const release = (): void => {
     clearTimeout(timer);
     subscription.stop?.();

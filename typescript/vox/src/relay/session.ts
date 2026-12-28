@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { WebSocket, type RawData } from "ws";
+import type { VoxError } from "../errors.js";
 import type { JsonObject } from "../json.js";
 import type { RecognitionOptions } from "../conversation/api.js";
 import type { RtcBootstrap } from "../rtc/bootstrap.js";
@@ -108,6 +109,7 @@ export class RelaySession {
   #phase: Phase = { kind: "ending" };
   #pendingOfferId: string | undefined;
   #generatedOffer = false;
+  #upstreamEnd: { readonly failure: VoxError | undefined } | undefined;
   #closing: Promise<void> | undefined;
   readonly #closed: Promise<void>;
   #markClosed: () => void = () => undefined;
@@ -149,6 +151,12 @@ export class RelaySession {
     const held: HeldTraffic = { events: [], messages: [] };
     const starting: StartingPhase = { kind: "starting", held };
     this.#phase = starting;
+    this.#call.observe({
+      event: () => undefined,
+      end: (failure) => {
+        this.#upstreamEnd = { failure };
+      },
+    });
     void this.#pump();
     this.#connection.socket.on("message", (raw) => void this.#onMessage(raw));
     const settled = await Promise.race([setup, this.#closed]);
@@ -165,6 +173,11 @@ export class RelaySession {
     }
     if (starting.requested !== undefined) {
       await this.#terminate(starting.requested.reason, starting.requested.socketCode);
+      return;
+    }
+    if (this.#upstreamEnd !== undefined) {
+      const reason = this.#upstreamEnd.failure ? "control_stream_failed" : "control_stream_ended";
+      await this.#terminate(reason, CloseCode.normal);
       return;
     }
     this.#phase = { kind: "ready" };

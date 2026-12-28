@@ -17,6 +17,8 @@ import { encodeCommand } from "./encode.js";
 import type { ConversationEvent } from "./events.js";
 
 const DEFAULT_SESSION_TIMEOUT_MS = 5_000;
+const BYTES_PER_SAMPLE = 2;
+const MAX_CHUNKS_PER_SECOND = 5;
 
 type ConverseCall = DuplexCall<WireConverseClientMessage, WireConverseServerMessage>;
 
@@ -39,7 +41,7 @@ export class Conversation extends ConversationApi<ConversationEvent> {
    * @param config - The settings the session was opened with.
    */
   constructor(call: ConverseCall, events: EventStream<ConversationEvent>, config: SessionConfig) {
-    super(events, call, recognitionOf(config));
+    super(events, call, recognitionOf(config), config.sampleRate || undefined);
     this.#call = call;
   }
 
@@ -48,12 +50,30 @@ export class Conversation extends ConversationApi<ConversationEvent> {
    *
    * @param pcm16 - Little-endian 16-bit mono PCM, after echo cancellation.
    * @param sampleRate - Overrides the session sample rate for this chunk (8000 to 48000 Hz).
-   * @throws {RangeError} When `sampleRate` is not an integer from 8000 to 48000.
+   * @throws {RangeError} When `sampleRate` is not an integer from 8000 to 48000 or differs from
+   *   the session rate, or the chunk is empty, ends inside a sample or is longer than 200 ms.
    * @throws {VoxError} `closed` when the call has ended.
    * @returns Resolves when the transport has accepted the audio.
    */
   async sendAudio(pcm16: Uint8Array, sampleRate?: number): Promise<void> {
-    await this.#call.write({ audio_append: { pcm16, sample_rate: pcmSampleRate(sampleRate) } });
+    const rate = pcmSampleRate(sampleRate);
+    this.#checkChunk(pcm16, rate);
+    await this.#call.write({ audio_append: { pcm16, sample_rate: rate } });
+  }
+
+  #checkChunk(pcm16: Uint8Array, rate: number): void {
+    const sessionRate = this.sessionSampleRate;
+    if (rate !== 0 && rate !== sessionRate) {
+      throw new RangeError(
+        `PCM sampleRate ${String(rate)} must match the session rate ${String(sessionRate)}`,
+      );
+    }
+    const longest = (sessionRate * BYTES_PER_SAMPLE) / MAX_CHUNKS_PER_SECOND;
+    if (pcm16.length === 0 || pcm16.length % BYTES_PER_SAMPLE !== 0 || pcm16.length > longest) {
+      throw new RangeError(
+        `PCM must be complete 16-bit samples, 1 to ${String(longest)} bytes (200 ms), got ${String(pcm16.length)}`,
+      );
+    }
   }
 
   /**

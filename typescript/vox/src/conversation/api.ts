@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rejectedError } from "../errors.js";
+import { rejectedError, timeoutError } from "../errors.js";
 import { awaitEvent, type WaitOptions } from "../await-event.js";
 import type { Drainable } from "../duplex.js";
 import type { EventObserver, EventStream, Observable, Unsubscribe } from "../event-stream.js";
@@ -13,6 +13,9 @@ import type { ConversationEvent, ErrorCode, ResponseOutput } from "./events.js";
 
 const DEFAULT_START_TIMEOUT_MS = 10_000;
 const DEFAULT_CONFIGURE_TIMEOUT_MS = 5_000;
+
+/** The session sample rate Vox uses when none is configured. */
+const DEFAULT_SESSION_SAMPLE_RATE_HZ = 16_000;
 
 /** How long closing a call waits for Vox to end the stream before cancelling it. */
 const CLOSE_TIMEOUT_MS = 5_000;
@@ -92,6 +95,7 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
   readonly #ending: Drainable;
   #closing: Promise<void> | undefined;
   #recognition: RecognitionOptions;
+  #sampleRate: number;
   #configureTail: Promise<void> = Promise.resolve();
 
   /**
@@ -100,15 +104,18 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
    * @param stream - The events of the call.
    * @param ending - The call, for half-closing and waiting on it.
    * @param recognition - The recognition options the call was opened with.
+   * @param sampleRate - The session sample rate the call was opened with.
    */
   protected constructor(
     stream: EventStream<Event>,
     ending: Drainable,
     recognition: RecognitionOptions = NO_RECOGNITION,
+    sampleRate: number = DEFAULT_SESSION_SAMPLE_RATE_HZ,
   ) {
     this.#stream = stream;
     this.#ending = ending;
     this.#recognition = recognition;
+    this.#sampleRate = sampleRate;
   }
 
   /** Sends one command; rejects with `closed` once the call has ended. */
@@ -155,6 +162,11 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
     return this.#closing;
   }
 
+  /** The sample rate of the latest session Vox applied. */
+  protected get sessionSampleRate(): number {
+    return this.#sampleRate;
+  }
+
   /** The recognition options of the latest configuration Vox applied; both off before one. */
   get recognition(): RecognitionOptions {
     return this.#recognition;
@@ -174,31 +186,57 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
    * @returns Resolves when Vox has applied the settings.
    */
   configure(config: SessionConfig, options: WaitOptions = {}): Promise<void> {
-    const applied = this.#configureTail.then(() => this.#applyConfiguration(config, options));
-    this.#configureTail = applied.catch(() => undefined);
-    return applied;
+    const previous = this.#configureTail;
+    let release: () => void = () => undefined;
+    this.#configureTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return previous.then(() => this.#applyConfiguration(config, options, release));
   }
 
-  async #applyConfiguration(config: SessionConfig, options: WaitOptions): Promise<void> {
+  /**
+   * Sends one update and waits for its answer. The slot behind this update is released
+   * only when Vox answers it, the call ends, or the update was never sent, so a late answer
+   * can never complete the next update, even after the caller's timeout.
+   *
+   * @param config - The settings to send.
+   * @param options - The wait options of the caller.
+   * @param release - Frees the slot for the next update.
+   */
+  async #applyConfiguration(
+    config: SessionConfig,
+    options: WaitOptions,
+    release: () => void,
+  ): Promise<void> {
     const wait = awaitEvent(
       this.conversationEvents(),
       (event) => this.#answerToConfiguration(event, config),
-      { timeoutMs: options.timeoutMs ?? DEFAULT_CONFIGURE_TIMEOUT_MS, what: "session update" },
+      { what: "session update" },
     );
-    const written = this.send({ type: "configure", config });
     const answered = wait.outcome();
-    try {
-      await Promise.race([written, answered]);
-    } catch (failure) {
+    void answered.then(release, release);
+    const written = this.send({ type: "configure", config }).catch((failure: unknown) => {
       wait.dispose();
+      release();
       throw failure;
+    });
+    const timeoutMs = options.timeoutMs ?? DEFAULT_CONFIGURE_TIMEOUT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(timeoutError("session update")), timeoutMs);
+    });
+    try {
+      await Promise.race([written, answered, expired]);
+      await Promise.race([answered, expired]);
+    } finally {
+      clearTimeout(timer);
     }
-    await answered;
   }
 
   #answerToConfiguration(event: ConversationEvent, config: SessionConfig): true | undefined {
     if (event.type === "session_created") {
       this.#recognition = recognitionOf(config);
+      if (event.sampleRate !== 0) this.#sampleRate = event.sampleRate;
       return true;
     }
     if (event.type === "error" && event.generationId === undefined) {

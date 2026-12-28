@@ -286,3 +286,27 @@ test("each session.created carries the flags of the configuration Vox applied; a
     [["a", true, false], "error", ["b", false, true]],
   );
 });
+
+test("two applied configurations during one hook stamp each session.created with its own", async () => {
+  harness = await startRelay({
+    onSession: async (_request, call) => {
+      await call.configure({ includeWordTimestamps: true });
+      await call.configure({ speechContext: true });
+    },
+  });
+  const browser = await connect(harness);
+  await browser.next("gateway.ready");
+  const frames = [await browser.next("first"), await browser.next("second")];
+  expectEqual(
+    "flags per session.created",
+    "words-only then context-only",
+    frames.map((frame) => {
+      const session = frame.payload["session"] as Record<string, unknown>;
+      return [frame.type, session["include_word_timestamps"], session["speech_context"]];
+    }),
+    [
+      ["session.created", true, false],
+      ["session.created", false, true],
+    ],
+  );
+});

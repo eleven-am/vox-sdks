@@ -294,3 +294,38 @@ test("a buffer overflow while the hook never settles still closes the session an
     [{ code: 1011, reason: "session_setup_buffer_overflow" }, ["session_setup_buffer_overflow"]],
   );
 });
+
+test("a hook that watches the call to its end, and an early upstream failure, never see gateway.ready", async () => {
+  for (const [name, end, reason] of [
+    ["upstream EOF", (vox: { end(): void }) => vox.end(), "control_stream_ended"],
+    [
+      "upstream failure",
+      (vox: { fail(code: number, details: string): void }) => vox.fail(14, "vox restarting"),
+      "control_stream_failed",
+    ],
+  ] as const) {
+    let hookRunning = false;
+    const closed: string[] = [];
+    harness = await startRelay({
+      onSession: (_request, call) => {
+        hookRunning = true;
+        return new Promise<void>((resolve) => {
+          call.observe({ event: () => undefined, end: () => resolve() });
+        });
+      },
+      onSessionClosed: (context) => void closed.push(context.reason),
+    });
+    const browser = await connect(harness);
+    await until("hook is running", () => hookRunning);
+    end(harness.vox as never);
+    const outcome = await browser.closed;
+    expectEqual(
+      name,
+      "hook returns when the call ends",
+      [browser.frames.map((frame) => frame.type), outcome.code, closed],
+      [[], 1000, [reason]],
+    );
+    await harness.stop();
+    harness = undefined;
+  }
+});

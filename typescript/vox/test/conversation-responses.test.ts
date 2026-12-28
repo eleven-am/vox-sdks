@@ -29,7 +29,7 @@ test("commands map to their wire messages", async () => {
   await conversation.commit("g1");
   await conversation.cancel("g1");
   await conversation.cancel();
-  await conversation.sendAudio(new Uint8Array([1, 0, 2, 0]), 8000);
+  await conversation.sendAudio(new Uint8Array([1, 0, 2, 0]), 16000);
   await until("seven client messages", () => rig.stream.received.length >= 8);
   const [, ...commands] = rig.stream.received.map((message) => {
     const member = memberOf(message);
@@ -75,7 +75,7 @@ test("commands map to their wire messages", async () => {
     "audio",
     "sendAudio",
     [commands[6]?.[0], Array.from(audio.pcm16), audio.sample_rate],
-    ["audio_append", [1, 0, 2, 0], 8000],
+    ["audio_append", [1, 0, 2, 0], 16000],
   );
 });
 
@@ -314,4 +314,29 @@ test("configure rejects an out-of-range session sample rate with a RangeError", 
   );
   await conversation.configure({ sampleRate: 48000 });
   await conversation.configure({ sampleRate: 0 });
+});
+
+test("sendAudio validates PCM like Vox does: complete samples, 1 to 200 ms, the session rate", async () => {
+  const received: string[] = [];
+  rig.serve((message) => void received.push(memberOf(message)));
+  const conversation = await rig.open();
+  const cases: [string, Uint8Array, number | undefined][] = [
+    ["empty", new Uint8Array(0), undefined],
+    ["odd byte count", new Uint8Array(3), undefined],
+    ["over 200 ms at 16 kHz", new Uint8Array(6402), undefined],
+    ["another rate than the session", new Uint8Array(2), 8000],
+  ];
+  for (const [name, pcm, rate] of cases) {
+    await assert.rejects(
+      () => conversation.sendAudio(pcm, rate),
+      RangeError,
+      `input: ${name}, want RangeError`,
+    );
+  }
+  await conversation.sendAudio(new Uint8Array(6400), 16000);
+  await conversation.sendAudio(new Uint8Array(2));
+  await until(
+    "valid chunks reach Vox",
+    () => received.filter((m) => m === "audio_append").length === 2,
+  );
 });
