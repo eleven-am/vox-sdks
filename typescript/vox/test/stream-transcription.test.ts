@@ -197,7 +197,40 @@ test("sendOpus rejects what Vox rejects: an empty or oversize packet, a rate, a 
     );
   }
   await session.input.sendOpus(new Uint8Array(1275), 8000, 2);
-  await until("frame reaches Vox", () => stream.received.length === 2);
+  await session.input.sendOpus(new Uint8Array(10), 0, 1);
+  await session.input.sendOpus(new Uint8Array(10), 48000, 0);
+  await session.input.sendOpus(new Uint8Array(10), 0, 0);
+  await until("frames reach Vox", () => stream.received.length === 5);
+  expectEqual(
+    "opus frames at Vox",
+    "valid frame, then zero rate, zero channels, both zero",
+    stream.received.slice(1).map((message) => {
+      const { sample_rate: rate, channels } = message["opus_frame"] as {
+        sample_rate: number;
+        channels: number;
+      };
+      return [rate, channels];
+    }),
+    [
+      [8000, 2],
+      [48000, 1],
+      [48000, 1],
+      [48000, 1],
+    ],
+  );
+});
+
+test("a configured sample rate of 0 means Vox's default and opens the stream", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  await client.streamTranscription({ sampleRate: 0 });
+  expectEqual(
+    "config at Vox",
+    "sampleRate 0",
+    (stream.received[0]?.["config"] as { sample_rate: number }).sample_rate,
+    0,
+  );
 });
 
 test("a stream config with an out-of-range sample rate is a RangeError and opens nothing", async () => {

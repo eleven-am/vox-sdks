@@ -378,3 +378,19 @@ test("sendClientEvent rejects invalid JSON locally with a TypeError", async () =
     [],
   );
 });
+
+test("a failed configure leaves no recognition options waiting for a session", async () => {
+  serveAttach();
+  const call = await attached();
+  await call.configure({ includeWordTimestamps: true, speechContext: false });
+  await assert.rejects(() => call.configure({ sampleRate: 1 }), RangeError);
+  expectEqual(
+    "recognition options in order",
+    "valid configure, invalid configure",
+    [call.nextSessionRecognition(), call.nextSessionRecognition()],
+    [
+      { includeWordTimestamps: true, speechContext: false },
+      { includeWordTimestamps: false, speechContext: false },
+    ],
+  );
+});

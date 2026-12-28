@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { WebSocket, type RawData } from "ws";
 import type { JsonObject } from "../json.js";
+import { NO_RECOGNITION, type RecognitionOptions } from "../conversation/api.js";
 import type { RtcBootstrap } from "../rtc/bootstrap.js";
 import type { RtcCall } from "../rtc/call.js";
 import type { RtcEvent } from "../rtc/events.js";
@@ -47,8 +48,14 @@ const GENERATED_OFFER_REQUIRES_GENERATION =
 const SETUP_BUFFER_LIMIT = 256;
 const SETUP_BUFFER_OVERFLOW_REASON = "session_setup_buffer_overflow";
 
+/** An event of the call with the recognition options of the configuration it answers. */
+interface StampedEvent {
+  readonly event: RtcEvent;
+  readonly recognition: RecognitionOptions;
+}
+
 interface HeldTraffic {
-  readonly events: RtcEvent[];
+  readonly events: StampedEvent[];
   readonly messages: RawData[];
 }
 
@@ -57,18 +64,18 @@ interface CloseRequest {
   readonly socketCode: number;
 }
 
-/**
- * The session's life: `starting` while the hook runs (traffic is held and a
- * close is only noted), `ready` once the hook accepted, `ending` from the
- * moment teardown begins. Nothing is forwarded or dispatched in any phase but
- * `ready`.
- */
 interface StartingPhase {
   readonly kind: "starting";
   readonly held: HeldTraffic;
   requested?: CloseRequest;
 }
 
+/**
+ * The session's life: `starting` while the hook runs (traffic is held and a
+ * close is only noted), `ready` once the hook accepted, `ending` from the
+ * moment teardown begins. Nothing is forwarded or dispatched in any phase but
+ * `ready`.
+ */
 type Phase = StartingPhase | { readonly kind: "ready" } | { readonly kind: "ending" };
 
 function closeReason(reason: string): string {
@@ -144,8 +151,12 @@ export class RelaySession {
     this.#phase = starting;
     void this.#pump();
     this.#connection.socket.on("message", (raw) => void this.#onMessage(raw));
-    const failure = await setup;
-    if (this.#phase !== starting) return;
+    const settled = await Promise.race([setup, this.#closed]);
+    if (this.#phase !== starting) {
+      await this.#closed;
+      return;
+    }
+    const failure = settled;
     if (failure !== undefined) {
       const refusal = describeFailure(failure);
       this.#send("gateway.error", { message: refusal });
@@ -158,7 +169,7 @@ export class RelaySession {
     }
     this.#phase = { kind: "ready" };
     this.#send("gateway.ready", { session: this.#sessionPayload() });
-    for (const event of held.events) if (this.#isReady()) this.#forward(event);
+    for (const stamped of held.events) if (this.#isReady()) this.#forward(stamped);
     for (const raw of held.messages) if (this.#isReady()) void this.#onMessage(raw);
   }
 
@@ -259,13 +270,16 @@ export class RelaySession {
   }
 
   #receive(event: RtcEvent): void {
-    if (this.#phase.kind === "starting") this.#hold(this.#phase.held.events, event);
-    else if (this.#phase.kind === "ready") this.#forward(event);
+    const recognition =
+      event.type === "session_created" ? this.#call.nextSessionRecognition() : NO_RECOGNITION;
+    if (this.#phase.kind === "starting")
+      this.#hold(this.#phase.held.events, { event, recognition });
+    else if (this.#phase.kind === "ready") this.#forward({ event, recognition });
   }
 
-  #forward(event: RtcEvent): void {
+  #forward({ event, recognition }: StampedEvent): void {
     try {
-      const frame = toBrowserFrame(event, this.#bootstrap.sessionId, this.#call.recognition);
+      const frame = toBrowserFrame(event, this.#bootstrap.sessionId, recognition);
       if (frame === undefined) return;
       const correlates = event.type === "answer" || event.type === "signaling_error";
       const requestId = correlates ? this.#pendingOfferId : undefined;

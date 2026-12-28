@@ -1,5 +1,5 @@
 import { jsonToStruct } from "../json.js";
-import { pcmSampleRate } from "../sample-rate.js";
+import { configuredSampleRate } from "../sample-rate.js";
 import type {
   WireResponseOutput,
   WireSessionUpdate,
@@ -14,7 +14,7 @@ function sessionUpdate(config: SessionConfig): WireSessionUpdate {
     tts_model: config.ttsModel ?? "",
     voice: config.voice ?? "",
     language: config.language ?? "",
-    sample_rate: pcmSampleRate(config.sampleRate),
+    sample_rate: configuredSampleRate(config.sampleRate),
     turn_profile: config.turnProfile ?? "",
     include_word_timestamps: config.includeWordTimestamps ?? false,
     speech_context: config.speechContext ?? false,

@@ -313,4 +313,5 @@ test("configure rejects an out-of-range session sample rate with a RangeError", 
     "input: configure sampleRate 96000, want RangeError",
   );
   await conversation.configure({ sampleRate: 48000 });
+  await conversation.configure({ sampleRate: 0 });
 });

@@ -2,6 +2,17 @@ const MIN_SAMPLE_RATE_HZ = 8000;
 const MAX_SAMPLE_RATE_HZ = 48000;
 
 /**
+ * Checks the sample rate a caller configures for a session or stream.
+ *
+ * @param sampleRate - The rate in Hz, or undefined or 0 for Vox's default.
+ * @returns The wire value: the rate, or 0 for Vox's default.
+ * @throws {RangeError} When the rate is not 0 or an integer from 8000 to 48000.
+ */
+export function configuredSampleRate(sampleRate: number | undefined): number {
+  return sampleRate === undefined || sampleRate === 0 ? 0 : pcmSampleRate(sampleRate);
+}
+
+/**
  * Checks the sample rate a caller gives for one chunk of PCM audio.
  *
  * @param sampleRate - The rate in Hz, or undefined to use the stream's configured rate.

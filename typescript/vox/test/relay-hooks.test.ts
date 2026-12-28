@@ -256,3 +256,41 @@ test("a refusal after the control stream already ended reports the refusal every
     [[{ message: "not allowed" }], { code: 1011, reason: "not allowed" }, ["not allowed"]],
   );
 });
+
+test("a buffer overflow while the hook never settles still closes the session and lets relay.close finish", async () => {
+  let releaseClosedHook: () => void = () => undefined;
+  const closedHookGate = new Promise<void>((resolve) => {
+    releaseClosedHook = resolve;
+  });
+  let hookRunning = false;
+  const closed: string[] = [];
+  harness = await startRelay({
+    onSession: () => {
+      hookRunning = true;
+      return new Promise<void>(() => undefined);
+    },
+    onSessionClosed: async (context) => {
+      closed.push(context.reason);
+      await closedHookGate;
+    },
+  });
+  const browser = await connect(harness);
+  await until("hook is running", () => hookRunning);
+  for (let count = 0; count < 300; count += 1) {
+    harness.vox.send({ conversation: { speech_started: { timestamp_ms: count } } });
+  }
+  await until("teardown reached the closed hook", () => closed.length === 1);
+  let relayClosed = false;
+  const closing = harness.relay.close("test_complete").then(() => void (relayClosed = true));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expectEqual("before the closed hook returns", "overflow, hook pending", relayClosed, false);
+  releaseClosedHook();
+  await closing;
+  const outcome = await browser.closed;
+  expectEqual(
+    "overflow close",
+    "300 events held by a hook that never settles",
+    [outcome, closed],
+    [{ code: 1011, reason: "session_setup_buffer_overflow" }, ["session_setup_buffer_overflow"]],
+  );
+});

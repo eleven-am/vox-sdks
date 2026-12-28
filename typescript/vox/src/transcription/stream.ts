@@ -1,5 +1,5 @@
-import { checkOpusFrame } from "../opus-frame.js";
-import { pcmSampleRate } from "../sample-rate.js";
+import { opusFormat } from "../opus-frame.js";
+import { configuredSampleRate, pcmSampleRate } from "../sample-rate.js";
 import type { WaitOptions } from "../await-event.js";
 import type { DuplexCall } from "../duplex.js";
 import { rejectedError } from "../errors.js";
@@ -47,17 +47,19 @@ export class TranscriptionInput {
    * Sends one Opus frame.
    *
    * @param packet - The Opus packet.
-   * @param sampleRate - The decoded sample rate.
-   * @param channels - The channel count.
+   * @param sampleRate - The decoded sample rate; 0 means 48000.
+   * @param channels - The channel count; 0 means mono.
    * @throws {RangeError} When the packet, rate or channel count is one Vox rejects (see
-   *   {@link checkOpusFrame}).
+   *   {@link opusFormat}).
    * @throws {VoxError} `closed` when the stream has ended or finished.
    * @returns Resolves when the transport has accepted the frame.
    */
   async sendOpus(packet: Uint8Array, sampleRate: number, channels: number): Promise<void> {
-    checkOpusFrame(packet, sampleRate, channels);
-    // eslint-disable-next-line id-denylist -- proto field name
-    await this.#call.write({ opus_frame: { data: packet, sample_rate: sampleRate, channels } });
+    const format = opusFormat(packet, sampleRate, channels);
+    await this.#call.write({
+      // eslint-disable-next-line id-denylist -- proto field name
+      opus_frame: { data: packet, sample_rate: format.sampleRate, channels: format.channels },
+    });
   }
 
   /**
@@ -194,7 +196,7 @@ export async function streamTranscription(
     first: {
       config: {
         language: config.language ?? "",
-        sample_rate: pcmSampleRate(config.sampleRate),
+        sample_rate: configuredSampleRate(config.sampleRate),
         model: config.model ?? "",
         partials: config.partials ?? false,
         partial_window_ms: config.partialWindowMs ?? 0,

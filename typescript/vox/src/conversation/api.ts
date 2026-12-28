@@ -35,11 +35,17 @@ export interface ResponseRejected {
 /** The answer to a response start. */
 export type ResponseStartOutcome = ResponseAccepted | ResponseRejected;
 
-/** The recognition options a call has asked Vox for. */
+/** The recognition options a configuration asked Vox for. */
 export interface RecognitionOptions {
   readonly includeWordTimestamps: boolean;
   readonly speechContext: boolean;
 }
+
+/** The recognition options of a session nobody configured. */
+export const NO_RECOGNITION: RecognitionOptions = {
+  includeWordTimestamps: false,
+  speechContext: false,
+};
 
 /** Options for {@link ConversationApi.speakText}. */
 export interface SpeakOptions extends WaitOptions {
@@ -70,7 +76,7 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
   readonly #stream: EventStream<Event>;
   readonly #ending: Drainable;
   #closing: Promise<void> | undefined;
-  #recognition: RecognitionOptions = { includeWordTimestamps: false, speechContext: false };
+  readonly #expectedSessions: RecognitionOptions[] = [];
 
   /**
    * Wraps an opened call.
@@ -127,25 +133,37 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
     return this.#closing;
   }
 
-  /** The recognition options requested by the latest {@link ConversationApi.configure}; both off before one. */
-  get recognition(): RecognitionOptions {
-    return this.#recognition;
+  /**
+   * Takes the recognition options of the oldest successful {@link ConversationApi.configure}
+   * whose `session_created` has not been taken yet. Call it once per `session_created` event, in
+   * order. Vox answers each configuration with one such event.
+   *
+   * @returns The options, or {@link NO_RECOGNITION} when no configuration is waiting.
+   */
+  nextSessionRecognition(): RecognitionOptions {
+    return this.#expectedSessions.shift() ?? NO_RECOGNITION;
   }
 
   /**
    * Applies session settings.
    *
    * @param config - The settings; omitted fields keep Vox's defaults.
-   * @throws {RangeError} When `config.sampleRate` is not an integer from 8000 to 48000.
+   * @throws {RangeError} When `config.sampleRate` is not 0 or an integer from 8000 to 48000.
    * @throws {VoxError} `closed` when the call has ended.
    * @returns Resolves when the transport has accepted the command.
    */
-  configure(config: SessionConfig): Promise<void> {
-    this.#recognition = {
+  async configure(config: SessionConfig): Promise<void> {
+    const recognition: RecognitionOptions = {
       includeWordTimestamps: config.includeWordTimestamps ?? false,
       speechContext: config.speechContext ?? false,
     };
-    return this.send({ type: "configure", config });
+    this.#expectedSessions.push(recognition);
+    try {
+      await this.send({ type: "configure", config });
+    } catch (failure) {
+      this.#expectedSessions.splice(this.#expectedSessions.indexOf(recognition), 1);
+      throw failure;
+    }
   }
 
   /**

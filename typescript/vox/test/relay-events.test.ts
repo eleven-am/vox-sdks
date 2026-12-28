@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { expectEqual } from "./expect.js";
 import { connect, startRelay, type RelayHarness } from "./relay-harness.js";
@@ -248,5 +249,47 @@ test("a transcript without words has no words field, with words it has them", as
     "empty then one word",
     ["words" in without.payload, withWords.payload["words"]],
     [false, [{ word: "hi", start_ms: 1, end_ms: 2 }]],
+  );
+});
+
+test("each session.created carries the flags of its own configuration, failed ones excluded", async () => {
+  harness = await startRelay({
+    onSession: async (_request, call) => {
+      await call.configure({ includeWordTimestamps: true });
+      await assert.rejects(() => call.configure({ sampleRate: 1 }), RangeError);
+      await call.configure({ speechContext: true });
+    },
+  });
+  const browser = await connect(harness);
+  await browser.next("gateway.ready");
+  const created = {
+    stt_model: "parakeet",
+    tts_model: "kokoro",
+    voice: "af_heart",
+    language: "en",
+    sample_rate: 16000,
+    vad_backend: "silero",
+    turn_profile: "headset",
+    turn_detector: "smart",
+    turn_previews: false,
+  };
+  harness.vox.send({ conversation: { session_created: created } });
+  harness.vox.send({ conversation: { session_created: created } });
+  const first = await browser.next("first session.created");
+  const second = await browser.next("second session.created");
+  const flags = (frame: { payload: Record<string, unknown> }): unknown => {
+    const { include_word_timestamps: words, speech_context: context } = frame.payload[
+      "session"
+    ] as Record<string, unknown>;
+    return [words, context];
+  };
+  expectEqual(
+    "flags per configuration",
+    "words-only, invalid (rejected), context-only",
+    [flags(first), flags(second)],
+    [
+      [true, false],
+      [false, true],
+    ],
   );
 });

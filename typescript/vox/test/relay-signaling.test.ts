@@ -3,7 +3,7 @@ import { VoxRtcBrowserClient } from "../../vox-rtc-client/src/client.js";
 import { MockPeerConnection, NodeWebSocketAdapter } from "./browser-doubles.js";
 import { expectEqual } from "./expect.js";
 import { answerOffers, connect, startRelay, type RelayHarness } from "./relay-harness.js";
-import { memberOf } from "./scripted-stream.js";
+import { memberOf, until, type WireMessage } from "./scripted-stream.js";
 
 let harness: RelayHarness | undefined;
 
@@ -110,9 +110,12 @@ test("candidates are relayed with their generation; null becomes end-of-candidat
       code: "command_invalid",
     },
   });
-  const sent = harness.vox.received.filter((message) =>
-    ["candidate", "candidates_complete"].includes(memberOf(message)),
-  );
+  const candidatesAtVox = (): WireMessage[] =>
+    harness?.vox.received.filter((message) =>
+      ["candidate", "candidates_complete"].includes(memberOf(message)),
+    ) ?? [];
+  await until("both candidates reach Vox", () => candidatesAtVox().length === 2);
+  const sent = candidatesAtVox();
   const strip = (body: unknown): unknown =>
     JSON.parse(JSON.stringify(body), (key: string, value: unknown) =>
       key.startsWith("_") ? undefined : value,
