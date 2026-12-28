@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from "node:test";
 import type { ConversationEvent } from "../src/index.js";
-import { jsonToStruct } from "../src/json.js";
+import { jsonToStruct, type JsonObject, type WireStruct, type WireValue } from "../src/json.js";
 import { expectEqual } from "./expect.js";
 import { ConversationRig } from "./conversation-rig.js";
 import { collect, type WireMessage } from "./scripted-stream.js";
@@ -299,5 +299,79 @@ test("a final transcript with malformed speech context is delivered without the 
     startMs: 1,
     endMs: 9,
     words: [],
+  });
+});
+
+const unsetValue = {};
+
+function withUnsetValues(
+  document: JsonObject,
+  fields: Record<string, WireValue>,
+): { fields: Record<string, WireValue> } {
+  return { fields: { ...jsonToStruct(document).fields, ...fields } };
+}
+
+const completeContext = {
+  schema_version: 2,
+  status: "complete",
+  emotions: [{ label: "calm", start_ms: 0, end_ms: 400 }],
+  vocal: [],
+  sounds: [],
+};
+
+async function finalTranscriptEvent(speechContext: WireStruct): Promise<ConversationEvent> {
+  rig.serve();
+  const conversation = await rig.open();
+  rig.stream.send({
+    transcript_done: {
+      transcript: "hi",
+      language: "en",
+      start_ms: 1,
+      end_ms: 9,
+      speech_context: speechContext,
+    },
+  });
+  const got = await collect(conversation.events(), 2);
+  return got[1] as ConversationEvent;
+}
+
+test("an unset Value in a known speech-context field omits the context, not the transcript", async () => {
+  const event = await finalTranscriptEvent(
+    withUnsetValues(completeContext, { sounds: unsetValue }),
+  );
+  expectEqual("transcript_done", "unset sounds", event, {
+    type: "transcript_done",
+    transcript: "hi",
+    language: "en",
+    startMs: 1,
+    endMs: 9,
+    words: [],
+  });
+});
+
+test("an unset Value under an unknown speech-context key is ignored", async () => {
+  const nested = jsonToStruct({
+    ...completeContext,
+    emotions: [{ label: "calm", start_ms: 0, end_ms: 400 }],
+  });
+  const emotion = nested.fields?.["emotions"]?.listValue?.values?.[0]?.structValue;
+  if (emotion?.fields) emotion.fields["future"] = unsetValue;
+  const event = await finalTranscriptEvent({
+    fields: { ...nested.fields, extra: unsetValue },
+  });
+  expectEqual("speechContext", "unknown keys with unset Values", event, {
+    type: "transcript_done",
+    transcript: "hi",
+    language: "en",
+    startMs: 1,
+    endMs: 9,
+    words: [],
+    speechContext: {
+      schemaVersion: 2,
+      status: "complete",
+      emotions: [{ label: "calm", startMs: 0, endMs: 400 }],
+      vocal: [],
+      sounds: [],
+    },
   });
 });

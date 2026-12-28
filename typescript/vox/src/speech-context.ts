@@ -1,4 +1,4 @@
-import { structToJson, type JsonObject, type JsonValue, type WireStruct } from "./json.js";
+import { structToJsonOrNull, type JsonObject, type JsonValue, type WireStruct } from "./json.js";
 
 /** A labelled time span of a transcript. */
 export interface SpeechContextSpan {
@@ -181,8 +181,9 @@ export function encodeSpeechContext(context: SpeechContext): JsonObject {
  * Decodes an optional speech-context struct from the wire.
  *
  * @param struct - The decoded struct, or null when absent.
- * @returns The typed context, or undefined when absent or not schema version 2.
+ * @returns The typed context, or undefined when absent or malformed. An unset
+ *   Value in a known field makes the context malformed; unknown keys are ignored.
  */
 export function decodeOptionalSpeechContext(struct: WireStruct | null): SpeechContext | undefined {
-  return struct === null ? undefined : decodeSpeechContext(structToJson(struct));
+  return struct === null ? undefined : decodeSpeechContext(structToJsonOrNull(struct));
 }

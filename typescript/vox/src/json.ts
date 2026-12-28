@@ -62,6 +62,39 @@ export function structToJson(struct: WireStruct): JsonObject {
   return object;
 }
 
+function valueToJsonOrNull(value: WireValue): JsonValue {
+  switch (value.kind) {
+    case "numberValue":
+      return value.numberValue ?? null;
+    case "stringValue":
+      return value.stringValue ?? null;
+    case "boolValue":
+      return value.boolValue ?? null;
+    case "structValue":
+      return structToJsonOrNull(value.structValue ?? {});
+    case "listValue":
+      return (value.listValue?.values ?? []).map(valueToJsonOrNull);
+    default:
+      return null;
+  }
+}
+
+/**
+ * Converts a decoded `google.protobuf.Struct` to a plain JSON object, reading
+ * every unset or incomplete Value as null instead of failing. For optional
+ * enrichment whose own validation rejects a null where it expects data.
+ *
+ * @param struct - The decoded struct.
+ * @returns The same content as a JSON object.
+ */
+export function structToJsonOrNull(struct: WireStruct): JsonObject {
+  const object: JsonObject = {};
+  for (const [key, value] of Object.entries(struct.fields ?? {})) {
+    object[key] = valueToJsonOrNull(value);
+  }
+  return object;
+}
+
 function jsonToValue(value: JsonValue): WireValue {
   if (value === null) return { nullValue: "NULL_VALUE" };
   if (typeof value === "number") return { numberValue: value };
