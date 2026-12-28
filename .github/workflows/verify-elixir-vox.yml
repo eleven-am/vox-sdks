@@ -26,8 +26,9 @@ jobs:
         with:
           otp-version: "29.1.3"
           elixir-version: "1.20.5"
+          rebar3-version: "3.28.1"
           version-type: strict
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
+      - run: mix local.hex 2.8.0 --force
+      - run: mix local.rebar rebar3 "$(command -v rebar3)" --force
       - run: mix deps.get --check-locked
       - run: ./verify

@@ -18,7 +18,7 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: package
@@ -26,51 +26,25 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [[ ! "$REF_NAME" =~ ^python/vox/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected python/vox/vX.Y.Z" >&2
+            echo "Expected python/vox/vX.Y.Z, got $REF_NAME" >&2
             exit 1
           fi
-          version="${REF_NAME##*/v}"
+          tag_version="${REF_NAME##*/v}"
           package_version="$(python3 -c 'import tomllib; print(tomllib.load(open("python/vox/pyproject.toml", "rb"))["project"]["version"])')"
-          if [[ "$package_version" != "$version" ]]; then
+          if [[ "$package_version" != "$tag_version" ]]; then
             echo "Package version $package_version does not match tag $REF_NAME" >&2
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cmp LICENSE python/vox/LICENSE
+          echo "version=$package_version" >> "$GITHUB_OUTPUT"
 
-  test:
+  exists:
     needs: resolve
-    uses: ./.github/workflows/verify-python-vox.yml
-
-  build:
-    needs: [resolve, test]
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.lookup.outputs.published }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: cmp LICENSE python/vox/LICENSE
-        working-directory: .
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: "3.11"
-      - run: python -m pip install uv==0.13.13
-      - run: uv build
-        working-directory: python/vox
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: python-package
-          path: python/vox/dist/
-          if-no-files-found: error
-
-  publish:
-    needs: [resolve, build]
-    runs-on: ubuntu-latest
-    environment: release
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - id: exists
+      - id: lookup
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
@@ -87,10 +61,41 @@ jobs:
             404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unexpected registry status $status" >&2; exit 1 ;;
           esac
-      - if: steps.exists.outputs.published == 'false'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+
+  test:
+    needs: resolve
+    uses: ./.github/workflows/verify-python-vox.yml
+
+  build:
+    needs: [resolve, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install uv==0.13.13
+      - run: uv build
+        working-directory: python/vox
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-package
+          path: python/vox/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [exists, build]
+    if: needs.exists.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-package
           path: dist
-      - if: steps.exists.outputs.published == 'false'
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
