@@ -53,17 +53,17 @@ export interface RecognitionOptions {
  * @returns The two options, each off unless set.
  */
 export function recognitionOf(config: SessionConfig): RecognitionOptions {
-  return {
+  return Object.freeze({
     includeWordTimestamps: config.includeWordTimestamps ?? false,
     speechContext: config.speechContext ?? false,
-  };
+  });
 }
 
 /** The recognition options of a session nobody configured. */
-export const NO_RECOGNITION: RecognitionOptions = {
+const NO_RECOGNITION: RecognitionOptions = Object.freeze({
   includeWordTimestamps: false,
   speechContext: false,
-};
+});
 
 /** Options for {@link ConversationApi.speakText}. */
 export interface SpeakOptions extends WaitOptions {
@@ -186,12 +186,13 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
    * @returns Resolves when Vox has applied the settings.
    */
   configure(config: SessionConfig, options: WaitOptions = {}): Promise<void> {
+    const settings = Object.freeze({ ...config });
     const previous = this.#configureTail;
     let release: () => void = () => undefined;
     this.#configureTail = new Promise<void>((resolve) => {
       release = resolve;
     });
-    return previous.then(() => this.#applyConfiguration(config, options, release));
+    return previous.then(() => this.#applyConfiguration(settings, options, release));
   }
 
   /**
@@ -199,7 +200,7 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
    * only when Vox answers it, the call ends, or the update was never sent, so a late answer
    * can never complete the next update, even after the caller's timeout.
    *
-   * @param config - The settings to send.
+   * @param config - The settings to send, a snapshot taken when `configure` was called.
    * @param options - The wait options of the caller.
    * @param release - Frees the slot for the next update.
    */

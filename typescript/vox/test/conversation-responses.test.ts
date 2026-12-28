@@ -4,7 +4,7 @@ import { jsonToStruct } from "../src/json.js";
 import { expectEqual, expectVoxError } from "./expect.js";
 import { ConversationRig } from "./conversation-rig.js";
 import { recordUnhandledRejections } from "./process-events.js";
-import { memberOf, until } from "./scripted-stream.js";
+import { memberOf, ScriptedStream, until } from "./scripted-stream.js";
 
 const rig = new ConversationRig();
 
@@ -338,5 +338,45 @@ test("sendAudio validates PCM like Vox does: complete samples, 1 to 200 ms, the 
   await until(
     "valid chunks reach Vox",
     () => received.filter((m) => m === "audio_append").length === 2,
+  );
+});
+
+test("converse uses the settings as they were when it was called, even if the caller changes them", async () => {
+  const stream = new ScriptedStream(rig.fake, "ConversationService.Converse");
+  const settings = { speechContext: true };
+  const opening = rig.client.converse(settings);
+  await until("session_update at Vox", () => stream.received.length === 1);
+  settings.speechContext = false;
+  stream.send({ session_created: { sample_rate: 16000 } });
+  const conversation = await opening;
+  expectEqual(
+    "recognition",
+    "settings changed between the write and the reply",
+    [
+      conversation.recognition,
+      (stream.received[0]?.["session_update"] as Record<string, unknown>)["speech_context"],
+    ],
+    [{ includeWordTimestamps: false, speechContext: true }, true],
+  );
+});
+
+test("PCM checks use the sample rate Vox acknowledged when it opened the session", async () => {
+  const stream = new ScriptedStream(
+    rig.fake,
+    "ConversationService.Converse",
+    (message, scripted) => {
+      if (memberOf(message) === "session_update")
+        scripted.send({ session_created: { sample_rate: 24000 } });
+    },
+  );
+  const conversation = await rig.client.converse({ sampleRate: 16000 });
+  await conversation.sendAudio(new Uint8Array(2), 24000);
+  await assert.rejects(
+    () => conversation.sendAudio(new Uint8Array(2), 16000),
+    RangeError,
+    "input: the requested 16000 while Vox acknowledged 24000, want RangeError",
+  );
+  await until("valid chunk at Vox", () =>
+    stream.received.some((m) => memberOf(m) === "audio_append"),
   );
 });

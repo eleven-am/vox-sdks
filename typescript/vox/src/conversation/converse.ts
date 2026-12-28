@@ -10,7 +10,7 @@ import type {
   WireConverseClientMessage,
   WireConverseServerMessage,
 } from "../wire/conversation-messages.js";
-import { ConversationApi, recognitionOf } from "./api.js";
+import { ConversationApi, recognitionOf, type RecognitionOptions } from "./api.js";
 import type { ConversationCommand, SessionConfig } from "./commands.js";
 import { decodeConversationMessage, errorCodeOf } from "./decode.js";
 import { encodeCommand } from "./encode.js";
@@ -38,10 +38,16 @@ export class Conversation extends ConversationApi<ConversationEvent> {
    *
    * @param call - The opened duplex call.
    * @param events - The stream its messages are pushed into.
-   * @param config - The settings the session was opened with.
+   * @param recognition - The recognition options the session was opened with.
+   * @param sampleRate - The sample rate Vox acknowledged when it opened the session.
    */
-  constructor(call: ConverseCall, events: EventStream<ConversationEvent>, config: SessionConfig) {
-    super(events, call, recognitionOf(config), config.sampleRate || undefined);
+  constructor(
+    call: ConverseCall,
+    events: EventStream<ConversationEvent>,
+    recognition: RecognitionOptions,
+    sampleRate: number | undefined,
+  ) {
+    super(events, call, recognition, sampleRate);
     this.#call = call;
   }
 
@@ -49,7 +55,8 @@ export class Conversation extends ConversationApi<ConversationEvent> {
    * Sends microphone audio.
    *
    * @param pcm16 - Little-endian 16-bit mono PCM, after echo cancellation.
-   * @param sampleRate - Overrides the session sample rate for this chunk (8000 to 48000 Hz).
+   * @param sampleRate - The rate of this chunk; omitted or 0 means the session rate, and any other
+   *   value must equal it.
    * @throws {RangeError} When `sampleRate` is not an integer from 8000 to 48000 or differs from
    *   the session rate, or the chunk is empty, ends inside a sample or is longer than 200 ms.
    * @throws {VoxError} `closed` when the call has ended.
@@ -95,8 +102,8 @@ export class Conversation extends ConversationApi<ConversationEvent> {
   }
 }
 
-function acceptSessionCreated(message: WireConverseServerMessage): true | undefined {
-  if (message.msg === "session_created") return true;
+function acceptSessionCreated(message: WireConverseServerMessage): number | undefined {
+  if (message.msg === "session_created") return message.session_created?.sample_rate ?? 0;
   if (message.msg !== "error" || message.error === undefined) return undefined;
   const { code, message: text, recoverable } = message.error;
   throw rejectedError(errorCodeOf(code), text, recoverable);
@@ -118,12 +125,22 @@ export async function converse(
   config: SessionConfig,
   options: WaitOptions = {},
 ): Promise<Conversation> {
+  const settings = Object.freeze({ ...config });
+  let acknowledgedRate: number | undefined;
   const opened = await openWithHandshake(transport, {
     method: methods.converse,
-    first: encodeCommand({ type: "configure", config }),
-    accept: acceptSessionCreated,
+    first: encodeCommand({ type: "configure", config: settings }),
+    accept: (message) => {
+      acknowledgedRate = acceptSessionCreated(message);
+      return acknowledgedRate === undefined ? undefined : true;
+    },
     decode: decodeConversationMessage,
     wait: { timeoutMs: options.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS, what: "session created" },
   });
-  return new Conversation(opened.call, opened.events, config);
+  return new Conversation(
+    opened.call,
+    opened.events,
+    recognitionOf(settings),
+    acknowledgedRate || settings.sampleRate || undefined,
+  );
 }
