@@ -1,0 +1,278 @@
+use super::fake::start;
+use super::open_client;
+use eleven_vox::{
+    Conversation, ConversationCommands, Error, ErrorCode, Event, ResponseOutput, ResponseStart,
+    SessionConfig, StartOutcome,
+};
+use futures_util::StreamExt;
+use std::time::Duration;
+
+const PATIENCE: Duration = Duration::from_secs(5);
+
+async fn opened(endpoint: &super::fake::Running) -> Conversation {
+    let config = SessionConfig {
+        stt_model: Some("parakeet".to_owned()),
+        sample_rate: Some(16_000),
+        ..Default::default()
+    };
+    open_client(endpoint).converse(config).await.unwrap()
+}
+
+fn start_with(generation: &str) -> ResponseStart {
+    ResponseStart {
+        generation_id: Some(generation.to_owned()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn converse_returns_after_session_created_and_reports_effective_settings() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let session = call.session();
+    assert_eq!(
+        (session.stt_model.as_str(), session.sample_rate),
+        ("parakeet", 16_000),
+        "input: stt parakeet at 16000; got {session:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_configuration_fails_the_open_with_the_reason() {
+    let vox = start().await;
+    let config = SessionConfig {
+        stt_model: Some("bad-model".to_owned()),
+        ..Default::default()
+    };
+    let error = open_client(&vox)
+        .converse(config)
+        .await
+        .err()
+        .expect("open should fail");
+    let Error::Protocol(detail) = &error else {
+        panic!("input: bad model; got {error:?}, want Protocol")
+    };
+    assert!(
+        detail.contains("command_invalid") && detail.contains("unknown model"),
+        "got detail {detail:?}"
+    );
+}
+
+#[tokio::test]
+async fn audio_in_produces_a_typed_transcript_event() {
+    let vox = start().await;
+    let mut call = opened(&vox).await;
+    let mut events = call.events().unwrap();
+    call.send_audio(vec![0; 320], Some(16_000)).await.unwrap();
+    let Some(Ok(Event::TranscriptDone(done))) =
+        tokio::time::timeout(PATIENCE, events.next()).await.unwrap()
+    else {
+        panic!("input: 320 bytes at 16000; want a TranscriptDone event");
+    };
+    assert_eq!(done.transcript, "heard 320 bytes at 16000");
+    assert!(
+        call.events().is_none(),
+        "got a second event stream, want the stream to be taken once"
+    );
+}
+
+#[tokio::test]
+async fn start_response_and_wait_is_accepted_and_returns_the_generation() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let start = ResponseStart {
+        output: Some(ResponseOutput {
+            voice: Some("af_heart".to_owned()),
+            ..Default::default()
+        }),
+        ..start_with("gen-1")
+    };
+    let outcome = call.start_response_and_wait(start, PATIENCE).await.unwrap();
+    let StartOutcome::Accepted(accepted) = outcome else {
+        panic!("input: gen-1; got {outcome:?}, want Accepted")
+    };
+    assert_eq!(
+        (
+            accepted.generation_id.as_str(),
+            accepted.response_id.as_str()
+        ),
+        ("gen-1", "resp-gen-1")
+    );
+    assert_eq!(
+        accepted.output.and_then(|output| output.voice).as_deref(),
+        Some("af_heart")
+    );
+}
+
+#[tokio::test]
+async fn start_response_and_wait_generates_a_uuid_when_none_is_given() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let outcome = call
+        .start_response_and_wait(ResponseStart::default(), PATIENCE)
+        .await
+        .unwrap();
+    let StartOutcome::Accepted(accepted) = outcome else {
+        panic!("got {outcome:?}, want Accepted")
+    };
+    assert_eq!(
+        accepted.generation_id.len(),
+        36,
+        "input: no generation id; got {:?}, want a uuid",
+        accepted.generation_id
+    );
+}
+
+#[tokio::test]
+async fn start_response_and_wait_returns_a_typed_rejection() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let outcome = call
+        .start_response_and_wait(start_with("reject-1"), PATIENCE)
+        .await
+        .unwrap();
+    let StartOutcome::Rejected(rejected) = outcome else {
+        panic!("input: reject-1; got {outcome:?}, want Rejected")
+    };
+    assert_eq!(
+        (
+            rejected.code,
+            rejected.recoverable,
+            rejected.generation_id.as_str()
+        ),
+        (ErrorCode::ResponseRejectedUserSpeech, true, "reject-1")
+    );
+}
+
+#[tokio::test]
+async fn start_response_and_wait_times_out_when_vox_stays_silent() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let error = call
+        .start_response_and_wait(start_with("silent-1"), Duration::from_millis(150))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Timeout("response start")),
+        "input: silent-1; got {error:?}, want Timeout(\"response start\")"
+    );
+}
+
+#[tokio::test]
+async fn supersede_sets_the_old_generation_on_the_wire() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let outcome = call
+        .supersede_response_and_wait("gen-1", start_with("gen-2"), PATIENCE)
+        .await
+        .unwrap();
+    let StartOutcome::Accepted(accepted) = outcome else {
+        panic!("got {outcome:?}, want Accepted")
+    };
+    assert_eq!(accepted.generation_id, "gen-2");
+}
+
+#[tokio::test]
+async fn waiting_does_not_steal_events_from_the_stream() {
+    let vox = start().await;
+    let mut call = opened(&vox).await;
+    let mut events = call.events().unwrap();
+    call.start_response_and_wait(start_with("gen-1"), PATIENCE)
+        .await
+        .unwrap();
+    let Some(Ok(Event::ResponseCreated(created))) =
+        tokio::time::timeout(PATIENCE, events.next()).await.unwrap()
+    else {
+        panic!("input: accepted start; want ResponseCreated on the event stream too");
+    };
+    assert_eq!(created.generation_id, "gen-1");
+}
+
+#[tokio::test]
+async fn speak_text_starts_sends_one_delta_and_commits() {
+    let vox = start().await;
+    let mut call = opened(&vox).await;
+    let mut events = call.events().unwrap();
+    let outcome = call
+        .speak_text("hello there", start_with("gen-7"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&outcome, StartOutcome::Accepted(accepted) if accepted.generation_id == "gen-7"),
+        "got {outcome:?}"
+    );
+    let mut kinds = Vec::new();
+    while kinds.len() < 3 {
+        let event = tokio::time::timeout(PATIENCE, events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        kinds.push(match event {
+            Event::ResponseCreated(_) => "created".to_owned(),
+            Event::AudioDelta(delta) => String::from_utf8(delta.audio).unwrap(),
+            Event::ResponseDone { generation_id, .. } => format!("done:{generation_id}"),
+            other => panic!("unexpected event {other:?}"),
+        });
+    }
+    assert_eq!(
+        kinds,
+        ["created", "hello there", "done:gen-7"],
+        "input: speak_text(\"hello there\"); got {kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn speak_text_does_not_send_text_after_a_rejection() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let outcome = call
+        .speak_text("ignored", start_with("reject-9"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, StartOutcome::Rejected(_)),
+        "input: reject-9; got {outcome:?}, want Rejected"
+    );
+}
+
+#[tokio::test]
+async fn when_the_stream_ends_events_end_and_commands_return_closed() {
+    let vox = start().await;
+    let mut call = opened(&vox).await;
+    let mut events = call.events().unwrap();
+    call.cancel(Some("end-stream")).await.unwrap();
+    let Some(Ok(Event::ResponseCancelled { .. })) = events.next().await else {
+        panic!("want ResponseCancelled first")
+    };
+    assert!(
+        events.next().await.is_none(),
+        "input: server ended the stream; want the event stream to end"
+    );
+    let append = call.append_text("late", None).await.unwrap_err();
+    let audio = call.send_audio(vec![0; 2], None).await.unwrap_err();
+    let wait = call
+        .start_response_and_wait(ResponseStart::default(), PATIENCE)
+        .await
+        .unwrap_err();
+    for (what, error) in [
+        ("append_text", append),
+        ("send_audio", audio),
+        ("start_response_and_wait", wait),
+    ] {
+        assert!(
+            matches!(error, Error::Closed),
+            "input: {what} after the stream ended; got {error:?}, want Closed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn close_half_closes_and_drains() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    tokio::time::timeout(PATIENCE, call.close())
+        .await
+        .unwrap()
+        .unwrap();
+}

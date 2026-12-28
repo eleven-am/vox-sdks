@@ -24,6 +24,7 @@ WebRTC ICE path. The application server never relays PCM.
 - `typescript/vox`: native gRPC SDK (`@eleven-am/vox`) for transcription, synthesis,
   conversations, WebRTC control and the browser relay
 - `rust/rtcserver`: PondSocket control and an Axum gateway
+- `rust/vox`: crate `eleven-vox`, native gRPC Vox SDK with an Axum browser gateway; the successor of `rust/rtcserver`
 - `elixir/vox_rtc_server`: native gRPC control and a Plug/WebSock gateway
 
 All five server SDKs can now terminate the browser-facing same-origin

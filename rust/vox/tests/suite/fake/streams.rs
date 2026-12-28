@@ -1,0 +1,298 @@
+//! The fake's bidirectional streams: Converse, Control and StreamTranscribe.
+
+use super::proto::*;
+use super::reaction::{Command, Reaction, react, transcript_for_audio};
+use super::{FakeVox, Log, SESSION_ID};
+use std::pin::Pin;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::{Stream, StreamExt};
+use tonic::{Request, Response, Status, Streaming};
+
+type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+pub type ControlStream = Outgoing<RtcControlServerMessage>;
+
+fn pipe<T: Send + 'static>() -> (mpsc::Sender<Result<T, Status>>, Outgoing<T>) {
+    let (sender, receiver) = mpsc::channel(32);
+    (sender, Box::pin(ReceiverStream::new(receiver)))
+}
+
+#[tonic::async_trait]
+impl conversation_service_server::ConversationService for FakeVox {
+    type ConverseStream = Outgoing<ConverseServerMessage>;
+
+    async fn converse(
+        &self,
+        request: Request<Streaming<ConverseClientMessage>>,
+    ) -> Result<Response<Self::ConverseStream>, Status> {
+        self.log.note("Converse", &request);
+        let mut inbound = request.into_inner();
+        let (sender, outgoing) = pipe();
+        tokio::spawn(async move {
+            while let Some(Ok(message)) = inbound.next().await {
+                let Some(reaction) = converse_reaction(message) else {
+                    continue;
+                };
+                if !deliver(&sender, reaction).await {
+                    return;
+                }
+            }
+        });
+        Ok(Response::new(outgoing))
+    }
+}
+
+fn converse_reaction(message: ConverseClientMessage) -> Option<Reaction> {
+    use converse_client_message::Msg;
+    let command = match message.msg? {
+        Msg::SessionUpdate(update) => Command::SessionUpdate(update),
+        Msg::ResponseStart(start) => Command::Start(start),
+        Msg::ResponseDelta(delta) => Command::Delta(delta),
+        Msg::ResponseCommit(commit) => Command::Commit(commit),
+        Msg::ResponseCancel(cancel) => Command::Cancel(cancel),
+        Msg::AudioAppend(audio) => {
+            return Some(Reaction {
+                messages: vec![transcript_for_audio(audio.pcm16.len(), audio.sample_rate)],
+                end: false,
+            });
+        }
+        Msg::ResponseReplaceText(_) => return None,
+    };
+    Some(react(command))
+}
+
+async fn deliver<T: From<ConverseServerMessage> + Send + 'static>(
+    sender: &mpsc::Sender<Result<T, Status>>,
+    reaction: Reaction,
+) -> bool {
+    for message in reaction.messages {
+        if sender.send(Ok(message.into())).await.is_err() {
+            return false;
+        }
+    }
+    !reaction.end
+}
+
+impl From<ConverseServerMessage> for RtcControlServerMessage {
+    fn from(message: ConverseServerMessage) -> Self {
+        Self {
+            msg: Some(rtc_control_server_message::Msg::Conversation(message)),
+        }
+    }
+}
+
+pub fn control(
+    log: Arc<Log>,
+    mut inbound: Streaming<RtcControlClientMessage>,
+) -> Result<Response<ControlStream>, Status> {
+    let (sender, outgoing) = pipe();
+    tokio::spawn(async move {
+        let Some(Ok(first)) = inbound.next().await else {
+            return;
+        };
+        let attach = match first.msg {
+            Some(rtc_control_client_message::Msg::Attach(attach)) => attach,
+            _ => return,
+        };
+        if attach.session_id != SESSION_ID {
+            drop(
+                sender
+                    .send(Err(Status::permission_denied(
+                        "only the creator may attach",
+                    )))
+                    .await,
+            );
+            return;
+        }
+        log.record_control(format!("attach:{}", attach.session_id));
+        let attached = RtcSessionAttached {
+            session_id: attach.session_id,
+            provider: "fake".to_owned(),
+        };
+        let first = RtcControlServerMessage {
+            msg: Some(rtc_control_server_message::Msg::Attached(attached)),
+        };
+        if sender.send(Ok(first)).await.is_err() {
+            return;
+        }
+        while let Some(Ok(message)) = inbound.next().await {
+            if !serve_control(&log, &sender, message).await {
+                return;
+            }
+        }
+    });
+    Ok(Response::new(outgoing))
+}
+
+async fn serve_control(
+    log: &Log,
+    sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>,
+    message: RtcControlClientMessage,
+) -> bool {
+    use rtc_control_client_message::Msg;
+    let Some(msg) = message.msg else { return true };
+    let command = match msg {
+        Msg::SessionUpdate(update) => Command::SessionUpdate(update),
+        Msg::ResponseStart(start) => Command::Start(start),
+        Msg::ResponseDelta(delta) => Command::Delta(delta),
+        Msg::ResponseCommit(commit) => Command::Commit(commit),
+        Msg::ResponseCancel(cancel) => Command::Cancel(cancel),
+        other => return serve_signaling(log, sender, other).await,
+    };
+    deliver(sender, react(command)).await
+}
+
+async fn serve_signaling(
+    log: &Log,
+    sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>,
+    msg: rtc_control_client_message::Msg,
+) -> bool {
+    use rtc_control_client_message::Msg;
+    use rtc_control_server_message::Msg as Reply;
+    let replies = match msg {
+        Msg::Offer(offer) => {
+            let sdp = offer
+                .offer
+                .map(|description| description.sdp)
+                .unwrap_or_default();
+            log.record_control(format!(
+                "offer:{sdp}:restart={}:generation={:?}",
+                offer.restart, offer.generation
+            ));
+            vec![
+                Reply::Answer(RtcControlAnswer {
+                    session_id: SESSION_ID.to_owned(),
+                    answer: Some(RtcSessionDescription {
+                        r#type: "answer".to_owned(),
+                        sdp: format!("answer-to-{sdp}"),
+                    }),
+                    generation: offer.generation,
+                }),
+                Reply::Candidate(RtcIceCandidate {
+                    candidate: "candidate:vox 1 udp 1 10.0.0.1 9 typ host".to_owned(),
+                    sdp_mid: Some("0".to_owned()),
+                    sdp_m_line_index: Some(0),
+                    username_fragment: None,
+                    generation: offer.generation,
+                }),
+                Reply::CandidatesComplete(RtcIceCandidatesComplete {
+                    generation: offer.generation,
+                }),
+            ]
+        }
+        Msg::Candidate(candidate) => {
+            log.record_control(format!(
+                "candidate:{}:generation={:?}",
+                candidate.candidate, candidate.generation
+            ));
+            vec![]
+        }
+        Msg::CandidatesComplete(complete) => {
+            log.record_control(format!(
+                "candidates_complete:generation={:?}",
+                complete.generation
+            ));
+            vec![]
+        }
+        Msg::ClientEvent(event) => {
+            log.record_control(format!(
+                "client_event:{}:{}",
+                event.event, event.payload_json
+            ));
+            vec![Reply::BrowserEvent(event)]
+        }
+        Msg::Close(close) => {
+            log.record_control(format!("close:{}", close.reason));
+            vec![Reply::Closed(RtcControlClosed {
+                session_id: SESSION_ID.to_owned(),
+                reason: close.reason,
+            })]
+        }
+        _ => vec![],
+    };
+    let closing = replies
+        .iter()
+        .any(|reply| matches!(reply, Reply::Closed(_)));
+    for reply in replies {
+        if sender
+            .send(Ok(RtcControlServerMessage { msg: Some(reply) }))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    !closing
+}
+
+#[tonic::async_trait]
+impl streaming_service_server::StreamingService for FakeVox {
+    type StreamTranscribeStream = Outgoing<StreamOutput>;
+
+    async fn stream_transcribe(
+        &self,
+        request: Request<Streaming<StreamInput>>,
+    ) -> Result<Response<Self::StreamTranscribeStream>, Status> {
+        self.log.note("StreamTranscribe", &request);
+        let mut inbound = request.into_inner();
+        let (sender, outgoing) = pipe();
+        tokio::spawn(async move {
+            let mut heard = 0usize;
+            while let Some(Ok(message)) = inbound.next().await {
+                if is_hangup(&message) {
+                    return;
+                }
+                let Some(outputs) = transcribe_step(message, &mut heard) else {
+                    continue;
+                };
+                for output in outputs {
+                    if sender.send(Ok(output)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(Response::new(outgoing))
+    }
+}
+
+fn transcribe_step(message: StreamInput, heard: &mut usize) -> Option<Vec<StreamOutput>> {
+    use stream_input::Msg;
+    use stream_output::Msg as Out;
+    let out = |msg| StreamOutput { msg: Some(msg) };
+    match message.msg? {
+        Msg::Config(config) => {
+            *heard = config.sample_rate as usize;
+            Some(vec![out(Out::Ready(StreamReady {}))])
+        }
+        Msg::Audio(frame) => Some(vec![
+            out(Out::SpeechStarted(StreamSpeechStarted { timestamp_ms: 10 })),
+            out(Out::Transcript(StreamTranscriptResult {
+                text: format!("partial {} at {}", frame.pcm16.len(), frame.sample_rate),
+                is_partial: true,
+                start_ms: 10,
+                end_ms: 20,
+                ..Default::default()
+            })),
+        ]),
+        Msg::EndOfStream(_) => Some(vec![
+            out(Out::SpeechStopped(StreamSpeechStopped { timestamp_ms: 30 })),
+            out(Out::Transcript(StreamTranscriptResult {
+                text: format!("final rate {heard}"),
+                is_partial: false,
+                start_ms: 10,
+                end_ms: 30,
+                model: "parakeet".to_owned(),
+                eou_probability: Some(0.9),
+                speech_context: Some(super::services::speech_context("complete")),
+                ..Default::default()
+            })),
+        ]),
+        Msg::OpusFrame(_) | Msg::EncodedAudio(_) => None,
+    }
+}
+
+fn is_hangup(message: &StreamInput) -> bool {
+    matches!(&message.msg, Some(stream_input::Msg::EncodedAudio(frame)) if frame.format == "hangup")
+}
