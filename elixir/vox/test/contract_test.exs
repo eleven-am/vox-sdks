@@ -117,6 +117,22 @@ defmodule ElevenVox.ContractTest do
             }} = V.SpeechContext.decode(value)
   end
 
+  test "failed speech context requires both unavailable tracks in either order" do
+    decode = fn tracks ->
+      %{"schema_version" => 2, "status" => "failed", "unavailable" => tracks}
+      |> Google.Protobuf.from_map()
+      |> V.SpeechContext.decode()
+    end
+
+    for tracks <- [["speaker", "sounds"], ["sounds", "speaker"]] do
+      assert {:ok, %{status: :failed}} = decode.(tracks)
+    end
+
+    for tracks <- [[], ["speaker"], ["sounds"], ["sounds", "sounds"], ["speaker", "other"]] do
+      assert {:error, :invalid} = decode.(tracks)
+    end
+  end
+
   test "the pinned Mint adapter supplies a monitorable process" do
     c = client(%{})
     pid = V.Client.connection(c)

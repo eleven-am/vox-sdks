@@ -169,7 +169,7 @@ defmodule ElevenVox.SpeechContext do
          {:ok, unavailable},
          _value
        ),
-       do: MapSet.new(unavailable) == MapSet.new([:speaker, :sounds])
+       do: MapSet.equal?(MapSet.new(unavailable), MapSet.new([:speaker, :sounds]))
 
   defp valid_shape?(_status, _tracks, _unavailable, _value),
     do: false
