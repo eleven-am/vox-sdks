@@ -256,3 +256,31 @@ async fn waiting_for_the_reader_ends_when_the_call_closes_while_the_reader_is_bu
         "input: the reader is busy and the call closes with ConsumerStalled; want the wait to end within 1 s"
     );
 }
+
+fn rejected(recoverable: bool) -> Error {
+    Error::CommandRejected {
+        code: crate::conversation::ErrorCode::from_wire("command_invalid"),
+        message: "refused".to_owned(),
+        recoverable,
+    }
+}
+
+#[test]
+fn only_the_recorded_terminal_failure_counts_as_the_end() {
+    let pending = PendingStarts::default();
+    assert!(
+        !pending.is_terminal_error(&Error::Closed(CloseReason::Interrupted)),
+        "input: a live call and a Closed error; want not the end"
+    );
+    pending.close_with(CloseReason::Ended, Some(rejected(true)));
+    let verdicts = [
+        pending.is_terminal_error(&rejected(true)),
+        pending.is_terminal_error(&rejected(false)),
+        pending.is_terminal_error(&Error::Closed(CloseReason::Ended)),
+    ];
+    assert_eq!(
+        verdicts,
+        [true, false, false],
+        "input: the call ended with a recoverable rejection; got verdicts for the same rejection, one differing in recoverable, and a plain Closed, want [true, false, false]"
+    );
+}

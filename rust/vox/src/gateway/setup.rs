@@ -108,13 +108,6 @@ async fn ended_once_caught_up(call: &RtcCall) -> bool {
     call.has_ended()
 }
 
-fn is_end(error: &Error, call: &RtcCall) -> bool {
-    matches!(error, Error::Closed(_))
-        || call
-            .ending_failure()
-            .is_some_and(|recorded| recorded.to_string() == error.to_string())
-}
-
 fn refusal_is_the_end(
     outcome: std::result::Result<(), BoxError>,
     call: &RtcCall,
@@ -124,7 +117,7 @@ fn refusal_is_the_end(
         Err(failure)
             if failure
                 .downcast_ref::<Error>()
-                .is_some_and(|error| is_end(error, call)) =>
+                .is_some_and(|error| call.is_terminal_error(error)) =>
         {
             Ok(true)
         }

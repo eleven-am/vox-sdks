@@ -9,16 +9,17 @@ use tokio_tungstenite::tungstenite::Message;
 
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
-struct Ended {
-    kinds: Vec<String>,
-    reason: String,
+#[derive(Debug)]
+pub(super) struct Ended {
+    pub(super) kinds: Vec<String>,
+    pub(super) reason: String,
 }
 
 async fn frame_types_until_close(socket: &mut super::gateway::Socket) -> Vec<String> {
     ended(socket).await.kinds
 }
 
-async fn ended(socket: &mut super::gateway::Socket) -> Ended {
+pub(super) async fn ended(socket: &mut super::gateway::Socket) -> Ended {
     let mut kinds = Vec::new();
     loop {
         let next = tokio::time::timeout(CLOSE_WAIT, socket.next())
@@ -193,7 +194,7 @@ async fn the_default_path_reports_the_closed_reason_and_never_sends_ready() {
     );
 }
 
-async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+pub(super) async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
     drop(session.call.configure(SessionConfig::default()).await);
     std::future::pending::<()>().await;
     Ok(())
@@ -334,165 +335,5 @@ async fn the_hook_does_not_start_for_a_call_that_ended_after_attach() {
     assert_eq!(
         starts, 0,
         "input: Closed and EOF right after attach, 30 runs; got {starts} hook starts, want 0"
-    );
-}
-
-const TRANSPORT_HELD_OPEN: Duration = Duration::from_secs(5);
-
-async fn run_with_transport_held_open(hooked: bool) -> (Ended, Duration) {
-    let vox = start().await;
-    vox.log
-        .set_scenario(Scenario::OnUpdate(TRANSPORT_HELD_OPEN));
-    let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
-    let options = GatewayOptions {
-        on_session: hooked.then_some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    let started = std::time::Instant::now();
-    let ended = ended(&mut socket).await;
-    (ended, started.elapsed())
-}
-
-#[tokio::test]
-async fn a_typed_closed_ends_a_hung_hook_while_the_transport_stays_open() {
-    let (ended, elapsed) = run_with_transport_held_open(true).await;
-    assert_eq!(
-        (
-            ended.kinds,
-            ended.reason.as_str(),
-            elapsed < Duration::from_secs(1)
-        ),
-        (Vec::<String>::new(), "expired", true),
-        "input: Closed(expired), transport held open {TRANSPORT_HELD_OPEN:?}, hook pending; got close after {elapsed:?}, want no frames, expired, under 1 s"
-    );
-}
-
-#[tokio::test]
-async fn a_typed_closed_ends_the_default_path_while_the_transport_stays_open() {
-    let (ended, elapsed) = run_with_transport_held_open(false).await;
-    assert_eq!(
-        (
-            ended.kinds,
-            ended.reason.as_str(),
-            elapsed < Duration::from_secs(1)
-        ),
-        (Vec::<String>::new(), "expired", true),
-        "input: Closed(expired), transport held open {TRANSPORT_HELD_OPEN:?}, no hook; got close after {elapsed:?}, want no frames, expired, under 1 s"
-    );
-}
-
-async fn propagate_configure_failure(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
-    session.call.configure(SessionConfig::default()).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_hook_that_propagates_the_failure_of_an_expired_call_reports_the_expiry() {
-    let vox = start().await;
-    vox.log
-        .set_scenario(Scenario::OnUpdate(Duration::from_millis(300)));
-    let hook: eleven_vox::SessionHook =
-        Arc::new(|session| Box::pin(propagate_configure_failure(session)));
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    let ended = ended(&mut socket).await;
-    assert_eq!(
-        (ended.kinds, ended.reason.as_str()),
-        (Vec::<String>::new(), "expired"),
-        "input: hook returns configure's failure with ? after Closed(expired); want no frames and reason expired"
-    );
-}
-
-#[tokio::test]
-async fn a_refusal_the_hook_returned_before_any_end_still_wins() {
-    let hook: eleven_vox::SessionHook =
-        Arc::new(|_session| Box::pin(async { Err("not allowed".into()) }));
-    let vox = start().await;
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    let ended = ended(&mut socket).await;
-    assert_eq!(
-        (ended.kinds, ended.reason.as_str()),
-        (vec!["gateway.error".to_owned()], "not allowed"),
-        "input: hook refuses with 'not allowed' on a live call; want gateway.error and that reason"
-    );
-}
-
-#[tokio::test]
-async fn setup_ends_promptly_when_events_flood_in_and_the_transport_stays_open() {
-    let vox = start().await;
-    vox.log.set_scenario(Scenario::FloodAfterAttach);
-    let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
-    let mut socket = browser(&url).await;
-    let started = std::time::Instant::now();
-    let ended = ended(&mut socket).await;
-    let elapsed = started.elapsed();
-    assert_eq!(
-        (
-            ended.kinds.contains(&"gateway.ready".to_owned()),
-            elapsed < Duration::from_secs(3)
-        ),
-        (false, true),
-        "input: 10000 events right after attach, transport held open, no hook; got frames {:?} and close after {elapsed:?}, want no ready and a close under 3 s",
-        ended.kinds
-    );
-}
-
-const DIALS: usize = 24;
-
-async fn dial_unavailable_updates(hooked: bool) -> Vec<(Vec<String>, String)> {
-    let mut runs = Vec::new();
-    for _ in 0..DIALS {
-        let vox = start().await;
-        vox.log.set_scenario(Scenario::UnavailableOnUpdate);
-        let hook: eleven_vox::SessionHook =
-            Arc::new(|session| Box::pin(propagate_configure_failure(session)));
-        let options = GatewayOptions {
-            on_session: hooked.then_some(hook),
-            ..Default::default()
-        };
-        let (_gateway, url) = serve(&vox, options).await;
-        let mut socket = browser(&url).await;
-        let ended = ended(&mut socket).await;
-        runs.push((ended.kinds, ended.reason));
-    }
-    runs
-}
-
-fn refused_as_application_errors(runs: &[(Vec<String>, String)]) -> Vec<&(Vec<String>, String)> {
-    runs.iter()
-        .filter(|(kinds, reason)| !kinds.is_empty() || !reason.contains("upstream test"))
-        .collect()
-}
-
-#[tokio::test]
-async fn an_upstream_configure_failure_ends_the_session_without_a_hook() {
-    let runs = dial_unavailable_updates(false).await;
-    let bad = refused_as_application_errors(&runs);
-    assert!(
-        bad.is_empty(),
-        "input: Vox answers session_update with unavailable and ends, no hook, {DIALS} dials; got {} runs with a gateway.error frame or another reason {bad:?}, want none",
-        bad.len()
-    );
-}
-
-#[tokio::test]
-async fn an_upstream_configure_failure_ends_the_session_through_a_propagating_hook() {
-    let runs = dial_unavailable_updates(true).await;
-    let bad = refused_as_application_errors(&runs);
-    assert!(
-        bad.is_empty(),
-        "input: Vox answers session_update with unavailable and ends, hook propagates, {DIALS} dials; got {} runs with a gateway.error frame or another reason {bad:?}, want none",
-        bad.len()
     );
 }

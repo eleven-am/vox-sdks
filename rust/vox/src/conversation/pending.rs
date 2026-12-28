@@ -234,11 +234,19 @@ impl PendingStarts {
     }
 
     fn terminal_error(&self) -> Error {
-        let state = self.state();
+        Self::terminal_error_of(&self.state())
+    }
+
+    fn terminal_error_of(state: &StartState) -> Error {
         state
             .failure
             .clone()
             .unwrap_or(Error::Closed(state.closed.unwrap_or(CloseReason::Ended)))
+    }
+
+    pub(crate) fn is_terminal_error(&self, error: &Error) -> bool {
+        let state = self.state();
+        state.closed.is_some() && Self::terminal_error_of(&state) == *error
     }
 
     pub(crate) fn reader_is_idle(&self, idle: bool) {

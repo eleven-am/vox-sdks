@@ -43,6 +43,12 @@ impl TokenFailure {
     }
 }
 
+impl PartialEq for TokenFailure {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl std::fmt::Debug for TokenFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("TokenFailure(..)")
@@ -65,7 +71,7 @@ impl std::error::Error for TokenFailure {
 ///
 /// Conversation `error` events are delivered as [`crate::Event::Error`] values, never as this type.
 /// Messages never contain access tokens.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum Error {
     /// The caller's token source failed; [`TokenFailure::cause`] is the source's own error.
     #[error("access token unavailable")]

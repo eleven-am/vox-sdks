@@ -143,6 +143,10 @@ impl RtcCall {
         self.link.pending().closed().is_some()
     }
 
+    pub(crate) fn is_terminal_error(&self, error: &Error) -> bool {
+        self.link.pending().is_terminal_error(error)
+    }
+
     pub(crate) fn ending_failure(&self) -> Option<Error> {
         self.link.pending().ending_failure()
     }
