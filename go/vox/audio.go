@@ -2,11 +2,9 @@ package vox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
-	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // Span identifies a labeled interval in milliseconds.
@@ -25,18 +23,6 @@ type SpeechContext struct {
 	Vocal         []Span   `json:"vocal,omitempty"`
 	Sounds        []Span   `json:"sounds,omitempty"`
 	Unavailable   []string `json:"unavailable,omitempty"`
-}
-
-func speechContext(v *structpb.Struct) (*SpeechContext, error) {
-	if v == nil {
-		return nil, nil
-	}
-	var sc SpeechContext
-	data, err := json.Marshal(v)
-	if err != nil || json.Unmarshal(data, &sc) != nil || sc.SchemaVersion != 2 || sc.Status == "" {
-		return nil, failure(Protocol, "invalid speech context")
-	}
-	return &sc, nil
 }
 
 // TranscribeOptions selects recognition hints and output detail.
@@ -62,10 +48,7 @@ func (c *Client) Transcribe(ctx context.Context, audio []byte, o TranscribeOptio
 	if err != nil {
 		return nil, err
 	}
-	sc, err := speechContext(r.SpeechContext)
-	if err != nil {
-		return nil, err
-	}
+	sc := speechContext(r.SpeechContext)
 	return &Transcript{r.Model, r.Text, r.Language, r.DurationMs, r.ProcessingMs, r.Segments, sc}, nil
 }
 
@@ -220,11 +203,7 @@ func (e *TranscriptionEvents) Recv() (TranscriptionEvent, error) {
 		if t.IsPartial {
 			return part, nil
 		}
-		sc, err := speechContext(t.SpeechContext)
-		if err != nil {
-			e.cancel()
-			return nil, err
-		}
+		sc := speechContext(t.SpeechContext)
 		return Final{part, t.AudioDurationMs, t.ProcessingDurationMs, t.Model, t.EouProbability, t.Words, t.Segments, sc}, nil
 	}
 	e.cancel()

@@ -54,18 +54,24 @@ defmodule ElevenVox.SpeechContext do
   def decode(nil), do: {:ok, nil}
 
   def decode(%Google.Protobuf.Struct{} = value) do
-    case decode_map(Google.Protobuf.to_map(value)) do
+    case decode_map(context_map(value)) do
       nil -> {:error, :invalid}
       context -> {:ok, context}
     end
   end
 
+  defp context_map(value) do
+    Google.Protobuf.to_map(value)
+  rescue
+    FunctionClauseError -> :invalid
+  end
+
   defp decode_map(%{"schema_version" => version, "status" => status} = value)
        when version == 2 and status in ["complete", "partial", "failed"] do
-    emotions = spans(Map.get(value, "emotions"))
-    vocal = spans(Map.get(value, "vocal"))
-    sounds = sound_spans(Map.get(value, "sounds"))
-    unavailable = tracks(Map.get(value, "unavailable"))
+    emotions = spans(Map.get(value, "emotions", :missing))
+    vocal = spans(Map.get(value, "vocal", :missing))
+    sounds = sound_spans(Map.get(value, "sounds", :missing))
+    unavailable = tracks(Map.get(value, "unavailable", :missing))
 
     if valid_shape?(status, {emotions, vocal, sounds}, unavailable, value) do
       %__MODULE__{
@@ -81,7 +87,7 @@ defmodule ElevenVox.SpeechContext do
 
   defp decode_map(_value), do: nil
 
-  defp spans(nil), do: :missing
+  defp spans(:missing), do: :missing
 
   defp spans(values) when is_list(values) do
     parse_all(values, fn
@@ -102,7 +108,7 @@ defmodule ElevenVox.SpeechContext do
 
   defp spans(_value), do: :invalid
 
-  defp sound_spans(nil), do: :missing
+  defp sound_spans(:missing), do: :missing
 
   defp sound_spans(values) when is_list(values) do
     parse_all(values, fn
@@ -135,7 +141,7 @@ defmodule ElevenVox.SpeechContext do
 
   defp sound_spans(_value), do: :invalid
 
-  defp tracks(nil), do: :missing
+  defp tracks(:missing), do: :missing
 
   defp tracks(values) when is_list(values) do
     parsed =
@@ -187,10 +193,12 @@ defmodule ElevenVox.SpeechContext do
     end
   end
 
-  defp timestamp(value) when is_float(value) and value >= 0 and trunc(value) == value,
-    do: {:ok, trunc(value)}
+  @max_safe_timestamp 9_007_199_254_740_991
+  defp timestamp(value)
+       when is_number(value) and value >= 0 and value <= @max_safe_timestamp and
+              trunc(value) == value,
+       do: {:ok, trunc(value)}
 
-  defp timestamp(value) when is_integer(value) and value >= 0, do: {:ok, value}
   defp timestamp(_value), do: :error
 
   defp matches_ok?({:ok, _value}), do: true

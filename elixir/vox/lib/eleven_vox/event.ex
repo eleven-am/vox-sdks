@@ -174,21 +174,21 @@ defmodule ElevenVox.Event do
     with {:ok, result} <- transcript(message), do: {kind, result}
   end
 
-  @doc "Project a transcript or report an invalid speech context as a protocol failure."
+  @doc "Keep the transcript when optional speech enrichment is unsupported or invalid."
   def transcript(m) do
-    case SpeechContext.decode(m.speech_context) do
-      {:ok, context} ->
-        result =
-          m
-          |> Map.from_struct()
-          |> Map.drop([:entities, :topics, :__unknown_fields__, :is_partial])
-          |> Map.put(:speech_context, context)
+    context =
+      case SpeechContext.decode(m.speech_context) do
+        {:ok, value} -> value
+        {:error, :invalid} -> nil
+      end
 
-        {:ok, result}
+    result =
+      m
+      |> Map.from_struct()
+      |> Map.drop([:entities, :topics, :__unknown_fields__, :is_partial])
+      |> Map.put(:speech_context, context)
 
-      {:error, :invalid} ->
-        Error.fail(:protocol, "invalid speech context")
-    end
+    {:ok, result}
   end
 
   defp details(m) do

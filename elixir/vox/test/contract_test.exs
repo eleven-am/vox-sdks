@@ -133,6 +133,52 @@ defmodule ElevenVox.ContractTest do
     end
   end
 
+  test "final transcripts survive malformed and non-v2 enrichment" do
+    for context <- [
+          %{},
+          %{
+            "schema_version" => 2,
+            "status" => "partial",
+            "unavailable" => ["speaker"],
+            "sounds" => [
+              %{
+                "label" => "x",
+                "start_ms" => 0,
+                "end_ms" => 9_007_199_254_740_992,
+                "score" => 0.42
+              }
+            ]
+          },
+          %{"schema_version" => 1},
+          %{"schema_version" => 2, "status" => "complete"}
+        ] do
+      transcript = %Vox.StreamTranscriptResult{
+        text: "heard",
+        speech_context: Google.Protobuf.from_map(context)
+      }
+
+      assert {:final, %{text: "heard", speech_context: nil}} =
+               V.Event.decode(%Vox.StreamOutput{msg: {:transcript, transcript}})
+    end
+  end
+
+  test "null and untyped protobuf values cannot invalidate the transcript" do
+    partial = %{
+      "schema_version" => 2,
+      "status" => "partial",
+      "unavailable" => ["speaker"],
+      "sounds" => [],
+      "emotions" => nil
+    }
+
+    unset = %Google.Protobuf.Struct{fields: %{"status" => %Google.Protobuf.Value{}}}
+
+    for context <- [Google.Protobuf.from_map(partial), unset] do
+      transcript = %Vox.StreamTranscriptResult{text: "heard", speech_context: context}
+      assert {:ok, %{text: "heard", speech_context: nil}} = V.Event.transcript(transcript)
+    end
+  end
+
   test "the pinned Mint adapter supplies a monitorable process" do
     c = client(%{})
     pid = V.Client.connection(c)

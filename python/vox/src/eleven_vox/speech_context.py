@@ -1,8 +1,7 @@
 """Versioned speech-context decoding."""
 
 from dataclasses import dataclass
-from google.protobuf.json_format import MessageToDict
-from .errors import Protocol
+from google.protobuf.json_format import Error, MessageToDict
 
 
 @dataclass(frozen=True)
@@ -27,41 +26,81 @@ class SpeechContext:
     unavailable: list[str] | None = None
 
 
-def context_of(msg):
-    """Decode optional context without inventing missing tracks."""
+def context_of(msg) -> SpeechContext | None:
+    """Keep the transcript when optional enrichment is missing or invalid."""
     if not msg.HasField("speech_context"):
         return None
     try:
-        return _parse_context(MessageToDict(msg.speech_context))
-    except (KeyError, ValueError, TypeError, OverflowError):
-        raise Protocol("malformed speech context") from None
-
-
-def _parse_context(data):
-    unavailable = data.get("unavailable")
-    if unavailable is not None and (
-        not isinstance(unavailable, list)
-        or not all(isinstance(x, str) for x in unavailable)
-    ):
-        raise Protocol("invalid unavailable tracks")
-    if not isinstance(data.get("status"), str):
-        raise Protocol("invalid speech context status")
-    if data.get("schema_version") != 2:
-        raise Protocol("expected speech context v2")
-
-    def track(key):
-        if data.get(key) is None:
+        data = MessageToDict(msg.speech_context)
+        if data.get("schema_version") != 2 or not _valid_shape(data):
             return None
-        return [
-            Span(v["label"], int(v["start_ms"]), int(v["end_ms"]), v.get("score"))
-            for v in data[key]
-        ]
+        return SpeechContext(
+            2,
+            data["status"],
+            _track(data, "emotions"),
+            _track(data, "vocal"),
+            _track(data, "sounds"),
+            data.get("unavailable"),
+        )
+    except (Error, KeyError, ValueError, TypeError, OverflowError, RecursionError):
+        return None
 
-    return SpeechContext(
-        2,
-        data["status"],
-        track("emotions"),
-        track("vocal"),
-        track("sounds"),
-        data.get("unavailable"),
+
+def _valid_shape(data):
+    speaker = "emotions" in data and "vocal" in data
+    no_speaker = "emotions" not in data and "vocal" not in data
+    sounds = "sounds" in data
+    missing = data.get("unavailable")
+    match data.get("status"):
+        case "complete":
+            return speaker and sounds and "unavailable" not in data
+        case "partial":
+            if missing == ["speaker"]:
+                return no_speaker and sounds
+            return missing == ["sounds"] and speaker and not sounds
+        case "failed":
+            return (
+                no_speaker
+                and not sounds
+                and missing
+                in (
+                    ["speaker", "sounds"],
+                    ["sounds", "speaker"],
+                )
+            )
+    return False
+
+
+def _track(data, key):
+    if key not in data:
+        return None
+    values = data[key]
+    if not isinstance(values, list):
+        raise ValueError
+    return [_span(value, key) for value in values]
+
+
+def _span(value, key):
+    label = value["label"]
+    start, end = value["start_ms"], value["end_ms"]
+    if not isinstance(label, str) or not label:
+        raise ValueError
+    if not _timestamp(start) or not _timestamp(end) or start >= end:
+        raise ValueError
+    score = None
+    if key == "sounds":
+        score = value["score"]
+        if type(score) not in (int, float) or not 0 <= score <= 1:
+            raise ValueError
+    return Span(label, int(start), int(end), score)
+
+
+_MAX_SAFE_TIMESTAMP = 2**53 - 1
+
+
+def _timestamp(value):
+    return (
+        type(value) in (int, float)
+        and 0 <= value <= _MAX_SAFE_TIMESTAMP
+        and int(value) == value
     )

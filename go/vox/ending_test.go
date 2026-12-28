@@ -38,7 +38,7 @@ func TestClientCloseEndsWaiters(t *testing.T) {
 	wantKind(t, "client close response waiter", <-result, Closed)
 }
 
-func TestMalformedFinalEndsBothHalves(t *testing.T) {
+func TestMalformedContextKeepsFinalAndBothHalves(t *testing.T) {
 	c := scenario{transcribe: func(s grpc.ServerStream) error {
 		if err := s.RecvMsg(new(pb.StreamInput)); err != nil {
 			return err
@@ -47,7 +47,7 @@ func TestMalformedFinalEndsBothHalves(t *testing.T) {
 			return err
 		}
 		for _, sc := range []*structpb.Struct{{}, nil} {
-			if err := s.SendMsg(&pb.StreamOutput{Msg: &pb.StreamOutput_Transcript{Transcript: &pb.StreamTranscriptResult{SpeechContext: sc}}}); err != nil {
+			if err := s.SendMsg(&pb.StreamOutput{Msg: &pb.StreamOutput_Transcript{Transcript: &pb.StreamTranscriptResult{Text: "heard", SpeechContext: sc}}}); err != nil {
 				return err
 			}
 		}
@@ -56,11 +56,15 @@ func TestMalformedFinalEndsBothHalves(t *testing.T) {
 	}}.client(t)
 	in, out, err := c.StreamTranscription(t.Context(), StreamOptions{})
 	must(t, err)
-	_, err = out.Recv()
-	wantKind(t, "missing schema", err, Protocol)
-	wantKind(t, "write after malformed final", in.SendPCM([]byte{0, 0}, 16000), Closed)
-	_, err = out.Recv()
-	wantKind(t, "read after malformed final", err, Closed)
+	for _, input := range []string{"missing schema", "next final"} {
+		event, err := out.Recv()
+		final, ok := event.(Final)
+		if err != nil || !ok || final.Text != "heard" || final.SpeechContext != nil {
+			t.Fatalf("%s: got %#v, %v, want final heard without context", input, event, err)
+		}
+	}
+	must(t, in.SendPCM([]byte{0, 0}, 16000))
+	must(t, in.Finish())
 }
 
 func TestRemoteCancellationStaysRPC(t *testing.T) {
