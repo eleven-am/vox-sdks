@@ -9,10 +9,11 @@ import (
 
 // Span identifies a labeled interval in milliseconds.
 type Span struct {
-	Label   string   `json:"label"`
-	StartMS int64    `json:"start_ms"`
-	EndMS   int64    `json:"end_ms"`
-	Score   *float64 `json:"score,omitempty"`
+	Label   string `json:"label"`
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+	// Score is the peak value from 0 to 1 inclusive for sound spans and nil for all other spans.
+	Score *float64 `json:"score,omitempty"`
 }
 
 // SpeechContext contains optional v2 analysis tracks.
