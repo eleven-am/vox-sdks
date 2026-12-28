@@ -7,6 +7,17 @@ use crate::json::from_struct;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u8 = 2;
+const TRACK_KEYS: [&str; 3] = ["emotions", "vocal", "sounds"];
+const OPTIONAL_KEYS: [&str; 4] = ["emotions", "vocal", "sounds", "unavailable"];
+const CONTEXT_KEYS: [&str; 6] = [
+    "schema_version",
+    "status",
+    "emotions",
+    "vocal",
+    "sounds",
+    "unavailable",
+];
+const SPAN_KEYS: [&str; 4] = ["label", "start_ms", "end_ms", "score"];
 
 /// Whether every analysis track completed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,7 +85,10 @@ pub struct SpeechContext {
 
 impl SpeechContext {
     pub(crate) fn from_wire(wire: Option<prost_types::Struct>) -> Option<Self> {
-        let object = from_struct(wire?).ok()?;
+        let object = from_struct(known_fields_only(wire?)).ok()?;
+        if has_explicit_null(&object) {
+            return None;
+        }
         let context: Self = serde_json::from_value(serde_json::Value::Object(object)).ok()?;
         context.is_valid().then_some(context)
     }
@@ -114,6 +128,34 @@ impl SpeechContext {
             }
         }
     }
+}
+
+fn known_fields_only(mut wire: prost_types::Struct) -> prost_types::Struct {
+    wire.fields
+        .retain(|key, _| CONTEXT_KEYS.contains(&key.as_str()));
+    for key in TRACK_KEYS {
+        if let Some(prost_types::value::Kind::ListValue(list)) = wire
+            .fields
+            .get_mut(key)
+            .and_then(|value| value.kind.as_mut())
+        {
+            list.values.iter_mut().for_each(keep_span_keys);
+        }
+    }
+    wire
+}
+
+fn keep_span_keys(value: &mut prost_types::Value) {
+    if let Some(prost_types::value::Kind::StructValue(span)) = value.kind.as_mut() {
+        span.fields
+            .retain(|key, _| SPAN_KEYS.contains(&key.as_str()));
+    }
+}
+
+fn has_explicit_null(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+    OPTIONAL_KEYS
+        .iter()
+        .any(|key| object.get(*key).is_some_and(serde_json::Value::is_null))
 }
 
 fn span_is_valid(span: &SpeechContextSpan) -> bool {
@@ -174,6 +216,75 @@ mod tests {
                 "input {input}: got a context, want none"
             );
         }
+    }
+
+    #[test]
+    fn an_explicit_null_track_is_omitted_like_every_other_sdk() {
+        let bad = [
+            json!({"schema_version": 2, "status": "partial", "emotions": null, "sounds": [], "unavailable": ["speaker"]}),
+            json!({"schema_version": 2, "status": "partial", "vocal": null, "sounds": [], "unavailable": ["speaker"]}),
+            json!({"schema_version": 2, "status": "partial", "emotions": [], "vocal": [], "sounds": null, "unavailable": ["sounds"]}),
+            json!({"schema_version": 2, "status": "failed", "emotions": null, "unavailable": ["speaker", "sounds"]}),
+            json!({"schema_version": 2, "status": "failed", "vocal": null, "unavailable": ["speaker", "sounds"]}),
+            json!({"schema_version": 2, "status": "failed", "sounds": null, "unavailable": ["speaker", "sounds"]}),
+            json!({"schema_version": 2, "status": "complete", "emotions": [], "vocal": [], "sounds": [], "unavailable": null}),
+            json!({"schema_version": 2, "status": "partial", "emotions": [], "vocal": [], "unavailable": null}),
+        ];
+        let accepted: Vec<String> = bad
+            .iter()
+            .filter(|input| decode((*input).clone()).is_some())
+            .map(Value::to_string)
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "got contexts for {accepted:?}, want none"
+        );
+    }
+
+    fn with_extra_number(mut wire: prost_types::Struct, number: f64) -> prost_types::Struct {
+        let value = prost_types::Value {
+            kind: Some(prost_types::value::Kind::NumberValue(number)),
+        };
+        wire.fields.insert("future".to_owned(), value);
+        wire
+    }
+
+    #[test]
+    fn unknown_keys_with_unrepresentable_values_do_not_discard_a_valid_context() {
+        let valid =
+            json!({"schema_version": 2, "status": "failed", "unavailable": ["speaker", "sounds"]});
+        let wire = to_struct(valid.as_object().unwrap());
+        for number in [f64::NAN, f64::INFINITY] {
+            let context = SpeechContext::from_wire(Some(with_extra_number(wire.clone(), number)));
+            assert!(
+                context.is_some(),
+                "input: a valid failed context plus an unknown key holding {number}; got none, want a context"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_inside_a_span_does_not_discard_a_valid_context() {
+        let valid = json!({"schema_version": 2, "status": "partial", "unavailable": ["speaker"], "sounds": [{"label": "rain", "start_ms": 0, "end_ms": 8, "score": 0.6}]});
+        let mut wire = to_struct(valid.as_object().unwrap());
+        let list = wire
+            .fields
+            .get_mut("sounds")
+            .and_then(|value| value.kind.as_mut());
+        let Some(prost_types::value::Kind::ListValue(list)) = list else {
+            panic!("sounds must be a list");
+        };
+        let Some(prost_types::value::Kind::StructValue(span)) = list.values[0].kind.as_mut() else {
+            panic!("the sound must be an object");
+        };
+        let future = prost_types::Value {
+            kind: Some(prost_types::value::Kind::NumberValue(f64::NAN)),
+        };
+        span.fields.insert("future".to_owned(), future);
+        assert!(
+            SpeechContext::from_wire(Some(wire)).is_some(),
+            "input: a valid partial context whose sound span has an unknown key holding NaN; got none, want a context"
+        );
     }
 
     #[test]
