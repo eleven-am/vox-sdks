@@ -22,6 +22,8 @@ WebRTC ICE path. The application server never relays PCM.
 - `typescript/vox-rtc-server`: PondSocket control and the application gateway
 - `python/vox`: gRPC transcription, speech, conversations and an ASGI gateway
 - `go/vox`: gRPC transcription, speech, conversations and an HTTP gateway
+- `typescript/vox`: native gRPC SDK (`@eleven-am/vox`) for transcription, synthesis,
+  conversations, WebRTC control and the browser relay
 - `rust/rtcserver`: PondSocket control and an Axum gateway
 - `elixir/vox_rtc_server`: native gRPC control and a Plug/WebSock gateway
 

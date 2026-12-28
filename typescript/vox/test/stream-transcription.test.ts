@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, test } from "node:test";
+import { Client } from "../src/index.js";
+import { jsonToStruct } from "../src/json.js";
+import { expectEqual, expectVoxError } from "./expect.js";
+import { FakeVox } from "./fake-vox.js";
+import { collect, memberOf, ScriptedStream, until } from "./scripted-stream.js";
+
+let fake: FakeVox;
+let client: Client;
+let stream: ScriptedStream;
+
+beforeEach(async () => {
+  fake = await FakeVox.start();
+  client = new Client({ endpoint: fake.endpoint });
+});
+
+afterEach(async () => {
+  client.close();
+  await fake.stop();
+});
+
+test("streamTranscription sends config first, waits for ready and maps every output", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  const session = await client.streamTranscription({
+    language: "en",
+    sampleRate: 16000,
+    model: "parakeet",
+    partials: true,
+    partialWindowMs: 3000,
+    partialStrideMs: 700,
+    includeWordTimestamps: true,
+    speechContext: true,
+  });
+  expectEqual("config", "streamTranscription(config)", stream.received[0], {
+    config: {
+      language: "en",
+      sample_rate: 16000,
+      model: "parakeet",
+      partials: true,
+      partial_window_ms: 3000,
+      partial_stride_ms: 700,
+      include_word_timestamps: true,
+      temperature: 0,
+      speech_context: true,
+    },
+    msg: "config",
+  });
+  stream.send({ speech_started: { timestamp_ms: 100 } });
+  stream.send({ transcript: { text: "this is", is_partial: true, start_ms: 100, end_ms: 600 } });
+  stream.send({ speech_stopped: { timestamp_ms: 1400 } });
+  stream.send({
+    transcript: {
+      text: "this is a check",
+      is_partial: false,
+      start_ms: 100,
+      end_ms: 1400,
+      audio_duration_ms: 1300,
+      processing_duration_ms: 90,
+      model: "parakeet",
+      eou_probability: 0.5,
+      words: [{ word: "check", start_ms: 900, end_ms: 1400, confidence: 0.25 }],
+      segments: [{ text: "this is a check", start_ms: 100, end_ms: 1400, words: [] }],
+      speech_context: jsonToStruct({
+        schema_version: 2,
+        status: "failed",
+        unavailable: ["speaker", "sounds"],
+      }),
+      entities: [{ type: "x", text: "y" }],
+      topics: ["gone"],
+    },
+  });
+  stream.send({ error: { message: "decoder stalled" } });
+  const got = await collect(session.events, 5);
+  expectEqual("events", "five outputs", got, [
+    { type: "speech_started", ms: 100 },
+    { type: "partial", text: "this is", startMs: 100, endMs: 600 },
+    { type: "speech_stopped", ms: 1400 },
+    {
+      type: "final",
+      text: "this is a check",
+      startMs: 100,
+      endMs: 1400,
+      audioDurationMs: 1300,
+      processingDurationMs: 90,
+      model: "parakeet",
+      eouProbability: 0.5,
+      words: [{ word: "check", startMs: 900, endMs: 1400, confidence: 0.25 }],
+      segments: [{ text: "this is a check", startMs: 100, endMs: 1400, words: [] }],
+      speechContext: { schemaVersion: 2, status: "failed", unavailable: ["speaker", "sounds"] },
+    },
+    { type: "error", message: "decoder stalled" },
+  ]);
+});
+
+test("input methods send PCM, Opus and encoded frames and finish sends EndOfStream", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  const { input, events } = await client.streamTranscription();
+  await input.sendPcm(new Uint8Array([1, 0]), 8000);
+  await input.sendPcm(new Uint8Array([2, 0]));
+  await input.sendOpus(new Uint8Array([3]), 48000, 2);
+  await input.sendEncoded(new Uint8Array([4]), "wav");
+  await input.finish();
+  await until("all frames", () => stream.received.length >= 6 && stream.halfClosed);
+  const frames = stream.received.slice(1).map((message) => {
+    const member = memberOf(message);
+    const body = message[member] as Record<string, unknown>;
+    const bytes = (body["pcm16"] ?? body["data"]) as Buffer | undefined;
+    return [
+      member,
+      bytes ? Array.from(bytes) : [],
+      body["sample_rate"],
+      body["channels"],
+      body["format"],
+    ];
+  });
+  expectEqual("frames", "pcm, pcm, opus, encoded, finish", frames, [
+    ["audio", [1, 0], 8000, undefined, undefined],
+    ["audio", [2, 0], 0, undefined, undefined],
+    ["opus_frame", [3], 48000, 2, undefined],
+    ["encoded_audio", [4], undefined, undefined, "wav"],
+    ["end_of_stream", [], undefined, undefined, undefined],
+  ]);
+  stream.end();
+  expectEqual("events after end", "stream.end()", await collect(events, 1), []);
+  await expectVoxError("send after finish", "sendPcm", () => input.sendPcm(new Uint8Array(2)), {
+    kind: "closed",
+  });
+});
+
+test("streamTranscription times out with Timeout(stream ready) when Vox is silent", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe");
+  const started = client.streamTranscription({}, 50);
+  await expectVoxError("silent Vox", "timeout 50ms", () => started, {
+    kind: "timeout",
+    what: "stream ready",
+  });
+});
+
+test("streamTranscription refuses a first message that is not ready", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (_message, scripted) => {
+    scripted.send({ speech_started: { timestamp_ms: 1 } });
+  });
+  await expectVoxError("not ready", "speech_started first", () => client.streamTranscription(), {
+    kind: "protocol",
+  });
+});

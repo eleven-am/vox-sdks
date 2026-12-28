@@ -1,0 +1,64 @@
+import { protocolError } from "../errors.js";
+import { jsonToStruct } from "../json.js";
+import { methods } from "../rpc.js";
+import type { Transport } from "../transport.js";
+import type { AudioChunk, SynthesizedAudio, SynthesizeOptions } from "./types.js";
+
+/**
+ * Synthesizes speech with `SynthesisService.Synthesize`.
+ *
+ * The call opens when iteration starts and is cancelled if the consumer stops early.
+ *
+ * @param transport - The Vox channel.
+ * @param text - The text to speak.
+ * @param options - Model, voice, language, speed and model-specific parameters.
+ * @yields The audio chunks, in order.
+ * @throws {VoxError} `token_unavailable`, `invalid_token` or `rpc`, raised while iterating.
+ */
+export async function* synthesize(
+  transport: Transport,
+  text: string,
+  options: SynthesizeOptions = {},
+): AsyncGenerator<AudioChunk> {
+  const request = {
+    model: options.model ?? "",
+    input: text,
+    voice: options.voice ?? "",
+    speed: options.speed ?? 0,
+    language: options.language ?? "",
+    ...(options.params === undefined ? {} : { params: jsonToStruct(options.params) }),
+  };
+  for await (const chunk of transport.serverStream(methods.synthesize, request)) {
+    yield { pcm16: chunk.audio, sampleRate: chunk.sample_rate, isFinal: chunk.is_final };
+  }
+}
+
+/**
+ * Synthesizes speech and collects every chunk into one PCM buffer.
+ *
+ * @param transport - The Vox channel.
+ * @param text - The text to speak.
+ * @param options - As {@link synthesize}.
+ * @returns The concatenated PCM and its sample rate.
+ * @throws {VoxError} `protocol` when Vox sends no audio or changes the sample rate mid-stream;
+ *   `token_unavailable`, `invalid_token` or `rpc` otherwise.
+ */
+export async function synthesizeAll(
+  transport: Transport,
+  text: string,
+  options: SynthesizeOptions = {},
+): Promise<SynthesizedAudio> {
+  const parts: Uint8Array[] = [];
+  let sampleRate: number | undefined;
+  for await (const chunk of synthesize(transport, text, options)) {
+    if (sampleRate !== undefined && sampleRate !== chunk.sampleRate) {
+      throw protocolError(
+        `sample rate changed mid-stream from ${sampleRate} to ${chunk.sampleRate}`,
+      );
+    }
+    sampleRate = chunk.sampleRate;
+    parts.push(chunk.pcm16);
+  }
+  if (sampleRate === undefined) throw protocolError("Vox sent no audio");
+  return { pcm16: Buffer.concat(parts), sampleRate };
+}
