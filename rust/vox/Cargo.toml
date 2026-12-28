@@ -2,7 +2,7 @@
 name = "eleven-vox"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 authors = ["eleven-am"]
 description = "Rust SDK for Vox: transcription, speech synthesis and conversation calls over gRPC"
 repository = "https://github.com/eleven-am/vox-sdks"
