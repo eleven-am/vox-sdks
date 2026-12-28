@@ -12,3 +12,4 @@ elixir tools/typecheck.exs
 mix test --warnings-as-errors
 mix hex.build
 MIX_ENV=test mix run examples/fake_check
+mix run --no-compile --no-deps-check tools/check_operator.exs

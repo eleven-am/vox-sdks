@@ -86,12 +86,17 @@ end
 
 Path.wildcard("{lib,test,tools}/**/*.{ex,exs}")
 |> Enum.reject(&String.starts_with?(&1, "lib/generated/"))
-|> Enum.concat(["examples/fake_check", "examples/live_check", "mix.exs"])
+|> Enum.concat([
+  "examples/fake_check",
+  "examples/live_check",
+  "examples/live_check.exs",
+  "mix.exs"
+])
 |> Enum.each(&Profile.check/1)
 
 Profile.docs()
 
-for example <- ["examples/live_check", "examples/fake_check"] do
+for example <- ["examples/live_check", "examples/live_check.exs", "examples/fake_check"] do
   source = File.read!(example)
 
   if IO.iodata_to_binary([Code.format_string!(source), "\n"]) != source,
