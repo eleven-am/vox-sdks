@@ -3,17 +3,24 @@ defmodule ElevenVox.SpeechContextTest do
   alias ElevenVox.{Event, SpeechContext}
   alias Google.Protobuf.{ListValue, Value}
 
-  test "decode accepts a partial context directly" do
-    value =
-      Google.Protobuf.from_map(%{
-        "schema_version" => 2,
-        "status" => "partial",
-        "sounds" => [],
-        "unavailable" => ["speaker"]
-      })
+  test "a fresh VM decodes partial status without loading conversation events" do
+    probe = """
+    value = Google.Protobuf.from_map(%{
+      "schema_version" => 2,
+      "status" => "partial",
+      "sounds" => [],
+      "unavailable" => ["speaker"]
+    })
+    %{status: status, sounds: [], emotions: nil, vocal: nil} = ElevenVox.SpeechContext.decode(value)
+    "partial" = Atom.to_string(status)
+    """
 
-    assert %{status: :partial, sounds: [], emotions: nil, vocal: nil} =
-             SpeechContext.decode(value)
+    paths = Path.join(Mix.Project.build_path(), "lib/*/ebin")
+
+    {output, exit_code} =
+      System.cmd("elixir", ["-pa", paths, "-e", probe], stderr_to_stdout: true)
+
+    assert exit_code == 0, "fresh VM exited #{exit_code}, expected 0: #{output}"
   end
 
   defp with_score(track, score) do

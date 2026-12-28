@@ -3,7 +3,6 @@ defmodule ElevenVox.MixProject do
 
   @version "0.1.0"
   @source_url "https://github.com/eleven-am/vox-sdks"
-
   @source_ref "elixir/vox/v#{@version}"
 
   def project do
