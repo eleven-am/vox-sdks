@@ -64,7 +64,9 @@ class _Relay:
             offer = data["offer"]
             if (
                 offer["type"] != "offer"
-                or not offer["sdp"]
+                or not isinstance(offer["sdp"], str)
+                or not offer["sdp"].strip()
+                or not isinstance(data.get("restart", False), bool)
                 or generation in self.pending
             ):
                 raise ValueError
@@ -98,7 +100,11 @@ class _Relay:
             if isinstance(event, p.RtcWireEvent):
                 await _emit(self.send, event.type, json.loads(event.payload_json))
             elif isinstance(event, BrowserEvent):
-                await _emit(self.send, event.name, event.json)
+                await _emit(
+                    self.send,
+                    "browser.event",
+                    {"event": event.name, "payload": event.json},
+                )
             elif isinstance(event, p.RtcControlClosed):
                 await _emit(self.send, "rtc.session.closed", {"reason": event.reason})
             elif isinstance(
@@ -149,11 +155,11 @@ class _Relay:
 class Gateway:
     """Mount behind application authentication at the browser signaling endpoint."""
 
-    def __init__(self, client: Client, on_session=None):
+    def __init__(self, client: Client):
         self._client = client
-        self._on_session = on_session
 
     async def __call__(self, scope, receive, send):
+        """Serve one authenticated ASGI WebSocket scope."""
         if (
             scope["type"] != "websocket"
             or (await receive())["type"] != "websocket.connect"
@@ -164,8 +170,6 @@ class Gateway:
             session = await self._client.create_rtc_session(browser_events=True)
             call = await self._client.attach_rtc(session.session_id)
             try:
-                if self._on_session:
-                    await self._on_session(scope, call)
                 await _emit(send, "gateway.ready", {"session": _ice(session)})
                 await _Relay(call, send).run(receive)
             finally:

@@ -2,7 +2,7 @@
 name = "eleven-vox"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["grpcio>=1.80.0,<2","protobuf>=6.33.6,<8"]
+dependencies = ["grpcio==1.80.0","protobuf==6.33.6"]
 readme = "README.md"
 
 [build-system]

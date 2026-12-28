@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from google.protobuf.json_format import MessageToDict
 import grpc
+import asyncio
 from . import vox_pb2 as p, vox_pb2_grpc as g
-from .transport import checked, Closed, Protocol
+from .transport import Closed, Protocol
 
 
 @dataclass(frozen=True)
@@ -33,7 +34,21 @@ def context_of(msg):
     """Decode optional context without inventing missing tracks."""
     if not msg.HasField("speech_context"):
         return None
-    data = MessageToDict(msg.speech_context)
+    try:
+        return _context(MessageToDict(msg.speech_context))
+    except (KeyError, ValueError, TypeError, OverflowError):
+        raise Protocol("malformed speech context") from None
+
+
+def _context(data):
+    unavailable = data.get("unavailable")
+    if unavailable is not None and (
+        not isinstance(unavailable, list)
+        or not all(isinstance(x, str) for x in unavailable)
+    ):
+        raise Protocol("invalid unavailable tracks")
+    if not isinstance(data.get("status"), str):
+        raise Protocol("invalid speech context status")
     if data.get("schema_version") != 2:
         raise Protocol("expected speech context v2")
 
@@ -152,11 +167,14 @@ class TranscriptionInput:
     def __init__(self, call):
         self._call = call
         self._finished = False
+        self._lock = asyncio.Lock()
 
     async def _send(self, **frame):
-        if self._finished or self._call.done():
-            raise Closed()
-        await checked(self._call.write(p.StreamInput(**frame)))
+        async with self._lock:
+            if self._finished or self._call.done():
+                raise Closed()
+            self._finished = "end_of_stream" in frame
+            await self._call.write(p.StreamInput(**frame))
 
     async def send_pcm(self, data: bytes, sample_rate: int = 0):
         """Append signed mono PCM16 samples."""
@@ -175,13 +193,12 @@ class TranscriptionInput:
     async def finish(self):
         """Request final transcription and half-close input."""
         await self._send(end_of_stream=p.EndOfStream())
-        self._finished = True
-        await checked(self._call.done_writing())
+        await self._call.done_writing()
 
 
 async def _events(call):
     try:
-        while (msg := await checked(call.read())) is not grpc.aio.EOF:
+        while (msg := await call.read()) is not grpc.aio.EOF:
             yield _event(msg)
     finally:
         call.cancel()
@@ -191,10 +208,14 @@ async def open_transcription(rpc, config):
     """Wait for the configuration acknowledgement before exposing input."""
     call = await rpc.open(g.StreamingServiceStub(rpc.channel).StreamTranscribe)
     try:
-        await checked(call.write(p.StreamInput(config=config)))
-        first = await checked(call.read())
+        await call.write(p.StreamInput(config=config))
+        first = await call.read()
         if first is grpc.aio.EOF:
             raise Closed()
+        if first.HasField("error"):
+            from .transport import Rpc
+
+            raise Rpc(grpc.StatusCode.FAILED_PRECONDITION, first.error.message)
         if not first.HasField("ready"):
             raise Protocol("expected ready")
         return TranscriptionInput(call), _events(call)

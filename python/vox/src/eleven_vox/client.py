@@ -2,10 +2,46 @@
 
 from dataclasses import dataclass
 from . import vox_pb2 as p, vox_pb2_grpc as g
-from .transport import Transport, TokenSource, Protocol, checked
+from .transport import Transport, TokenSource, Protocol
 from .transcription import transcript, open_transcription
 from .calls import Conversation, RtcCall
 import grpc
+from typing import TypedDict, Unpack, Any
+from .audio import pcm16
+
+
+class TranscriptionOptions(TypedDict, total=False):
+    """Optional unary recognition settings."""
+
+    model: str
+    language: str
+    word_timestamps: bool
+    format_hint: str
+    speech_context: bool
+
+
+class VoiceOptions(TypedDict, total=False):
+    """Optional attributes of a new voice."""
+
+    language: str
+    gender: str
+    reference_text: str
+
+
+class SpeechOptions(TypedDict, total=False):
+    """Optional synthesis controls."""
+
+    model: str
+    voice: str
+    language: str
+    speed: float
+    params: dict[str, Any]
+
+
+def _options(options, schema):
+    if options.keys() - schema.__annotations__.keys():
+        raise Protocol("unsupported option")
+    return options
 
 
 @dataclass(frozen=True)
@@ -58,12 +94,17 @@ class Client:
         )
 
     async def create_voice(
-        self, name: str, audio: bytes, **options
+        self, name: str, audio: bytes, **options: Unpack[VoiceOptions]
     ) -> p.CreateVoiceResponse:
         """Store a voice reference with optional language, gender and reference_text."""
         return await self._rpc.unary(
             self._voices.CreateVoice,
-            p.CreateVoiceRequest(name=name, audio=audio, **options),
+            p.CreateVoiceRequest(
+                name=name,
+                audio=audio,
+                format_hint="wav",
+                **_options(options, VoiceOptions),
+            ),
         )
 
     async def delete_voice(self, id: str) -> p.DeleteVoiceResponse:
@@ -72,13 +113,14 @@ class Client:
             self._voices.DeleteVoice, p.DeleteVoiceRequest(id=id)
         )
 
-    async def transcribe(self, audio: bytes, **options):
+    async def transcribe(self, audio: bytes, **options: Unpack[TranscriptionOptions]):
         """Transcribe up to 64 MiB with optional model, language, timestamps and speech context."""
         if len(audio) > 64 << 20:
             raise Protocol("use HTTP /v1/audio/transcriptions above 64 MiB")
         method = g.TranscriptionServiceStub(self._rpc.channel).Transcribe
         result = await self._rpc.unary(
-            method, p.TranscribeRequest(audio=audio, **options)
+            method,
+            p.TranscribeRequest(audio=audio, **_options(options, TranscriptionOptions)),
         )
         return transcript(result)
 
@@ -86,18 +128,21 @@ class Client:
         """Send config and await readiness before returning input and ordered events."""
         return await open_transcription(self._rpc, config)
 
-    async def synthesize(self, text: str, **options):
+    async def synthesize(self, text: str, **options: Unpack[SpeechOptions]):
         """Stream PCM chunks with optional model, voice, language, speed and params."""
         call = await self._rpc.open(
-            self._voices.Synthesize, p.SynthesizeRequest(input=text, **options)
+            self._voices.Synthesize,
+            p.SynthesizeRequest(input=text, **_options(options, SpeechOptions)),
         )
         try:
-            while (chunk := await checked(call.read())) is not grpc.aio.EOF:
-                yield AudioChunk(chunk.audio, chunk.sample_rate, chunk.is_final)
+            while (chunk := await call.read()) is not grpc.aio.EOF:
+                yield AudioChunk(pcm16(chunk.audio), chunk.sample_rate, chunk.is_final)
         finally:
             call.cancel()
 
-    async def synthesize_all(self, text: str, **options) -> tuple[bytes, int]:
+    async def synthesize_all(
+        self, text: str, **options: Unpack[SpeechOptions]
+    ) -> tuple[bytes, int]:
         """Collect PCM and reject changes of sample rate."""
         data = bytearray()
         rate = 0
@@ -113,7 +158,7 @@ class Client:
     async def converse(self, config, timeout: float = 5) -> Conversation:
         """Open a PCM conversation. The caller handles playback and echo cancellation."""
         method = g.ConversationServiceStub(self._rpc.channel).Converse
-        return await Conversation(await self._rpc.open(method)).begin(config, timeout)
+        return await Conversation(await self._rpc.open(method))._start(config, timeout)
 
     async def create_rtc_session(
         self, browser_events: bool | None = None
@@ -126,6 +171,6 @@ class Client:
 
     async def attach_rtc(self, session_id: str, timeout: float = 10) -> RtcCall:
         """Attach as creator once. Vox cannot reattach a dropped backend stream."""
-        return await RtcCall(await self._rpc.open(self._rtc.Control)).begin(
+        return await RtcCall(await self._rpc.open(self._rtc.Control))._start(
             session_id, timeout
         )

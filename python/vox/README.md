@@ -22,5 +22,5 @@ Mount Gateway(client) behind your ASGI application's browser authentication.
 Generate bindings from the shared proto with `sh generate.sh` using grpcio-tools
 1.80.0. Run pytest, ruff check, ruff format --check and mypy src/eleven_vox.
 For an authorized live check set VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET
-in the environment and run `PYTHONPATH=src python examples/live_check`.
+in the environment and run `uv run --no-dev python examples/live_check`.
 Leave VOX_LIVE_ADMIN unset for the standard check.

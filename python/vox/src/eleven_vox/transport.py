@@ -98,7 +98,7 @@ class Transport:
     async def open(self, method, request=None):
         """Start one unary or streaming RPC after validating its token."""
         if self._source is None:
-            return method(request)
+            return _Stream(method(request), "")
         try:
             token = await self._source()
         except Exception as exc:
@@ -109,18 +109,45 @@ class Transport:
             or not all(33 <= ord(c) <= 126 for c in token)
         ):
             raise InvalidToken("invalid token")
-        return method(request, metadata=(("authorization", f"Bearer {token}"),))
+        return _Stream(
+            method(request, metadata=(("authorization", f"Bearer {token}"),)), token
+        )
 
     async def unary(self, method, request):
         """Await the single response for a request."""
-        return await checked(await self.open(method, request))
+        stream = await self.open(method, request)
+        return await checked(stream.call, stream.token)
 
 
-async def checked(operation: Awaitable[Any]) -> Any:
+class _Stream:
+    def __init__(self, call, token):
+        self.call = call
+        self.token = token
+
+    def read(self):
+        return checked(self.call.read(), self.token)
+
+    def write(self, frame):
+        return checked(self.call.write(frame), self.token)
+
+    def done_writing(self):
+        return checked(self.call.done_writing(), self.token)
+
+    def cancel(self):
+        return self.call.cancel()
+
+    def done(self):
+        return self.call.done()
+
+
+async def checked(operation: Awaitable[Any], token: str) -> Any:
     """Translate transport failures without echoing server-supplied credentials."""
     try:
         return await operation
     except grpc.aio.AioRpcError as exc:
-        raise Rpc(exc.code(), "Vox RPC failed") from None
+        message = exc.details() or exc.code().name
+        raise Rpc(
+            exc.code(), message.replace(token, "[redacted]") if token else message
+        ) from None
     except asyncio.InvalidStateError:
         raise Closed() from None

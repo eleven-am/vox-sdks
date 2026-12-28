@@ -1,6 +1,8 @@
 """Single-reader bidirectional calls with independent response waiters."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from .events import Event
 import json
 from dataclasses import dataclass, asdict
 from typing import Any
@@ -8,7 +10,7 @@ from uuid import uuid4
 import grpc
 from . import vox_pb2 as p
 from .events import Accepted, Rejected, Error, decode
-from .transport import checked, Closed, Timeout, Protocol, VoxError
+from .transport import Closed, Timeout, Protocol, VoxError
 
 ResponseStart = p.ConversationResponseStart
 
@@ -28,6 +30,10 @@ class SessionConfig:
     turn_previews: bool = False
 
 
+def _update(config):
+    return p.ConversationSessionUpdate(**asdict(config))
+
+
 class _Call:
     _message: Any
 
@@ -43,8 +49,8 @@ class _Call:
     async def _begin(self, first, expected, timeout):
         try:
             async with asyncio.timeout(timeout):
-                await checked(self._call.write(first))
-                msg = await checked(self._call.read())
+                await self._call.write(first)
+                msg = await self._call.read()
                 if msg is grpc.aio.EOF:
                     raise Closed()
                 if not msg.HasField(expected):
@@ -62,7 +68,7 @@ class _Call:
     async def _pump(self):
         failure = None
         try:
-            while (msg := await checked(self._call.read())) is not grpc.aio.EOF:
+            while (msg := await self._call.read()) is not grpc.aio.EOF:
                 event = decode(msg)
                 self._events.put_nowait(event)
                 self._resolve(event)
@@ -94,7 +100,7 @@ class _Call:
         else:
             future.set_result(Accepted(key, event.response_id, event.output))
 
-    async def events(self):
+    async def events(self) -> AsyncIterator[Event]:
         """Read the single ordered stream, including events consumed by helpers."""
         if self._claimed:
             raise Closed("event stream already claimed")
@@ -108,11 +114,11 @@ class _Call:
         async with self._lock:
             if self._closing or self._ended or self._call.done():
                 raise Closed()
-            await checked(self._call.write(self._message(**fields)))
+            await self._call.write(self._message(**fields))
 
     async def configure(self, config: SessionConfig):
         """Update the session's voice and transcription settings."""
-        await self._send(session_update=p.ConversationSessionUpdate(**asdict(config)))
+        await self._send(session_update=_update(config))
 
     async def start_response(self, start: ResponseStart):
         """Propose an output generation without awaiting acceptance."""
@@ -181,8 +187,8 @@ class _Call:
             if not self._ended and not self._closing:
                 self._closing = True
                 if last is not None:
-                    await checked(self._call.write(last))
-                await checked(self._call.done_writing())
+                    await self._call.write(last)
+                await self._call.done_writing()
         await self._reader
 
 
@@ -193,10 +199,10 @@ class Conversation(_Call):
 
     _message = p.ConverseClientMessage
 
-    async def begin(self, config: SessionConfig, timeout: float):
+    async def _start(self, config: SessionConfig, timeout: float):
         """Send session_update first and wait for SessionCreated."""
         return await self._begin(
-            self._message(session_update=asdict(config)), "session_created", timeout
+            self._message(session_update=_update(config)), "session_created", timeout
         )
 
     async def send_audio(self, pcm16: bytes, sample_rate: int = 0):
@@ -217,7 +223,7 @@ class RtcCall(_Call):
 
     _message = p.RtcControlClientMessage
 
-    async def begin(self, session_id: str, timeout: float):
+    async def _start(self, session_id: str, timeout: float):
         """Attach before sending any signaling or conversation commands."""
         return await self._begin(
             self._message(attach={"session_id": session_id}), "attached", timeout

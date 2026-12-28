@@ -1,3 +1,4 @@
+import struct
 import asyncio
 import json
 import grpc
@@ -42,8 +43,10 @@ class Server(
 
     async def Synthesize(self, r, c):
         self.auth(c)
-        yield p.AudioChunk(audio=r.input.encode(), sample_rate=24000)
-        yield p.AudioChunk(audio=r.voice.encode(), sample_rate=24000, is_final=True)
+        yield p.AudioChunk(audio=struct.pack("<3f", -2, -0.5, 0), sample_rate=24000)
+        yield p.AudioChunk(
+            audio=struct.pack("<2f", 0.5, 2), sample_rate=24000, is_final=True
+        )
 
     async def ListVoices(self, r, c):
         self.auth(c)
@@ -105,6 +108,9 @@ class Server(
                 )
             if key == "offer":
                 yield p.RtcControlServerMessage(
+                    browser_event={"event": "test", "payload_json": "[1]"}
+                )
+                yield p.RtcControlServerMessage(
                     answer={
                         "generation": msg.offer.generation,
                         "answer": {"type": "answer", "sdp": msg.offer.offer.sdp},
@@ -164,7 +170,10 @@ async def speech(c, s):
         "model",
         False,
     )
-    assert await c.synthesize_all("hi", voice="v", params={"x": 1}) == (b"hiv", 24000)
+    assert await c.synthesize_all("hi", voice="v", params={"x": 1}) == (
+        struct.pack("<5h", -32767, -16384, 0, 16384, 32767),
+        24000,
+    )
     writer, events = await c.stream_transcription(v.StreamConfig(sample_rate=16000))
     await writer.send_pcm(b"00")
     await writer.send_opus(b"x", 48000, 1)
@@ -216,6 +225,21 @@ async def relay(c, s):
             return
         msg = json.loads(frame["text"])
         output.append(msg)
+        if msg["type"] == "gateway.ready":
+            incoming.put_nowait(
+                {
+                    "type": "websocket.receive",
+                    "text": json.dumps(
+                        {
+                            "type": "rtc.offer",
+                            "data": {
+                                "offer": {"type": "offer", "sdp": 2},
+                                "generation": 2,
+                            },
+                        }
+                    ),
+                }
+            )
         steps = {
             "gateway.ready": (
                 "rtc.offer",
@@ -235,11 +259,23 @@ async def relay(c, s):
 
     await v.Gateway(c)({"type": "websocket"}, incoming.get, send)
     assert output[0]["data"]["session"]["sessionId"] == "test"
-    assert output[1]["id"] == "req" and output[1]["data"]["answer"]["sdp"] == "abc"
-    assert output[2]["data"] == {"candidate": None, "generation": 2}
+    assert output[1]["type"] == "gateway.error"
+    assert output[2] == {
+        "type": "browser.event",
+        "data": {"event": "test", "payload": [1]},
+    }
+    assert output[3]["id"] == "req" and output[3]["data"]["answer"]["sdp"] == "abc"
+    assert output[4]["data"] == {"candidate": None, "generation": 2}
     assert s.commands == ["attach", "offer", "candidates_complete", "close"]
 
 
 @pytest.mark.parametrize("check", [speech, call, relay])
 def test_contract(check):
     asyncio.run(run(check))
+
+
+def test_incomplete_sample():
+    from eleven_vox.audio import pcm16
+
+    with pytest.raises(v.Protocol, match="float32"):
+        pcm16(b"abc")

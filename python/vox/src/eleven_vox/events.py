@@ -96,7 +96,40 @@ class Rejected(Error):
     """The matching start was rejected without closing the event stream."""
 
 
-def decode(msg):
+Event = (
+    Error
+    | StateChanged
+    | TranscriptDone
+    | BrowserEvent
+    | p.ConversationSessionCreated
+    | p.ConversationSpeechStarted
+    | p.ConversationSpeechStopped
+    | p.ConversationTranscriptDelta
+    | p.ConversationTurnPreview
+    | p.ConversationTurnPreviewRevoked
+    | p.ConversationTurnEouPredicted
+    | p.ConversationResponseCreated
+    | p.ConversationResponseCommitted
+    | p.ConversationAudioDelta
+    | p.ConversationAudioClear
+    | p.ConversationAudioSuspend
+    | p.ConversationAudioResume
+    | p.ConversationInterruptionDetected
+    | p.ConversationInterruptionFalsePositive
+    | p.ConversationResponseCancelled
+    | p.ConversationResponseSpokenText
+    | p.ConversationResponseDone
+    | p.RtcSessionAttached
+    | p.RtcControlAnswer
+    | p.RtcIceCandidate
+    | p.RtcIceCandidatesComplete
+    | p.RtcSignalingError
+    | p.RtcControlClosed
+    | p.RtcWireEvent
+)
+
+
+def decode(msg) -> Event:
     """Unwrap either transport into one ordered event vocabulary."""
     key = msg.WhichOneof("msg")
     if not key:
