@@ -29,27 +29,28 @@ pub const REFUSED_SESSION_ID: &str = "sess-refused";
 pub const MALFORMED_SESSION_ID: &str = "sess-malformed";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum Expiry {
+pub enum Scenario {
     #[default]
     Never,
     OnUpdate(std::time::Duration),
     AfterAttachAtOnce,
+    FloodAfterAttach,
 }
 
 #[derive(Default)]
 pub struct Log {
     calls: Mutex<Vec<(String, Option<String>)>>,
     control: Mutex<Vec<String>>,
-    expiry: Mutex<Expiry>,
+    scenario: Mutex<Scenario>,
 }
 
 impl Log {
-    pub fn set_expiry(&self, expiry: Expiry) {
-        *self.expiry.lock().unwrap() = expiry;
+    pub fn set_scenario(&self, scenario: Scenario) {
+        *self.scenario.lock().unwrap() = scenario;
     }
 
-    pub fn expiry(&self) -> Expiry {
-        *self.expiry.lock().unwrap()
+    pub fn scenario(&self) -> Scenario {
+        *self.scenario.lock().unwrap()
     }
 
     pub fn authorizations(&self) -> Vec<(String, Option<String>)> {

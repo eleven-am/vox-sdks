@@ -241,3 +241,18 @@ async fn a_late_mark_sent_from_an_answered_update_does_not_pin_the_next_one() {
         "input: a late mark_sent from the answered update, then the unsent next one dropped; want a third update to start"
     );
 }
+
+#[tokio::test]
+async fn waiting_for_the_reader_ends_when_the_call_closes_while_the_reader_is_busy() {
+    let pending = Arc::new(PendingStarts::default());
+    pending.reader_is_idle(false);
+    let waiter = pending.clone();
+    let waiting = tokio::spawn(async move { waiter.reader_caught_up().await });
+    tokio::task::yield_now().await;
+    pending.close(CloseReason::ConsumerStalled);
+    let finished = tokio::time::timeout(Duration::from_secs(1), waiting).await;
+    assert!(
+        finished.is_ok(),
+        "input: the reader is busy and the call closes with ConsumerStalled; want the wait to end within 1 s"
+    );
+}

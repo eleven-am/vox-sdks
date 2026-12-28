@@ -2,7 +2,7 @@
 
 use super::proto::*;
 use super::reaction::{Command, HOLD_OPEN_VOICE, Reaction, react, transcript_for_audio};
-use super::{Expiry, FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID};
+use super::{FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID, Scenario};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -158,8 +158,12 @@ pub fn control(
         if sender.send(Ok(first)).await.is_err() {
             return;
         }
-        if log.expiry() == Expiry::AfterAttachAtOnce {
+        if log.scenario() == Scenario::AfterAttachAtOnce {
             expire(&sender, std::time::Duration::ZERO).await;
+            return;
+        }
+        if log.scenario() == Scenario::FloodAfterAttach {
+            flood_then_hold_open(&sender).await;
             return;
         }
         while let Some(Ok(message)) = inbound.next().await {
@@ -169,6 +173,19 @@ pub fn control(
         }
     });
     Ok(Response::new(outgoing))
+}
+
+const FLOOD_EVENTS: usize = 10_000;
+const FLOOD_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn flood_then_hold_open(sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>) {
+    for _ in 0..FLOOD_EVENTS {
+        let event = RtcControlServerMessage::from(transcript_for_audio(0, 16_000));
+        if sender.send(Ok(event)).await.is_err() {
+            return;
+        }
+    }
+    tokio::time::sleep(FLOOD_HOLD).await;
 }
 
 async fn expire(
@@ -195,9 +212,9 @@ async fn serve_control(
     use rtc_control_client_message::Msg;
     let Some(msg) = message.msg else { return true };
     if matches!(msg, Msg::SessionUpdate(_)) {
-        match log.expiry() {
-            Expiry::OnUpdate(end_delay) => return expire(sender, end_delay).await,
-            Expiry::Never | Expiry::AfterAttachAtOnce => {}
+        match log.scenario() {
+            Scenario::OnUpdate(end_delay) => return expire(sender, end_delay).await,
+            Scenario::Never | Scenario::AfterAttachAtOnce | Scenario::FloodAfterAttach => {}
         }
     }
     let command = match msg {

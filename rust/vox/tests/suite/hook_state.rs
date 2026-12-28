@@ -1,4 +1,4 @@
-use super::fake::{Expiry, start};
+use super::fake::{Scenario, start};
 use super::gateway::{PATIENCE, browser, next_frame, serve};
 use eleven_vox::{ConversationCommands, GatewayOptions, GatewaySession, SessionConfig};
 use futures_util::StreamExt;
@@ -182,7 +182,7 @@ async fn no_ready_follows_a_closed_event_even_before_the_stream_ends() {
 async fn the_default_path_reports_the_closed_reason_and_never_sends_ready() {
     let vox = start().await;
     vox.log
-        .set_expiry(Expiry::OnUpdate(Duration::from_millis(300)));
+        .set_scenario(Scenario::OnUpdate(Duration::from_millis(300)));
     let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
     let mut socket = browser(&url).await;
     let ended = ended(&mut socket).await;
@@ -203,7 +203,7 @@ async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxErr
 async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
     let vox = start().await;
     vox.log
-        .set_expiry(Expiry::OnUpdate(Duration::from_millis(300)));
+        .set_scenario(Scenario::OnUpdate(Duration::from_millis(300)));
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: Some(hook),
@@ -233,7 +233,7 @@ async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
 
 async fn expired_run(hooked: bool) -> Ended {
     let vox = start().await;
-    vox.log.set_expiry(Expiry::OnUpdate(Duration::ZERO));
+    vox.log.set_scenario(Scenario::OnUpdate(Duration::ZERO));
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: hooked.then_some(hook),
@@ -278,7 +278,7 @@ async fn count_then_return(
 
 async fn ended_after_attach(hooked: bool) -> (Ended, usize) {
     let vox = start().await;
-    vox.log.set_expiry(Expiry::AfterAttachAtOnce);
+    vox.log.set_scenario(Scenario::AfterAttachAtOnce);
     let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = started.clone();
     let hook: eleven_vox::SessionHook =
@@ -341,7 +341,8 @@ const TRANSPORT_HELD_OPEN: Duration = Duration::from_secs(5);
 
 async fn run_with_transport_held_open(hooked: bool) -> (Ended, Duration) {
     let vox = start().await;
-    vox.log.set_expiry(Expiry::OnUpdate(TRANSPORT_HELD_OPEN));
+    vox.log
+        .set_scenario(Scenario::OnUpdate(TRANSPORT_HELD_OPEN));
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: hooked.then_some(hook),
@@ -391,7 +392,7 @@ async fn propagate_configure_failure(session: GatewaySession) -> Result<(), elev
 async fn a_hook_that_propagates_the_failure_of_an_expired_call_reports_the_expiry() {
     let vox = start().await;
     vox.log
-        .set_expiry(Expiry::OnUpdate(Duration::from_millis(300)));
+        .set_scenario(Scenario::OnUpdate(Duration::from_millis(300)));
     let hook: eleven_vox::SessionHook =
         Arc::new(|session| Box::pin(propagate_configure_failure(session)));
     let options = GatewayOptions {
@@ -424,5 +425,25 @@ async fn a_refusal_the_hook_returned_before_any_end_still_wins() {
         (ended.kinds, ended.reason.as_str()),
         (vec!["gateway.error".to_owned()], "not allowed"),
         "input: hook refuses with 'not allowed' on a live call; want gateway.error and that reason"
+    );
+}
+
+#[tokio::test]
+async fn setup_ends_promptly_when_events_flood_in_and_the_transport_stays_open() {
+    let vox = start().await;
+    vox.log.set_scenario(Scenario::FloodAfterAttach);
+    let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
+    let mut socket = browser(&url).await;
+    let started = std::time::Instant::now();
+    let ended = ended(&mut socket).await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        (
+            ended.kinds.contains(&"gateway.ready".to_owned()),
+            elapsed < Duration::from_secs(3)
+        ),
+        (false, true),
+        "input: 10000 events right after attach, transport held open, no hook; got frames {:?} and close after {elapsed:?}, want no ready and a close under 3 s",
+        ended.kinds
     );
 }
