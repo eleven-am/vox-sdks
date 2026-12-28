@@ -59,7 +59,7 @@ pub(super) async fn serve(
             return;
         }
     };
-    if admitted.ended {
+    if admitted.ended || call.has_ended() {
         end_before_ready(&state, &mut browser, &call, &admitted.held).await;
         return;
     }
@@ -88,16 +88,23 @@ async fn end_before_ready(
     call: &RtcCall,
     held: &[Result<RtcEvent>],
 ) {
-    let failure = held.iter().find_map(|item| item.as_ref().err());
-    let reason = match failure {
-        Some(error) => {
-            state.report(error);
-            error.to_string()
-        }
-        None => REASON_VOX_ENDED.to_owned(),
-    };
+    let reason = ending_reason(state, held);
     browser.close(CLOSE_INTERNAL_ERROR, &reason).await;
     call.close(&reason).await;
+}
+
+fn ending_reason(state: &GatewayState, held: &[Result<RtcEvent>]) -> String {
+    for item in held {
+        match item {
+            Err(error) => {
+                state.report(error);
+                return error.to_string();
+            }
+            Ok(RtcEvent::Closed { reason }) => return reason.clone(),
+            Ok(_) => {}
+        }
+    }
+    REASON_VOX_ENDED.to_owned()
 }
 
 async fn start_session(

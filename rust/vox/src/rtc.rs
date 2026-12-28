@@ -139,6 +139,10 @@ impl Client {
 }
 
 impl RtcCall {
+    pub(crate) fn has_ended(&self) -> bool {
+        self.link.pending().closed().is_some()
+    }
+
     /// The media provider Vox reported when attaching.
     pub fn provider(&self) -> &str {
         &self.provider

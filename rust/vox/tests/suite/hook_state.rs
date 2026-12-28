@@ -10,13 +10,20 @@ const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 async fn frame_types_until_close(socket: &mut super::gateway::Socket) -> Vec<String> {
     let mut kinds = Vec::new();
-    while let Ok(Some(Ok(message))) = tokio::time::timeout(CLOSE_WAIT, socket.next()).await {
-        if let Message::Text(text) = message {
-            let frame: Value = serde_json::from_str(text.as_str()).unwrap();
-            kinds.push(frame["type"].as_str().unwrap_or_default().to_owned());
+    loop {
+        let next = tokio::time::timeout(CLOSE_WAIT, socket.next())
+            .await
+            .expect("the socket neither closed nor ended in time");
+        match next {
+            Some(Ok(Message::Text(text))) => {
+                let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                kinds.push(frame["type"].as_str().unwrap_or_default().to_owned());
+            }
+            Some(Ok(Message::Close(_))) | None => return kinds,
+            Some(Ok(_)) => {}
+            Some(Err(error)) => panic!("socket failed with {error:?}, want a close"),
         }
     }
-    kinds
 }
 
 async fn drain_to_the_end(mut session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
@@ -114,5 +121,38 @@ async fn an_early_upstream_failure_ends_the_hook_events_and_blocks_ready() {
     assert!(
         kinds.is_empty(),
         "input: a protocol failure during setup; got frames {kinds:?}, want none (no ready, no refusal)"
+    );
+}
+
+async fn wait_for_closed_then_return(
+    mut session: GatewaySession,
+) -> Result<(), eleven_vox::BoxError> {
+    session
+        .call
+        .send_client_event("expire-session", &serde_json::json!({}))
+        .await?;
+    while let Some(item) = session.events.next().await {
+        if matches!(item, Ok(eleven_vox::RtcEvent::Closed { .. })) {
+            return Ok(());
+        }
+    }
+    Err("the stream ended without a closed event".into())
+}
+
+#[tokio::test]
+async fn no_ready_follows_a_closed_event_even_before_the_stream_ends() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|session: GatewaySession| Box::pin(wait_for_closed_then_return(session)));
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let kinds = frame_types_until_close(&mut socket).await;
+    assert!(
+        kinds.is_empty(),
+        "input: the session expired during setup and the hook returned at once; got frames {kinds:?}, want none"
     );
 }

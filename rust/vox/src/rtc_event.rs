@@ -161,6 +161,10 @@ impl crate::conversation::pump::Incoming for RtcEvent {
             _ => None,
         }
     }
+
+    fn ends_the_call(&self) -> bool {
+        matches!(self, Self::Closed { .. })
+    }
 }
 
 #[cfg(test)]

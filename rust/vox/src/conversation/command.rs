@@ -1,5 +1,6 @@
 //! Commands a client sends during a conversation, shared by PCM and WebRTC calls.
 
+use super::event::SessionCreated;
 use crate::json::JsonObject;
 use serde::Serialize;
 
@@ -30,6 +31,13 @@ pub struct SessionConfig {
 pub(crate) struct RequestedFlags {
     pub(crate) include_word_timestamps: bool,
     pub(crate) speech_context: bool,
+}
+
+impl RequestedFlags {
+    pub(crate) fn apply_to(self, created: &mut SessionCreated) {
+        created.include_word_timestamps = self.include_word_timestamps;
+        created.speech_context = self.speech_context;
+    }
 }
 
 impl From<&SessionConfig> for RequestedFlags {

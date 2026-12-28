@@ -76,11 +76,8 @@ impl Client {
                     .await
             })
             .await?;
-        let session = SessionCreated {
-            include_word_timestamps: requested.include_word_timestamps,
-            speech_context: requested.speech_context,
-            ..expect_session_created(first)?
-        };
+        let mut session = expect_session_created(first)?;
+        requested.apply_to(&mut session);
         let pending = Arc::new(PendingStarts::default());
         let Pump { events, task } = pump::spawn(stream, event_from, pending.clone());
         Ok(Conversation {

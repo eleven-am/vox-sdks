@@ -15,11 +15,17 @@ pub(crate) const EVENT_BACKLOG: usize = 4096;
 
 pub(crate) trait Incoming {
     fn conversation_event(&mut self) -> Option<&mut Event>;
+
+    fn ends_the_call(&self) -> bool;
 }
 
 impl Incoming for Event {
     fn conversation_event(&mut self) -> Option<&mut Event> {
         Some(self)
+    }
+
+    fn ends_the_call(&self) -> bool {
+        false
     }
 }
 
@@ -91,6 +97,9 @@ impl<Message, Item: Incoming> Reader<Message, Item> {
         while let Some(mut item) = self.next_decoded().await {
             if let Some(event) = item.as_mut().ok().and_then(Incoming::conversation_event) {
                 self.pending.observe(event);
+            }
+            if item.as_ref().is_ok_and(Incoming::ends_the_call) {
+                self.pending.close(CloseReason::Ended);
             }
             let failed = item.as_ref().err().cloned();
             if let Some(Error::Closed(why)) = &failed {

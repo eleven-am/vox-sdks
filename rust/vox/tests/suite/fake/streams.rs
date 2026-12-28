@@ -11,6 +11,8 @@ use tokio_stream::{Stream, StreamExt};
 use tonic::{Request, Response, Status, Streaming};
 
 pub const DUPLICATE_READY_MODEL: &str = "duplicate-ready";
+const EXPIRE_EVENT: &str = "expire-session";
+const EXPIRY_END_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 const SLOW_ANSWER_VOICE: &str = "slow-answer";
 const SLOW_ANSWER_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -195,6 +197,7 @@ async fn serve_signaling(
 ) -> bool {
     use rtc_control_client_message::Msg;
     use rtc_control_server_message::Msg as Reply;
+    let mut expiring = false;
     let replies = match msg {
         Msg::Offer(offer) => {
             let sdp = offer
@@ -240,6 +243,14 @@ async fn serve_signaling(
             ));
             vec![]
         }
+        Msg::ClientEvent(event) if event.event == EXPIRE_EVENT => {
+            log.record_control(format!("client_event:{}", event.event));
+            expiring = true;
+            vec![Reply::Closed(RtcControlClosed {
+                session_id: SESSION_ID.to_owned(),
+                reason: "expired".to_owned(),
+            })]
+        }
         Msg::ClientEvent(event) => {
             log.record_control(format!(
                 "client_event:{}:{}",
@@ -267,6 +278,9 @@ async fn serve_signaling(
         {
             return false;
         }
+    }
+    if expiring {
+        tokio::time::sleep(EXPIRY_END_DELAY).await;
     }
     !closing
 }
