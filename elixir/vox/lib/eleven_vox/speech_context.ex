@@ -49,16 +49,10 @@ defmodule ElevenVox.SpeechContext do
           unavailable: [track()] | nil
         }
 
-  @spec decode(Google.Protobuf.Struct.t() | nil) :: {:ok, t() | nil} | {:error, :invalid}
-  @doc "Decode speech-context v2, distinguishing missing context from malformed tracks."
-  def decode(nil), do: {:ok, nil}
-
-  def decode(%Google.Protobuf.Struct{} = value) do
-    case decode_map(context_map(value)) do
-      nil -> {:error, :invalid}
-      context -> {:ok, context}
-    end
-  end
+  @doc "Return v2 speech context or nil when absent, unsupported or malformed."
+  @spec decode(Google.Protobuf.Struct.t() | nil) :: t() | nil
+  def decode(nil), do: nil
+  def decode(%Google.Protobuf.Struct{} = value), do: decode_map(context_map(value))
 
   @context_keys ~w(schema_version status emotions vocal sounds unavailable)
   @span_keys ~w(label start_ms end_ms)

@@ -83,7 +83,10 @@ defmodule ElevenVox do
         id: id
       })
 
-  @doc "Recognize up to 64 MiB with optional timing and speech context."
+  @doc """
+  Recognize up to 64 MiB and return `{:ok, transcript}` or `{:error, reason}`.
+  The transcript includes optional timing and nil for absent or invalid speech context.
+  """
   @spec transcribe(client(), binary(), keyword()) :: result(map())
   def transcribe(client, audio, opts \\ [])
 
@@ -108,7 +111,7 @@ defmodule ElevenVox do
              request
              | audio: audio
            }) do
-      Event.transcript(r)
+      {:ok, Event.transcript(r)}
     end
   end
 
