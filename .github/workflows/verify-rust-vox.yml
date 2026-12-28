@@ -1,0 +1,23 @@
+name: Verify Rust Vox SDK
+
+on:
+  pull_request:
+    paths:
+      - "rust/vox/**"
+      - "proto/**"
+      - "fixtures/**"
+      - ".github/workflows/verify-rust-vox.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust/vox
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup component add rustfmt clippy
+      - run: ./verify
