@@ -237,7 +237,7 @@ async fn an_attach_answered_with_an_error_is_rejected_with_its_code() {
         .await
         .err()
         .expect("attach should fail");
-    let Error::Rejected {
+    let Error::CommandRejected {
         code,
         message,
         recoverable,

@@ -44,7 +44,7 @@ impl Client {
 
     /// Opens a PCM call, waiting up to `timeout` for `SessionCreated`, connecting included.
     ///
-    /// Fails with [`Error::Rejected`] when Vox answers the configuration with an `error` event (an
+    /// Fails with [`Error::CommandRejected`] when Vox answers the configuration with an `error` event (an
     /// unknown model or voice, for instance), [`Error::Timeout`] when `SessionCreated` does not
     /// arrive in time, [`Error::Protocol`] when the first event is anything else,
     /// [`Error::Closed`] when Vox ends the stream first, and the token and RPC errors of any call.
@@ -143,7 +143,7 @@ fn expect_session_created(first: Event) -> Result<SessionCreated> {
             message,
             recoverable,
             ..
-        }) => Err(Error::Rejected {
+        }) => Err(Error::CommandRejected {
             code,
             message,
             recoverable,

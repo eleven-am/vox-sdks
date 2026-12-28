@@ -102,7 +102,7 @@ impl Client {
 
     /// Opens the control stream of `session_id`, waiting up to `timeout` for `attached`, connecting included.
     ///
-    /// Sends `attach` first, as Vox requires. Fails with [`Error::Timeout`], [`Error::Rejected`]
+    /// Sends `attach` first, as Vox requires. Fails with [`Error::Timeout`], [`Error::CommandRejected`]
     /// when Vox answers the attach with an error, [`Error::Protocol`] when the first message is
     /// anything else, [`Error::Rpc`] when Vox refuses the attachment with a status (for instance to
     /// a caller that did not create the session), [`Error::Closed`] when Vox ends the stream
@@ -252,7 +252,7 @@ fn attach_reply(message: proto::RtcControlServerMessage) -> Result<Option<String
     match message.msg {
         None => Ok(None),
         Some(ServerMsg::Attached(attached)) => Ok(Some(attached.provider)),
-        Some(ServerMsg::Error(refusal)) => Err(Error::Rejected {
+        Some(ServerMsg::Error(refusal)) => Err(Error::CommandRejected {
             code: ErrorCode::from_wire(&refusal.code),
             message: refusal.message,
             recoverable: refusal.recoverable,

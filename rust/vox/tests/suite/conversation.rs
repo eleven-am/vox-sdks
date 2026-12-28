@@ -49,7 +49,7 @@ async fn a_refused_configuration_fails_the_open_with_the_reason() {
         .await
         .err()
         .expect("open should fail");
-    let Error::Rejected {
+    let Error::CommandRejected {
         code,
         message,
         recoverable,

@@ -41,7 +41,7 @@ pub enum Error {
     /// Vox refused to start a call: it answered the opening `session_update` or `attach` with an
     /// `error` event, which is a normal answer and not a contract violation.
     #[error("vox refused with {}: {message}", code.as_str())]
-    Rejected {
+    CommandRejected {
         /// Why Vox refused.
         code: ErrorCode,
         /// Human-readable description; not stable API.

@@ -29,9 +29,9 @@ let client = Client::new("https://vox.horus.maix.ovh", tokens)?;
 machine, `Client::loopback("http://127.0.0.1:9090")?` sends no authorization.
 
 Failures are one `Error` type: `TokenUnavailable(cause)`, `InvalidToken`,
-`Rpc { code, message }`, `Closed`, `Rejected { code, message, recoverable }`,
+`Rpc { code, message }`, `Closed`, `CommandRejected { code, message, recoverable }`,
 `Timeout { what, generation_id }`, `InvalidArgument(detail)` and `Protocol(detail)`.
-`Rejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
+`CommandRejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
 as an unknown voice. `InvalidArgument` is a caller mistake: a malformed endpoint, a
 remote endpoint without a token source, audio over the limit. `Closed` is every end of a
 stream the caller did not ask for. In-call conversation `error` events are
