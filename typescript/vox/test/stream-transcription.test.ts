@@ -95,6 +95,36 @@ test("streamTranscription sends config first, waits for ready and maps every out
   ]);
 });
 
+test("a final transcript with a malformed speech context is delivered without it", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  const session = await client.streamTranscription({ speechContext: true });
+  stream.send({
+    transcript: {
+      text: "still here",
+      is_partial: false,
+      start_ms: 0,
+      end_ms: 10,
+      speech_context: jsonToStruct({ schema_version: 2, status: "complete", emotions: [] }),
+    },
+  });
+  const got = await collect(session.events(), 1);
+  expectEqual("events", "final with a complete context missing vocal and sounds", got, [
+    {
+      type: "final",
+      text: "still here",
+      startMs: 0,
+      endMs: 10,
+      audioDurationMs: 0,
+      processingDurationMs: 0,
+      model: "",
+      words: [],
+      segments: [],
+    },
+  ]);
+});
+
 test("input methods send PCM, Opus and encoded frames and finish sends EndOfStream", async () => {
   stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
     if (memberOf(message) === "config") scripted.send({ ready: {} });

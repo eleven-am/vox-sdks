@@ -335,13 +335,18 @@ async function finalTranscriptEvent(speechContext: WireStruct): Promise<Conversa
   return got[1] as ConversationEvent;
 }
 
-function firstEmotion(context: WireStruct): Record<string, WireValue> {
-  const fields = context.fields?.["emotions"]?.listValue?.values?.[0]?.structValue?.fields;
-  if (!fields) throw new Error("the context must hold an emotion span");
+function firstSpan(context: WireStruct, track: string): Record<string, WireValue> {
+  const fields = context.fields?.[track]?.listValue?.values?.[0]?.structValue?.fields;
+  if (!fields) throw new Error(`the context must hold a span in ${track}`);
   return fields;
 }
 
-const transcriptWithContext = {
+const speakerContext = {
+  ...completeContext,
+  vocal: [{ label: "whisper", start_ms: 0, end_ms: 400 }],
+};
+
+const transcriptWithSpeakerContext = {
   type: "transcript_done",
   transcript: "hi",
   language: "en",
@@ -352,21 +357,23 @@ const transcriptWithContext = {
     schemaVersion: 2,
     status: "complete",
     emotions: [{ label: "calm", startMs: 0, endMs: 400 }],
-    vocal: [],
+    vocal: [{ label: "whisper", startMs: 0, endMs: 400 }],
     sounds: [],
   },
 };
 
-for (const [name, score] of [
-  ["an unset Value", unsetValue],
-  ["NaN", { numberValue: Number.NaN }],
-] as const) {
-  test(`a score holding ${name} on an emotion span is an unknown key and keeps the context`, async () => {
-    const context = jsonToStruct(completeContext);
-    firstEmotion(context)["score"] = score;
-    const event = await finalTranscriptEvent(context);
-    expectEqual("transcript_done", `emotion score ${name}`, event, transcriptWithContext);
-  });
+for (const track of ["emotions", "vocal"]) {
+  for (const [name, score] of [
+    ["an unset Value", unsetValue],
+    ["NaN", { numberValue: Number.NaN }],
+  ] as const) {
+    test(`a score holding ${name} on a span in ${track} is an unknown key and keeps the context`, async () => {
+      const context = jsonToStruct(speakerContext);
+      firstSpan(context, track)["score"] = score;
+      const event = await finalTranscriptEvent(context);
+      expectEqual("transcript_done", `${track} score ${name}`, event, transcriptWithSpeakerContext);
+    });
+  }
 }
 
 test("an explicit null speaker track omits the context, not the transcript", async () => {
@@ -408,7 +415,7 @@ test("an unset Value under an unknown speech-context key is ignored", async () =
     ...completeContext,
     emotions: [{ label: "calm", start_ms: 0, end_ms: 400 }],
   });
-  firstEmotion(nested)["future"] = unsetValue;
+  firstSpan(nested, "emotions")["future"] = unsetValue;
   const event = await finalTranscriptEvent({
     fields: { ...nested.fields, extra: unsetValue },
   });
