@@ -90,7 +90,10 @@ func (*invalidEvent) event() {}
 func (*invalidEvent) conversationEvent() {}
 
 // SessionCreated exposes the ConversationSessionCreated payload.
-type SessionCreated struct{ *pb.ConversationSessionCreated }
+type SessionCreated struct {
+	*pb.ConversationSessionCreated
+	recognition recognitionSettings
+}
 
 func (*SessionCreated) event() {}
 
@@ -285,7 +288,7 @@ func (*WireEvent) event() {}
 func decodeConverseServerMessage(msg *pb.ConverseServerMessage) ConversationEvent {
 	switch x := msg.Msg.(type) {
 	case *pb.ConverseServerMessage_SessionCreated:
-		return &SessionCreated{x.SessionCreated}
+		return &SessionCreated{ConversationSessionCreated: x.SessionCreated}
 	case *pb.ConverseServerMessage_SpeechStarted:
 		return &SpeechStarted{x.SpeechStarted}
 	case *pb.ConverseServerMessage_SpeechStopped:

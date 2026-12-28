@@ -53,7 +53,11 @@ func (c *Client) ConverseWithTimeout(ctx context.Context, o SessionConfig, limit
 		if err := s.stream.RecvMsg(m); err != nil {
 			return nil, err
 		}
-		return decodeConverseServerMessage(m), nil
+		event := decodeConverseServerMessage(m)
+		if created, ok := event.(*SessionCreated); ok {
+			created.recognition = recognitionFrom(o)
+		}
+		return event, nil
 	})
 	err = a.begin(a.commands.update(o.message()), limit, func(e ConversationEvent) bool { _, ok := e.(*SessionCreated); return ok })
 	if err != nil {

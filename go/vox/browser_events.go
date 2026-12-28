@@ -37,7 +37,7 @@ func (r *relay) conversation(e ConversationEvent) error {
 	case *TranscriptDone:
 		return r.send("", "conversation.item.input_audio_transcription.completed", map[string]any{"transcript": v.Transcript, "language": v.Language, "start_ms": v.StartMS, "end_ms": v.EndMS, "words": v.Words, "eou_probability": v.EOUProbability, "preview_id": v.PreviewID, "speech_context": v.SpeechContext, "entities": []string{}, "topics": []string{}})
 	case *SessionCreated:
-		session := map[string]any{"stt_model": v.SttModel, "tts_model": v.TtsModel, "voice": v.Voice, "language": v.Language, "sample_rate": v.SampleRate, "output_sample_rate": v.SampleRate, "output_audio_format": "pcm16", "vad_backend": v.VadBackend, "turn_profile": v.TurnProfile, "turn_detector": v.TurnDetector, "turn_previews": v.TurnPreviews, "turn_policy": browserPolicy(v.Policy), "include_word_timestamps": r.call.recognition.Load()&timestampsOption != 0, "speech_context": r.call.recognition.Load()&contextOption != 0}
+		session := map[string]any{"stt_model": v.SttModel, "tts_model": v.TtsModel, "voice": v.Voice, "language": v.Language, "sample_rate": v.SampleRate, "output_sample_rate": v.SampleRate, "output_audio_format": "pcm16", "vad_backend": v.VadBackend, "turn_profile": v.TurnProfile, "turn_detector": v.TurnDetector, "turn_previews": v.TurnPreviews, "turn_policy": browserPolicy(v.Policy), "include_word_timestamps": v.recognition.timestamps, "speech_context": v.recognition.speechContext}
 		return r.send("", "session.created", map[string]any{"session": session})
 	case *SpeechStarted:
 		return r.send("", "input_audio_buffer.speech_started", v.ConversationSpeechStarted)

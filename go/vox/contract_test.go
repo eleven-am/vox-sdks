@@ -25,6 +25,7 @@ type scenario struct {
 	invalidEvent    bool
 	onStart         func(string) *pb.ConverseServerMessage
 	record          chan any
+	onUpdate        func(*pb.ConversationSessionUpdate) *pb.ConverseServerMessage
 }
 type recordingServer struct {
 	grpc.ServerStream
@@ -62,7 +63,7 @@ func (script scenario) client(t *testing.T) *Client {
 		case "/vox.ConversationService/Converse":
 			return script.fakeCall(s)
 		case "/vox.RtcService/Control":
-			return fakeControl(s)
+			return script.fakeControl(s)
 		default:
 			return fakeRequest(method, s)
 		}
@@ -192,7 +193,7 @@ func (f scenario) respond(s grpc.ServerStream) error {
 	}
 }
 
-func fakeControl(s grpc.ServerStream) error {
+func (f scenario) fakeControl(s grpc.ServerStream) error {
 	for {
 		r := new(pb.RtcControlClientMessage)
 		if err := s.RecvMsg(r); err != nil {
@@ -202,6 +203,12 @@ func fakeControl(s grpc.ServerStream) error {
 		switch {
 		case r.GetAttach() != nil:
 			out.Msg = &pb.RtcControlServerMessage_Attached{Attached: &pb.RtcSessionAttached{SessionId: r.GetAttach().SessionId}}
+		case r.GetSessionUpdate() != nil:
+			reply := &pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{Language: r.GetSessionUpdate().Language}}}
+			if f.onUpdate != nil {
+				reply = f.onUpdate(r.GetSessionUpdate())
+			}
+			out.Msg = &pb.RtcControlServerMessage_Conversation{Conversation: reply}
 		case r.GetOffer() != nil:
 			out.Msg = &pb.RtcControlServerMessage_Answer{Answer: &pb.RtcControlAnswer{Generation: r.GetOffer().Generation, Answer: &pb.RtcSessionDescription{Type: "answer", Sdp: r.GetOffer().Offer.Sdp}}}
 		case r.GetCandidatesComplete() != nil:
@@ -365,6 +372,11 @@ func TestRelay(t *testing.T) {
 		t.Fatalf("open got %v want gateway.ready", ready)
 	}
 	must(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"id":"q","type":"rtc.offer","data":{"offer":{"type":"offer","sdp":"abc"},"generation":2}}`)))
+	var created envelope
+	must(t, conn.ReadJSON(&created))
+	if created.Type != "session.created" {
+		t.Fatalf("default configuration: got %v want session.created", created)
+	}
 	must(t, conn.ReadJSON(&answer))
 	if answer.ID != "q" || answer.Type != "rtc.answer" || answer.Data.(map[string]any)["generation"] != float64(2) || answer.Data.(map[string]any)["answer"].(map[string]any)["sdp"] != "abc" {
 		t.Fatalf("offer got %v want q rtc.answer", answer)

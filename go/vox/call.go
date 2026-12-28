@@ -4,7 +4,7 @@ import (
 	"errors"
 	"io"
 	"sync"
-	"sync/atomic"
+
 	"time"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
@@ -60,15 +60,16 @@ type commands interface {
 // Call shares generation-aware commands across PCM and RTC.
 type Call struct {
 	*sender
-	recognition atomic.Uint32
-	commands    commands
-	terminal    error
-	done        chan struct{}
-	closeOnce   sync.Once
-	closeDone   chan struct{}
-	closeErr    error
-	pendingMu   sync.Mutex
-	pending     map[string]chan StartResult
+	configSlot chan struct{}
+	update     *configuration
+	commands   commands
+	terminal   error
+	done       chan struct{}
+	closeOnce  sync.Once
+	closeDone  chan struct{}
+	closeErr   error
+	pendingMu  sync.Mutex
+	pending    map[string]chan StartResult
 }
 
 const eventLimit = 4096
@@ -80,7 +81,7 @@ type receiver[T Event] struct {
 }
 
 func newReceiver[T Event](s *sender, commands commands, read func() (T, error)) *receiver[T] {
-	a := &Call{sender: s, commands: commands, done: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]chan StartResult)}
+	a := &Call{configSlot: make(chan struct{}, 1), sender: s, commands: commands, done: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]chan StartResult)}
 	return &receiver[T]{Call: a, events: make(chan T, eventLimit), read: read}
 }
 
@@ -140,6 +141,7 @@ func (a *receiver[T]) pump() {
 			a.terminal = invalid.err
 			return
 		}
+		a.snapshotConfig(e)
 		select {
 		case a.events <- e:
 			a.resolve(e)
@@ -164,53 +166,6 @@ func (a *Call) Err() error {
 	default:
 		return nil
 	}
-}
-
-func (a *Call) resolve(e Event) {
-	var key string
-	var result StartResult
-	switch v := e.(type) {
-	case *ResponseCreated:
-		key = v.GenerationId
-		result = Accepted{key, v.ResponseId, v.Output}
-	case *ConversationError:
-		key = v.GenerationID
-		result = Rejected(*v)
-	default:
-		return
-	}
-	a.pendingMu.Lock()
-	defer a.pendingMu.Unlock()
-	select {
-	case a.pending[key] <- result:
-	default:
-	}
-}
-
-const (
-	timestampsOption = 1 << iota
-	contextOption
-)
-
-// Configure initializes RTC. Vox rejects repeat updates on PCM calls.
-func (a *Call) Configure(o SessionConfig) error {
-	if err := validateRate(o.SampleRate); err != nil {
-		return err
-	}
-	var flags uint32
-	if o.IncludeWordTimestamps {
-		flags |= timestampsOption
-	}
-	if o.SpeechContext {
-		flags |= contextOption
-	}
-	a.sendMu.Lock()
-	defer a.sendMu.Unlock()
-	if err := a.sendLocked(a.commands.update(o.message())); err != nil {
-		return err
-	}
-	a.recognition.Store(flags)
-	return nil
 }
 
 // StartResponse requests a new generation without waiting.
