@@ -180,13 +180,8 @@ async fn no_ready_follows_a_closed_event_even_before_the_stream_ends() {
 #[tokio::test]
 async fn the_default_path_reports_the_closed_reason_and_never_sends_ready() {
     let vox = start().await;
-    let options = GatewayOptions {
-        session: eleven_vox::RtcSessionOptions {
-            browser_events: Some(true),
-        },
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
+    vox.log.expire_on_update();
+    let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
     let mut socket = browser(&url).await;
     let ended = ended(&mut socket).await;
     assert_eq!(
@@ -205,12 +200,10 @@ async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxErr
 #[tokio::test]
 async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
     let vox = start().await;
+    vox.log.expire_on_update();
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: Some(hook),
-        session: eleven_vox::RtcSessionOptions {
-            browser_events: Some(true),
-        },
         ..Default::default()
     };
     let (gateway, url) = serve(&vox, options).await;
@@ -222,13 +215,13 @@ async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
         (
             ended.kinds,
             ended.reason.as_str(),
-            elapsed < std::time::Duration::from_secs(6)
+            elapsed < std::time::Duration::from_secs(1)
         ),
         (Vec::<String>::new(), "expired", true),
-        "input: hook never returns, upstream ends after {elapsed:?}; want no frames, reason expired, closed within 6 s"
+        "input: hook never returns, upstream ends after {elapsed:?}; want no frames, reason expired, closed within 1 s"
     );
     let shut = tokio::time::timeout(
-        std::time::Duration::from_secs(6),
+        std::time::Duration::from_secs(1),
         gateway.close("test over"),
     )
     .await;

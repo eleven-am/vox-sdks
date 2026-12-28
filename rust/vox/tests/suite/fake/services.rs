@@ -1,7 +1,7 @@
 //! The fake's unary services and synthesis stream.
 
 use super::proto::*;
-use super::{EXPIRING_SESSION_ID, FakeVox, SESSION_ID};
+use super::{FakeVox, SESSION_ID};
 use std::pin::Pin;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
@@ -277,13 +277,8 @@ impl rtc_service_server::RtcService for FakeVox {
         let browser_events = request.into_inner().browser_events;
         self.log
             .record_control(format!("create:browser_events={browser_events:?}"));
-        let session_id = if browser_events == Some(true) {
-            EXPIRING_SESSION_ID
-        } else {
-            SESSION_ID
-        };
         Ok(Response::new(RtcSessionBootstrap {
-            session_id: session_id.to_owned(),
+            session_id: SESSION_ID.to_owned(),
             expires_at: "2026-12-28T12:00:00Z".to_owned(),
             ice_servers: vec![RtcIceServer {
                 urls: vec!["stun:stun.example:3478".to_owned()],

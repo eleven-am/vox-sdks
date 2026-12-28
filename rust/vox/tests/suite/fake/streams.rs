@@ -2,9 +2,7 @@
 
 use super::proto::*;
 use super::reaction::{Command, HOLD_OPEN_VOICE, Reaction, react, transcript_for_audio};
-use super::{
-    EXPIRING_SESSION_ID, FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID,
-};
+use super::{FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -139,8 +137,7 @@ pub fn control(
             drop(sender.send(Ok(message)).await);
             return;
         }
-        let expiring = attach.session_id == EXPIRING_SESSION_ID;
-        if attach.session_id != SESSION_ID && !expiring {
+        if attach.session_id != SESSION_ID {
             drop(
                 sender
                     .send(Err(Status::permission_denied(
@@ -162,12 +159,7 @@ pub fn control(
             return;
         }
         while let Some(Ok(message)) = inbound.next().await {
-            let keep_going = if expiring && is_session_update(&message) {
-                expire_on_update(&sender).await
-            } else {
-                serve_control(&log, &sender, message).await
-            };
-            if !keep_going {
+            if !serve_control(&log, &sender, message).await {
                 return;
             }
         }
@@ -175,16 +167,9 @@ pub fn control(
     Ok(Response::new(outgoing))
 }
 
-fn is_session_update(message: &RtcControlClientMessage) -> bool {
-    matches!(
-        &message.msg,
-        Some(rtc_control_client_message::Msg::SessionUpdate(_))
-    )
-}
-
-async fn expire_on_update(sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>) -> bool {
+async fn expire(sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>) -> bool {
     let closed = RtcControlClosed {
-        session_id: EXPIRING_SESSION_ID.to_owned(),
+        session_id: SESSION_ID.to_owned(),
         reason: "expired".to_owned(),
     };
     let message = RtcControlServerMessage {
@@ -202,6 +187,9 @@ async fn serve_control(
 ) -> bool {
     use rtc_control_client_message::Msg;
     let Some(msg) = message.msg else { return true };
+    if log.expires_on_update() && matches!(msg, Msg::SessionUpdate(_)) {
+        return expire(sender).await;
+    }
     let command = match msg {
         Msg::SessionUpdate(update) => {
             if update.voice == SLOW_ANSWER_VOICE {

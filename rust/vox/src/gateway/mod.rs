@@ -46,7 +46,7 @@ pub struct GatewaySession {
 ///
 /// It configures the call (it must send `session_update`, or Vox drops the browser's audio) or
 /// refuses the browser: returning an error sends `gateway.error` with the error's text, closes the
-/// call with that text as the reason and closes the socket with it, cut to fit a close frame. Without a hook the gateway sends `session_update` with Vox's defaults. A session exists
+/// call with that text as the reason and closes the socket with it, cut to fit a close frame. If Vox ends the call before the hook returns, the session ends at once and the hook's later result is ignored, unless the hook had already returned an error. Without a hook the gateway sends `session_update` with Vox's defaults. A session exists
 /// at Vox by the time the hook runs, so authenticate browsers with middleware around the router
 /// when unauthenticated sockets must not cost a Vox session.
 pub type SessionHook =

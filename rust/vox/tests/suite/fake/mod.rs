@@ -5,6 +5,7 @@ mod services;
 mod streams;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -25,7 +26,6 @@ pub mod proto {
 }
 
 pub const SESSION_ID: &str = "sess-1";
-pub const EXPIRING_SESSION_ID: &str = "sess-expiring";
 pub const REFUSED_SESSION_ID: &str = "sess-refused";
 pub const MALFORMED_SESSION_ID: &str = "sess-malformed";
 
@@ -33,9 +33,18 @@ pub const MALFORMED_SESSION_ID: &str = "sess-malformed";
 pub struct Log {
     calls: Mutex<Vec<(String, Option<String>)>>,
     control: Mutex<Vec<String>>,
+    expiring_updates: AtomicBool,
 }
 
 impl Log {
+    pub fn expire_on_update(&self) {
+        self.expiring_updates.store(true, Ordering::SeqCst);
+    }
+
+    pub fn expires_on_update(&self) -> bool {
+        self.expiring_updates.load(Ordering::SeqCst)
+    }
+
     pub fn authorizations(&self) -> Vec<(String, Option<String>)> {
         self.calls.lock().unwrap().clone()
     }
