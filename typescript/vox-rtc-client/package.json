@@ -22,7 +22,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "test": "tsx --test test/*.test.ts",
     "verify": "node scripts/verify.mjs"
   },

@@ -6,8 +6,8 @@ import { join } from "node:path";
 const buildDirectory = mkdtempSync(join(tmpdir(), "vox-rtc-client-verify-"));
 
 const STEPS = [
-  ["build and typecheck", ["npx", "tsc", "-p", "tsconfig.json", "--outDir", buildDirectory]],
-  ["typecheck tests", ["npx", "tsc", "-p", "tsconfig.test.json"]],
+  ["build", ["npx", "tsc", "-p", "tsconfig.build.json", "--outDir", buildDirectory]],
+  ["typecheck sources and tests", ["npx", "tsc", "-p", "tsconfig.json"]],
   ["tests", ["npm", "test"]],
 ];
 
