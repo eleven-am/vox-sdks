@@ -117,7 +117,7 @@ fn refusal_is_the_end(
         Err(failure)
             if failure
                 .downcast_ref::<Error>()
-                .is_some_and(|error| call.is_terminal_error(error)) =>
+                .is_some_and(|error| call.is_end_error(error)) =>
         {
             Ok(true)
         }

@@ -244,9 +244,10 @@ impl PendingStarts {
             .unwrap_or(Error::Closed(state.closed.unwrap_or(CloseReason::Ended)))
     }
 
-    pub(crate) fn is_terminal_error(&self, error: &Error) -> bool {
+    pub(crate) fn is_end_error(&self, error: &Error) -> bool {
         let state = self.state();
-        state.closed.is_some() && Self::terminal_error_of(&state) == *error
+        state.closed.is_some()
+            && (Self::terminal_error_of(&state) == *error || matches!(error, Error::Closed(_)))
     }
 
     pub(crate) fn reader_is_idle(&self, idle: bool) {

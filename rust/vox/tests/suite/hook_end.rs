@@ -140,6 +140,13 @@ fn refused_as_application_errors(runs: &[Ended]) -> Vec<&Ended> {
         .collect()
 }
 
+async fn configure_twice_then_propagate(
+    session: GatewaySession,
+) -> Result<(), eleven_vox::BoxError> {
+    drop(session.call.configure(SessionConfig::default()).await);
+    propagate_configure_failure(session).await
+}
+
 fn propagating_hook() -> eleven_vox::SessionHook {
     Arc::new(|session| Box::pin(propagate_configure_failure(session)))
 }
@@ -188,5 +195,18 @@ async fn a_closed_error_from_another_operation_is_still_a_refusal_on_a_live_call
             "the stream or session has ended: interrupted"
         ),
         "input: hook returns Closed(interrupted) from another operation while this call is live; want gateway.error and that reason"
+    );
+}
+
+#[tokio::test]
+async fn a_later_configure_on_an_ended_call_still_ends_the_session() {
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|session| Box::pin(configure_twice_then_propagate(session)));
+    let runs = dial_unavailable_updates(Some(hook)).await;
+    let bad = refused_as_application_errors(&runs);
+    assert!(
+        bad.is_empty(),
+        "input: Vox answers session_update with unavailable and ends, the hook configures again and propagates Closed, {DIALS} dials; got {} runs with a gateway.error frame or another reason {bad:?}, want none",
+        bad.len()
     );
 }

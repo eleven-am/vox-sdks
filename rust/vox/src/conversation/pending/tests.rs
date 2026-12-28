@@ -266,21 +266,22 @@ fn rejected(recoverable: bool) -> Error {
 }
 
 #[test]
-fn only_the_recorded_terminal_failure_counts_as_the_end() {
+fn after_the_end_only_its_own_failure_or_a_closed_error_counts_as_the_end() {
     let pending = PendingStarts::default();
     assert!(
-        !pending.is_terminal_error(&Error::Closed(CloseReason::Interrupted)),
+        !pending.is_end_error(&Error::Closed(CloseReason::Interrupted)),
         "input: a live call and a Closed error; want not the end"
     );
     pending.close_with(CloseReason::Ended, Some(rejected(true)));
     let verdicts = [
-        pending.is_terminal_error(&rejected(true)),
-        pending.is_terminal_error(&rejected(false)),
-        pending.is_terminal_error(&Error::Closed(CloseReason::Ended)),
+        pending.is_end_error(&rejected(true)),
+        pending.is_end_error(&rejected(false)),
+        pending.is_end_error(&Error::Closed(CloseReason::Ended)),
+        pending.is_end_error(&Error::Protocol("other".to_owned())),
     ];
     assert_eq!(
         verdicts,
-        [true, false, false],
-        "input: the call ended with a recoverable rejection; got verdicts for the same rejection, one differing in recoverable, and a plain Closed, want [true, false, false]"
+        [true, false, true, false],
+        "input: the call ended with a recoverable rejection; got verdicts for the same rejection, one differing in recoverable, a Closed and an unrelated protocol error, want [true, false, true, false]"
     );
 }
