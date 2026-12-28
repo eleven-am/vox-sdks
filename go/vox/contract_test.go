@@ -19,6 +19,8 @@ import (
 )
 
 type scenario struct {
+	transcribe      func(grpc.ServerStream) error
+	unknownBefore   int
 	openingCount    int
 	endAfterOpening bool
 	rejectConfig    bool
@@ -59,6 +61,9 @@ func (script scenario) client(t *testing.T) *Client {
 		s = recordingServer{s, script.record}
 		switch method {
 		case "/vox.StreamingService/StreamTranscribe":
+			if script.transcribe != nil {
+				return script.transcribe(s)
+			}
 			return fakeTranscribe(s)
 		case "/vox.ConversationService/Converse":
 			return script.fakeCall(s)
@@ -153,6 +158,11 @@ func (f scenario) fakeCall(s grpc.ServerStream) error {
 	}
 	if first.GetSessionUpdate() == nil {
 		return errors.New("first command must configure")
+	}
+	for range f.unknownBefore {
+		if err := s.SendMsg(new(pb.ConverseServerMessage)); err != nil {
+			return err
+		}
 	}
 	if f.rejectConfig {
 		return s.SendMsg(rejectStart(""))
@@ -391,6 +401,11 @@ func TestRelay(t *testing.T) {
 	must(t, conn.ReadJSON(&terminal))
 	if terminal.Type != "rtc.session.closed" || terminal.Data.(map[string]any)["reason"] != "user" {
 		t.Fatalf("close: got %v want user reason", terminal)
+	}
+	_, _, err = conn.ReadMessage()
+	var closeFrame *websocket.CloseError
+	if !errors.As(err, &closeFrame) || closeFrame.Text != "user" {
+		t.Fatalf("close frame after user hangup: got %v want user", err)
 	}
 }
 

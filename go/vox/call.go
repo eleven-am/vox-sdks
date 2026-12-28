@@ -46,8 +46,13 @@ func (Accepted) startResult() {}
 
 func (Rejected) startResult() {}
 
-// Error reports the rejection code without disclosing the server payload.
-func (r Rejected) Error() string { return "Vox rejected command: " + string(r.Code) }
+// Error uses the server message for a rejection without a code.
+func (r Rejected) Error() string {
+	if r.Code == "" {
+		return "Vox rejected command: " + r.Message
+	}
+	return "Vox rejected command: " + string(r.Code)
+}
 
 type commands interface {
 	update(*pb.ConversationSessionUpdate) proto.Message

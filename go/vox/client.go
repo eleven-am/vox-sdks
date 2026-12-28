@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
 	"google.golang.org/grpc"
@@ -30,6 +31,7 @@ const (
 type Client struct {
 	conn   *grpc.ClientConn
 	source TokenSource
+	closed atomic.Bool
 }
 
 // NewClient uses system roots for HTTPS. Only open loopback accepts a nil source.
@@ -61,11 +63,14 @@ func NewClient(endpoint string, source TokenSource) (*Client, error) {
 	if err != nil {
 		return nil, rpcError(err)
 	}
-	return &Client{conn, source}, nil
+	return &Client{conn: conn, source: source}, nil
 }
 
 // Close releases all calls and the underlying connection.
-func (c *Client) Close() error { return rpcError(c.conn.Close()) }
+func (c *Client) Close() error {
+	c.closed.Store(true)
+	return rpcError(c.conn.Close())
+}
 
 func (c *Client) authorize(ctx context.Context) (context.Context, error) {
 	md, _ := metadata.FromOutgoingContext(ctx)
@@ -112,7 +117,7 @@ func (c *Client) stream(ctx context.Context, method streamMethod) (grpc.ClientSt
 	if err != nil {
 		return nil, rpcError(cleanStatus(ctx, err))
 	}
-	return &safeStream{s, ctx}, nil
+	return &safeStream{s, ctx, &c.closed}, nil
 }
 
 // Health reads server readiness.
@@ -175,12 +180,26 @@ func cleanStatus(ctx context.Context, err error) error {
 
 type safeStream struct {
 	grpc.ClientStream
-	ctx context.Context
+	ctx    context.Context
+	closed *atomic.Bool
+}
+
+func (s *safeStream) interrupted() bool {
+	return s.ctx.Err() != nil || s.closed.Load()
+}
+func (s *safeStream) result(err error) error {
+	if err != nil && s.closed.Load() {
+		return failure(Closed, "client closed")
+	}
+	return cleanStatus(s.ctx, err)
 }
 
 func (s *safeStream) RecvMsg(msg any) error {
+	if s.interrupted() {
+		return failure(Closed, "stream ended")
+	}
 	if err := s.ClientStream.RecvMsg(msg); err != nil {
-		return cleanStatus(s.ctx, err)
+		return s.result(err)
 	}
 	switch m := msg.(type) {
 	case *pb.StreamOutput:
@@ -198,9 +217,14 @@ func (s *safeStream) RecvMsg(msg any) error {
 	return nil
 }
 
-func (s *safeStream) SendMsg(msg any) error { return cleanStatus(s.ctx, s.ClientStream.SendMsg(msg)) }
+func (s *safeStream) SendMsg(msg any) error {
+	if s.interrupted() {
+		return failure(Closed, "stream ended")
+	}
+	return s.result(s.ClientStream.SendMsg(msg))
+}
 
-func (s *safeStream) CloseSend() error { return cleanStatus(s.ctx, s.ClientStream.CloseSend()) }
+func (s *safeStream) CloseSend() error { return s.result(s.ClientStream.CloseSend()) }
 
 func (s *safeStream) scrub(m *pb.ConverseServerMessage) {
 	if e := m.GetError(); e != nil {

@@ -124,7 +124,7 @@ func (g Gateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	commands := make(chan command)
 	go readCommands(ctx, socket, commands)
-	r.run(ctx, commands, g.OnEvent)
+	reason = r.run(ctx, commands, g.OnEvent)
 }
 
 func readCommands(ctx context.Context, s *websocket.Conn, ch chan<- command) {
@@ -146,24 +146,34 @@ func readCommands(ctx context.Context, s *websocket.Conn, ch chan<- command) {
 	}
 }
 
-func (r *relay) run(ctx context.Context, commands <-chan command, hook func(*RTCCall, Event)) {
+func (r *relay) run(ctx context.Context, commands <-chan command, hook func(*RTCCall, Event)) string {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return browserDisconnected
 		case m, ok := <-commands:
 			if !ok || !r.dispatch(m) {
-				return
+				return browserDisconnected
 			}
 		case e, ok := <-r.call.Events():
-			if !ok || r.forward(e) != nil {
-				return
+			if !ok || r.deliver(e, hook) != nil {
+				return browserDisconnected
 			}
-			if hook != nil {
-				hook(r.call, e)
+			if closed, ok := e.(*RTCClosed); ok {
+				return closed.Reason
 			}
 		}
 	}
+}
+
+func (r *relay) deliver(e Event, hook func(*RTCCall, Event)) error {
+	if err := r.forward(e); err != nil {
+		return err
+	}
+	if hook != nil {
+		hook(r.call, e)
+	}
+	return nil
 }
 
 func generation(g *uint64) uint64 {
