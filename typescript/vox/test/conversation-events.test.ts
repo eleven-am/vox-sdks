@@ -375,3 +375,22 @@ test("an unset Value under an unknown speech-context key is ignored", async () =
     },
   });
 });
+
+test("a final transcript whose sound score is NaN is delivered without the context", async () => {
+  const context = jsonToStruct({ ...completeContext, sounds: [] });
+  const sound = jsonToStruct({ label: "bang", start_ms: 0, end_ms: 5 });
+  sound.fields = { ...sound.fields, score: { numberValue: Number.NaN } };
+  context.fields = {
+    ...context.fields,
+    sounds: { listValue: { values: [{ structValue: sound }] } },
+  };
+  const event = await finalTranscriptEvent(context);
+  expectEqual("transcript_done", "NaN sound score", event, {
+    type: "transcript_done",
+    transcript: "hi",
+    language: "en",
+    startMs: 1,
+    endMs: 9,
+    words: [],
+  });
+});
