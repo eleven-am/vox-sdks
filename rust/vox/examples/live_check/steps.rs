@@ -2,8 +2,8 @@
 
 use crate::wav;
 use eleven_vox::{
-    Client, ConversationCommands, CreateVoiceOptions, Event, ResponseStart, SessionConfig,
-    StreamConfig, SynthesizeOptions, SynthesizedAudio, TranscribeOptions, TranscriptionEvent,
+    Client, CreateVoiceOptions, StreamConfig, SynthesizeOptions, SynthesizedAudio,
+    TranscribeOptions, TranscriptionEvent,
 };
 use futures_util::StreamExt;
 use std::future::Future;
@@ -12,7 +12,6 @@ use std::time::Duration;
 const PHRASE: &str = "This is a Vox SDK check.";
 const EXPECTED_WORD: &str = "check";
 const CHUNK_MS: u32 = 100;
-const SILENCE_MS: u32 = 1500;
 const EVENT_PATIENCE: Duration = Duration::from_secs(60);
 
 type Outcome = Result<String, Box<dyn std::error::Error>>;
@@ -32,7 +31,10 @@ pub async fn run_all(client: &Client) -> usize {
         stream(client, audio)
     })
     .await;
-    failures += needs_audio("pcm call", audio.as_ref(), |audio| pcm_call(client, audio)).await;
+    failures += needs_audio("pcm call", audio.as_ref(), |audio| {
+        crate::pcm::run(client, audio)
+    })
+    .await;
     failures += report("rtc session", rtc_session(client)).await;
     failures += report("list voices", list_voices(client)).await;
     if std::env::var("VOX_LIVE_ADMIN").as_deref() == Ok("1") {
@@ -136,51 +138,6 @@ async fn stream(client: &Client, audio: &SynthesizedAudio) -> Outcome {
         }
     }
     Err("the stream ended without a final transcript".into())
-}
-
-async fn pcm_call(client: &Client, audio: &SynthesizedAudio) -> Outcome {
-    let config = SessionConfig {
-        sample_rate: Some(audio.sample_rate),
-        ..Default::default()
-    };
-    let mut call = client.converse(config).await?;
-    let mut events = call.events().ok_or("event stream already taken")?;
-    for chunk in audio.pcm16.chunks(chunk_bytes(audio.sample_rate)) {
-        call.send_audio(chunk.to_vec(), Some(audio.sample_rate))
-            .await?;
-    }
-    let silence = vec![0u8; chunk_bytes(audio.sample_rate)];
-    for _ in 0..SILENCE_MS / CHUNK_MS {
-        call.send_audio(silence.clone(), Some(audio.sample_rate))
-            .await?;
-    }
-    let heard = wait_for_transcript(&mut events).await?;
-    call.speak_text("Got it.", ResponseStart::default()).await?;
-    wait_for_response_done(&mut events).await?;
-    call.close().await?;
-    Ok(format!("heard {heard:?}, response done"))
-}
-
-async fn wait_for_transcript(
-    events: &mut eleven_vox::Events,
-) -> Result<String, Box<dyn std::error::Error>> {
-    while let Some(event) = tokio::time::timeout(EVENT_PATIENCE, events.next()).await? {
-        if let Event::TranscriptDone(done) = event? {
-            return Ok(done.transcript);
-        }
-    }
-    Err("the call ended without a transcript".into())
-}
-
-async fn wait_for_response_done(
-    events: &mut eleven_vox::Events,
-) -> Result<(), Box<dyn std::error::Error>> {
-    while let Some(event) = tokio::time::timeout(EVENT_PATIENCE, events.next()).await? {
-        if matches!(event?, Event::ResponseDone { .. }) {
-            return Ok(());
-        }
-    }
-    Err("the call ended without a response done".into())
 }
 
 async fn rtc_session(client: &Client) -> Outcome {

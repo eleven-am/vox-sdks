@@ -5,6 +5,7 @@
 //! `VOX_LIVE_ADMIN=1` to also create and delete a cloned voice. Tokens are never printed. The
 //! process exits non-zero when any step fails.
 
+mod pcm;
 mod steps;
 mod token;
 mod wav;
