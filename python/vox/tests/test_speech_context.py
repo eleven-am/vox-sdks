@@ -82,7 +82,7 @@ def test_nan_in_sound_score_invalidates_only_enrichment():
 
 
 @pytest.mark.parametrize("score", [0, 1])
-def test_sound_score_bounds(score):
+def test_sound_scores_at_zero_and_one_are_kept(score):
     sound = dict(label="rain", start_ms=0, end_ms=7, score=score)
     data = dict(
         schema_version=2, status="complete", emotions=[], vocal=[], sounds=[sound]

@@ -5,7 +5,11 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Span:
-    """A detected sound, vocalization or emotion interval."""
+    """A detected sound, vocalization or emotion interval.
+
+    Sound spans have a peak score between 0 and 1 inclusive.
+    For emotions and vocalizations, score is None.
+    """
 
     label: str
     start_ms: int
