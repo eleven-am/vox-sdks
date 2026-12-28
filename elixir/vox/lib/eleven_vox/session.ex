@@ -69,6 +69,8 @@ defmodule ElevenVox.Session do
 
   @doc "Close a call once, cancelling after five seconds."
   def close(pid, last) do
+    if last, do: Arguments.check!(last)
+
     case call(pid, {:close, last}, @close_timeout, :closing) do
       {:error, %Error{kind: :closed}} -> :ok
       result -> result
@@ -122,7 +124,7 @@ defmodule ElevenVox.Session do
   def handle_call(:next, from, s), do: next(from, s)
   def handle_call({:close, _}, _, %{phase: :ended} = s), do: {:reply, :ok, s}
 
-  def handle_call({:close, _}, from, %{phase: :closing} = s),
+  def handle_call({:close, _}, from, %{phase: phase} = s) when phase in [:closing, :draining],
     do: {:noreply, %{s | closers: [from | s.closers]}}
 
   def handle_call(_, _, %{phase: :ended} = s), do: {:reply, closed(), s}
@@ -180,6 +182,8 @@ defmodule ElevenVox.Session do
   defp observe(s, {:closed, %{reason: reason}} = event) do
     notify_end(s.subscriber, reason)
     config = Configuration.finish(s.config, closed())
+    Process.send_after(self(), :trailer_timeout, @close_timeout)
+    s = settle_starts(s, closed())
     {%{s | reason: reason, subscriber: nil, phase: :draining, config: config}, event}
   end
 
@@ -237,10 +241,6 @@ defmodule ElevenVox.Session do
   defp opened(s, {kind, m}) when kind in [:error, :signaling_error] do
     error = struct(Error, Map.put(m, :kind, :rejected))
     {:stop, :normal, :ok, finish(s, {:error, error})}
-  end
-
-  defp opened(s, {:session_created, %{sample_rate: rate}}) when rate not in 8000..48000 do
-    {:stop, :normal, :ok, finish(s, Error.fail(:protocol, "invalid opening audio rate"))}
   end
 
   defp opened(s, {kind, _} = event) do
@@ -306,6 +306,13 @@ defmodule ElevenVox.Session do
     end
   end
 
+  def handle_info(:trailer_timeout, %{phase: :draining} = s) do
+    cancel(s)
+    {:noreply, finish(%{s | reader: nil}, nil)}
+  end
+
+  def handle_info(:trailer_timeout, s), do: {:noreply, s}
+
   def handle_info({:DOWN, ref, _, _, _}, %{owner: ref} = s), do: handle_cast(:cancel, s)
 
   def handle_info({:DOWN, ref, _, _, _}, %{connection: ref} = s) do
@@ -332,10 +339,7 @@ defmodule ElevenVox.Session do
     if s.waiting, do: GenServer.reply(s.waiting, failure || :end)
     Enum.each(s.closers, &GenServer.reply(&1, :ok))
 
-    Enum.each(s.pending, fn {_, {from, timer}} ->
-      Process.cancel_timer(timer)
-      GenServer.reply(from, failure || closed())
-    end)
+    s = settle_starts(s, failure || closed())
 
     if interrupted?(s, failure), do: cancel(s)
 
@@ -345,13 +349,21 @@ defmodule ElevenVox.Session do
         terminal: failure,
         subscriber: nil,
         connection: nil,
-        pending: %{},
         stream: nil,
         reader: nil,
         waiting: nil,
         opening: nil,
         closers: []
     }
+  end
+
+  defp settle_starts(s, failure) do
+    Enum.each(s.pending, fn {_, {from, timer}} ->
+      Process.cancel_timer(timer)
+      GenServer.reply(from, failure)
+    end)
+
+    %{s | pending: %{}}
   end
 
   defp notify_end(nil, _), do: :ok

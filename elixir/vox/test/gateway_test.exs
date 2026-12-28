@@ -16,7 +16,7 @@ defmodule ElevenVox.GatewayTest do
       ElevenVox.configure(call, language: "fr")
     end
 
-    assert {:push, {:text, ready}, s} = Socket.init(Map.put(opts, :on_session, hook))
+    assert {:push, {:text, ready}, s} = upgrade(opts, hook)
     assert Jason.decode!(ready)["data"]["session"]["sessionId"] == "room"
     assert_receive {:vox_event, _, {:attached, _}} = attached, 1000
     assert {:ok, ^s} = Socket.handle_info(attached, s)
@@ -80,6 +80,24 @@ defmodule ElevenVox.GatewayTest do
 
     assert {:ok, {:stop, :normal, {1000, "expired"}, _}} =
              Task.yield(task, 1000) || Task.shutdown(task, :brutal_kill)
+  end
+
+  defp upgrade(opts, hook) do
+    conn =
+      %{opts.request | req_headers: [{"host", "localhost"} | opts.request.req_headers]}
+      |> Plug.Conn.put_req_header("connection", "Upgrade")
+      |> Plug.Conn.put_req_header("upgrade", "websocket")
+      |> Plug.Conn.put_req_header(
+        "sec-websocket-key",
+        Base.encode64(:crypto.strong_rand_bytes(16))
+      )
+      |> Plug.Conn.put_req_header("sec-websocket-version", "13")
+
+    config = ElevenVox.Gateway.init(path: "/talk", client: opts.client, on_session: hook)
+    assert %{state: :upgraded} = ElevenVox.Gateway.call(conn, config)
+    assert_receive {_, :upgrade, {:websocket, {Socket, state, settings}}}
+    assert settings[:max_frame_size] == 262_144
+    Socket.init(state)
   end
 
   defp command(s, type, data) do

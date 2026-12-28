@@ -5,6 +5,84 @@ defmodule ElevenVox.Event do
   @codes ~w(response_rejected_turn_state response_rejected_user_speech response_stale_generation response_already_active response_failed command_invalid command_failed session_failed)a
   @states ~w(idle listening thinking speaking paused interrupted)a
 
+  @typedoc "State name with a lossless fallback for future server values."
+  @type state ::
+          :idle
+          | :listening
+          | :thinking
+          | :speaking
+          | :paused
+          | :interrupted
+          | {:unknown, String.t()}
+
+  @typedoc "Vox conversation and RTC error codes."
+  @type code ::
+          :response_rejected_turn_state
+          | :response_rejected_user_speech
+          | :response_stale_generation
+          | :response_already_active
+          | :response_failed
+          | :command_invalid
+          | :command_failed
+          | :session_failed
+          | {:unknown, String.t()}
+
+  @typedoc "Recoverable or terminal error correlated with a response or negotiation."
+  @type failure :: %{
+          required(:message) => String.t(),
+          required(:code) => code(),
+          required(:recoverable) => boolean(),
+          required(:generation_id) => String.t(),
+          optional(:generation) => non_neg_integer() | nil
+        }
+
+  @typedoc "Conversation events shared by PCM and RTC, plus RTC and recognition stream events."
+  @type t ::
+          {:session_created,
+           %{required(:sample_rate) => pos_integer(), optional(atom()) => term()}}
+          | {:state_changed, %{state: state(), previous_state: state()}}
+          | {:transcript_done,
+             %{
+               required(:transcript) => String.t(),
+               required(:speech_context) => SpeechContext.t() | nil,
+               optional(atom()) => term()
+             }}
+          | {:error, failure() | %{message: String.t()}}
+          | {:speech_started, %Vox.ConversationSpeechStarted{}}
+          | {:speech_stopped, %Vox.ConversationSpeechStopped{}}
+          | {:response_created, %Vox.ConversationResponseCreated{}}
+          | {:audio_delta, %Vox.ConversationAudioDelta{}}
+          | {:response_done, %Vox.ConversationResponseDone{}}
+          | {:response_cancelled, %Vox.ConversationResponseCancelled{}}
+          | {:response_committed, %Vox.ConversationResponseCommitted{}}
+          | {:audio_clear, %Vox.ConversationAudioClear{}}
+          | {:interruption_detected, %Vox.ConversationInterruptionDetected{}}
+          | {:interruption_false_positive, %Vox.ConversationInterruptionFalsePositive{}}
+          | {:turn_eou_predicted, %Vox.ConversationTurnEouPredicted{}}
+          | {:transcript_delta, %Vox.ConversationTranscriptDelta{}}
+          | {:audio_suspend, %Vox.ConversationAudioSuspend{}}
+          | {:audio_resume, %Vox.ConversationAudioResume{}}
+          | {:response_spoken_text, %Vox.ConversationResponseSpokenText{}}
+          | {:turn_preview, %Vox.ConversationTurnPreview{}}
+          | {:turn_preview_revoked, %Vox.ConversationTurnPreviewRevoked{}}
+          | {:attached, %Vox.RtcSessionAttached{}}
+          | {:answer, %Vox.RtcControlAnswer{}}
+          | {:candidate, %Vox.RtcIceCandidate{}}
+          | {:candidates_complete, %Vox.RtcIceCandidatesComplete{}}
+          | {:closed, %Vox.RtcControlClosed{}}
+          | {:signaling_error, failure()}
+          | {:wire, %{type: String.t(), payload: map()}}
+          | {:browser_event, %{name: String.t(), json: term()}}
+          | {:speech_started | :speech_stopped, %{ms: non_neg_integer()}}
+          | {:partial,
+             %{text: String.t(), start_ms: non_neg_integer(), end_ms: non_neg_integer()}}
+          | {:final,
+             %{
+               required(:text) => String.t(),
+               required(:speech_context) => SpeechContext.t() | nil,
+               optional(atom()) => term()
+             }}
+
   @doc "Unwrap a known message, preserving unknown enum values without creating atoms."
   def decode(%{msg: nil}), do: :skip
   def decode(%{msg: {:conversation, msg}}), do: decode(msg)
@@ -34,6 +112,9 @@ defmodule ElevenVox.Event do
       _ -> raise Error, kind: :protocol, message: "invalid browser JSON"
     end
   end
+
+  def decode(%{msg: {:session_created, %{sample_rate: rate}}}) when rate not in 8000..48000,
+    do: raise(Error, kind: :protocol, message: "invalid session audio rate")
 
   def decode(%{msg: {:response_created, %{output: nil}}}),
     do: raise(Error, kind: :protocol, message: "missing response output")

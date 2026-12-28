@@ -16,3 +16,4 @@ source = Path("lib/generated/vox/vox.pb.ex")
 source.write_text(f"# Generated from proto/vox.proto. Do not edit.\n# vox.proto SHA-256 {digest}\n" + source.read_text())
 PYTHON
 mix format lib/generated/vox/vox.pb.ex
+sha256sum lib/generated/vox/vox.pb.ex > lib/generated/vox/vox.pb.ex.sha256

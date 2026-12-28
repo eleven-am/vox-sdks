@@ -23,6 +23,10 @@ defmodule ElevenVox.Arguments do
     _ in Protobuf.EncodeError -> raise ArgumentError, "invalid command field"
   end
 
+  defp validate(:audio, %{pcm16: data})
+       when not is_binary(data) or byte_size(data) == 0 or rem(byte_size(data), 2) != 0,
+       do: raise(ArgumentError, "expected complete PCM16 samples")
+
   defp validate(:offer, %{offer: %{sdp: sdp}}) do
     unless is_binary(sdp) and String.trim(sdp) != "",
       do: raise(ArgumentError, "expected an SDP offer")

@@ -38,15 +38,15 @@ defmodule ElevenVox.StreamsTest do
 
   test "config, PCM, Opus, encoded and finish retain the request fields", %{client: c} do
     assert {:ok, call} = V.stream_transcription(c, sample_rate: 16000, language: "fr")
-    assert :ok = V.send_pcm(call, "abc", 16000)
+    assert :ok = V.send_pcm(call, "abcd", 16000)
     assert :ok = V.send_opus(call, "d", 48000, 1)
     assert :ok = V.send_encoded(call, "wav", "wav")
     assert :ok = V.finish(call)
     assert [{:final, %{text: "hi"}}] = Enum.to_list(V.events(call))
-    assert {:error, %{kind: :closed}} = V.send_pcm(call, "after")
+    assert {:error, %{kind: :closed}} = V.send_pcm(call, "after!")
     assert_receive {:headers, "StreamTranscribe", "Bearer service"}
     assert_receive {:request, _, %{msg: {:config, %{language: "fr", sample_rate: 16000}}}}
-    assert_receive {:request, _, %{msg: {:audio, %{pcm16: "abc", sample_rate: 16000}}}}
+    assert_receive {:request, _, %{msg: {:audio, %{pcm16: "abcd", sample_rate: 16000}}}}
 
     assert_receive {:request, _,
                     %{msg: {:opus_frame, %{data: "d", sample_rate: 48000, channels: 1}}}}

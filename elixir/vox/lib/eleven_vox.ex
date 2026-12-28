@@ -192,7 +192,7 @@ defmodule ElevenVox do
          do: {:ok, {first.__struct__, pid}}
   end
 
-  @doc "Read ordered events once. More than 4096 queued events ends the stream with a closed error."
+  @doc "Read ordered `t:ElevenVox.Event.t/0` values once. More than 4096 queued events ends the stream with a closed error."
   @spec events(call()) :: Enumerable.t()
   def events({_, pid}), do: Session.events(pid)
 

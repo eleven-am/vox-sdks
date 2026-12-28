@@ -95,4 +95,40 @@ defmodule ElevenVox.FailuresTest do
 
     assert {:trap_exit, false} = Task.await(result)
   end
+
+  test "reject a zero-rate acknowledgement before applying the update", %{client: c} do
+    assert {:error, %{kind: :protocol}} = V.converse(c, voice: "invalid-rate")
+    {:ok, call} = V.converse(c)
+    assert {:error, %{kind: :protocol}} = V.configure(call, voice: "invalid-rate")
+    assert {:error, %{kind: :closed}} = V.configure(call, [])
+  end
+
+  test "an invalid close reason does not end a live call", %{client: c} do
+    {:ok, call} = V.attach_rtc(c, "room")
+    assert_raise ArgumentError, fn -> V.close(call, 123) end
+    assert :ok = V.configure(call, [])
+    assert :ok = V.close(call)
+  end
+
+  test "streaming PCM requires complete nonempty samples", %{client: c} do
+    {:ok, call} = V.stream_transcription(c)
+
+    for input <- [<<1>>, <<>>] do
+      assert_raise ArgumentError, fn -> V.send_pcm(call, input) end
+    end
+
+    assert :ok = V.finish(call)
+  end
+
+  @tag timeout: 9000
+  test "typed close settles pending starts and bounds the wait for trailers", %{client: c} do
+    {:ok, call} = V.attach_rtc(c, "room")
+    start = Task.async(fn -> V.start_response_and_wait(call, [generation_id: "silent"], 8000) end)
+    assert_receive {:request, "Control", %{msg: {:response_start, _}}}, 1000
+    assert {:error, %{kind: :closed}} = V.configure(call, voice: "expire")
+    assert {:error, %{kind: :closed}} = Task.await(start, 1000)
+    reader = Task.async(fn -> Enum.to_list(V.events(call)) end)
+    assert :ok = V.close(call)
+    assert [{:attached, _}, {:closed, %{reason: "expired"}}] = Task.await(reader, 1000)
+  end
 end

@@ -15,15 +15,19 @@ defmodule ElevenVox.Response do
     {pid, reader} =
       spawn_monitor(fn ->
         recipient = {owner, Process.monitor(owner), ref}
-        run(client, recipient, open, decode)
+
+        receive do
+          {^ref, guard} -> run(guard, recipient, open, decode)
+        end
       end)
 
-    %{channel: channel, reader: reader, pid: pid, ref: ref}
+    guard = spawn(fn -> guard(client, owner, pid) end)
+    send(pid, {ref, guard})
+    %{channel: channel, reader: reader, guard: guard, pid: pid, ref: ref}
   end
 
-  defp run(client, recipient, open, decode) do
-    reader = self()
-    {guard, ref} = spawn_monitor(fn -> guard(client, elem(recipient, 0), reader) end)
+  defp run(guard, recipient, open, decode) do
+    ref = Process.monitor(guard)
 
     receive do
       {^guard, {:ok, private}} ->
@@ -49,11 +53,15 @@ defmodule ElevenVox.Response do
 
     with {:ok, private} <- result do
       receive do
-        {:DOWN, watch, _, _, _} when watch in [caller, channel] -> Process.exit(reader, :kill)
-        {:DOWN, ^read, _, _, _} -> :ok
+        :stop -> :ok
+        {:DOWN, watch, _, _, _} when watch in [caller, channel, read] -> :ok
       end
 
-      Client.close(private)
+      try do
+        Client.close(private)
+      after
+        Process.exit(reader, :kill)
+      end
     end
   end
 
@@ -92,7 +100,7 @@ defmodule ElevenVox.Response do
   defp stop(:done), do: :ok
 
   defp stop(s) do
-    Process.exit(s.pid, :kill)
+    send(s.guard, :stop)
     Process.demonitor(s.reader, [:flush])
     Process.demonitor(s.channel, [:flush])
   end

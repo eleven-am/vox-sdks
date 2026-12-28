@@ -19,7 +19,7 @@ defmodule ElevenVox.Gateway.Socket do
     ready = Wire.ready(bootstrap)
 
     with :ok <- V.Gateway.Setup.run(opts, call),
-         {:ok, state} <- prepare_reader(call, bootstrap, opts) do
+         {:ok, state} <- prepare_reader(call, bootstrap) do
       {:push, ready, state}
     else
       {:ended, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
@@ -38,7 +38,7 @@ defmodule ElevenVox.Gateway.Socket do
     end
   end
 
-  defp prepare_reader(call, bootstrap, opts) do
+  defp prepare_reader(call, bootstrap) do
     owner = self()
     {reader, ref} = spawn_monitor(fn -> await_admission(owner, call) end)
 
@@ -48,8 +48,7 @@ defmodule ElevenVox.Gateway.Socket do
       reader: reader,
       ref: ref,
       pending: %{},
-      generated: false,
-      on_event: opts[:on_event]
+      generated: false
     }
 
     case V.Session.admit(call) do
@@ -92,7 +91,6 @@ defmodule ElevenVox.Gateway.Socket do
 
   def handle_info({:vox_event, pid, e}, %{reader: pid} = s) do
     send(pid, :consumed)
-    if s.on_event, do: s.on_event.(s.call, e)
     {id, next} = correlate(e, s)
 
     case Wire.event(e, s.session_id, id) do

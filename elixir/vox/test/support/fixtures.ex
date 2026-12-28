@@ -57,6 +57,14 @@ defmodule ElevenVox.Fixtures do
     end
   end
 
+  defp converse(%{msg: {:session_update, %{voice: "invalid-rate"}}}),
+    do:
+      {[
+         %Vox.ConverseServerMessage{
+           msg: {:session_created, %Vox.ConversationSessionCreated{sample_rate: 0}}
+         }
+       ], :open}
+
   defp converse(%{msg: {:session_update, %{voice: "bad"}}}), do: rejected("")
 
   defp converse(%{msg: {:session_update, _}}),
