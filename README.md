@@ -30,16 +30,9 @@ WebSocket. See each package README for its framework-native mounting API.
 
 The five server SDKs expose final-turn speech context as native language types,
 not unstructured maps. Schema v2 contains timestamped speaker `emotions` and
-`vocal` events plus scored environmental `sounds`. The canonical example is
-`fixtures/speech-context-v2.json`; only the Rust and Elixir test suites decode
-it (Rust through a checked copy, Elixir directly). The Go, Python and
-TypeScript suites use their own inputs.
-
-Malformed or non-v2 context is handled in one of two ways:
-
-- Rust and TypeScript omit the context and still deliver the transcript.
-- Go, Python and Elixir report a protocol error instead of delivering that
-  transcript.
+`vocal` events plus scored environmental `sounds`. All implementations validate
+the same canonical fixture at `fixtures/speech-context-v2.json`; malformed or
+unsupported enrichment is omitted without dropping the transcript itself.
 
 ## Security boundary
 
