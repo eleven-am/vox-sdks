@@ -179,6 +179,36 @@ defmodule ElevenVox.ContractTest do
     end
   end
 
+  test "untyped unknown fields at the root and in spans preserve valid enrichment" do
+    value =
+      Google.Protobuf.from_map(%{
+        "schema_version" => 2,
+        "status" => "partial",
+        "unavailable" => ["speaker"],
+        "sounds" => [%{"label" => "rain", "start_ms" => 0, "end_ms" => 8, "score" => 0.6}]
+      })
+
+    {:list_value, list} = value.fields["sounds"].kind
+    [%{kind: {:struct_value, span}}] = list.values
+    extra = %Google.Protobuf.Value{}
+    extended = %{span | fields: Map.put(span.fields, "future", extra)}
+    items = [%Google.Protobuf.Value{kind: {:struct_value, extended}}]
+    sounds = %Google.Protobuf.Value{kind: {:list_value, %{list | values: items}}}
+
+    for fields <- [
+          Map.put(value.fields, "future", extra),
+          Map.put(value.fields, "sounds", sounds)
+        ] do
+      transcript = %Vox.StreamTranscriptResult{
+        text: "heard",
+        speech_context: %{value | fields: fields}
+      }
+
+      assert {:ok, %{text: "heard", speech_context: %{sounds: [%{label: "rain"}]}}} =
+               V.Event.transcript(transcript)
+    end
+  end
+
   test "the pinned Mint adapter supplies a monitorable process" do
     c = client(%{})
     pid = V.Client.connection(c)

@@ -60,11 +60,34 @@ defmodule ElevenVox.SpeechContext do
     end
   end
 
-  defp context_map(value) do
-    Google.Protobuf.to_map(value)
-  rescue
-    FunctionClauseError -> :invalid
+  @context_keys ~w(schema_version status emotions vocal sounds unavailable)
+  @span_keys ~w(label start_ms end_ms)
+
+  defp context_map(%{fields: fields}) do
+    fields
+    |> Map.take(@context_keys)
+    |> Map.new(fn {key, value} -> {key, field(key, value)} end)
   end
+
+  defp field("unavailable", %{kind: {:list_value, list}}), do: Enum.map(list.values, &scalar/1)
+
+  defp field(key, %{kind: {:list_value, list}}) when key in ["emotions", "vocal", "sounds"] do
+    keys = if key == "sounds", do: ["score" | @span_keys], else: @span_keys
+    Enum.map(list.values, &span_map(&1, keys))
+  end
+
+  defp field(_key, value), do: scalar(value)
+
+  defp span_map(%{kind: {:struct_value, span}}, keys) do
+    span.fields
+    |> Map.take(keys)
+    |> Map.new(fn {key, value} -> {key, scalar(value)} end)
+  end
+
+  defp span_map(_value, _keys), do: :invalid
+
+  defp scalar(%{kind: {kind, value}}) when kind in [:string_value, :number_value], do: value
+  defp scalar(_value), do: :invalid
 
   defp decode_map(%{"schema_version" => version, "status" => status} = value)
        when version == 2 and status in ["complete", "partial", "failed"] do
