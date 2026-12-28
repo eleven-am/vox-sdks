@@ -1,12 +1,22 @@
 name: Verify Rust Vox SDK
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/vox/**"
+      - "proto/**"
+      - "fixtures/**"
+      - ".github/workflows/verify-rust-vox.yml"
+      - ".github/workflows/publish-rust.yml"
   pull_request:
     paths:
       - "rust/vox/**"
       - "proto/**"
       - "fixtures/**"
       - ".github/workflows/verify-rust-vox.yml"
+      - ".github/workflows/publish-rust.yml"
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,6 +28,6 @@ jobs:
       run:
         working-directory: rust/vox
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup component add rustfmt clippy
       - run: ./verify
