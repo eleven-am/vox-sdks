@@ -13,10 +13,23 @@ Only the creator can attach RTC and cannot reattach after losing control.
 ResponseDone indicates the final packet was sent. Mount Gateway behind application
 authentication to serve the browser. Consume events through OnEvent in that case.
 
-Run go test -race ./... and go vet ./... locally. To regenerate from the shared
+Run ./verify locally with golangci-lint v2.16.0 installed. The example uses a fake server. To regenerate from the shared
 contract use protoc-gen-go 1.36.11 with protoc 31.1 and this command.
 
     protoc -I../../proto --go_out=paths=source_relative,Mvox.proto=github.com/eleven-am/vox-sdks/go/vox/pb:pb ../../proto/vox.proto
+
+    go run ./internal/rpcgen
+
+The local generator derives typed unary calls and stream descriptors from
+the compiled protobuf descriptor. The official protoc-gen-go-grpc plugin
+can replace it later. The drift test checks both the generated output and
+the shared source fingerprint.
+
+Set Gateway.OnSession to configure the attached call or refuse it before
+gateway.ready. With no hook, the gateway sends the default configuration.
+Read Events before 4,096 undelivered events accumulate. A further event ends
+the call with Closed on Err. Close is idempotent and cancels after five seconds.
+SpeakText returns Accepted or Rejected with a generation ID.
 
 The authorized operator sets VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET and
 runs go run ./examples/live_check. VOX_LIVE_ADMIN=1 also creates and removes

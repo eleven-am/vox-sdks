@@ -1,16 +1,15 @@
 package vox
 
 import (
-	"context"
-	"encoding/json"
-	"github.com/eleven-am/vox-sdks/go/vox/pb"
-	"github.com/google/uuid"
-	"google.golang.org/grpc"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
+	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/eleven-am/vox-sdks/go/vox/pb"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 )
 
 // SessionConfig leaves unset fields at Vox defaults.
@@ -40,218 +39,202 @@ type Accepted struct {
 // Rejected carries the matching generation and failure details.
 type Rejected ConversationError
 
-// StartResult has one populated alternative on success.
-type StartResult struct {
-	Accepted *Accepted
-	Rejected *Rejected
+// StartResult is either an Accepted or a Rejected value.
+type StartResult interface{ startResult() }
+
+func (Accepted) startResult() {}
+
+func (Rejected) startResult() {}
+
+// Error reports the rejection code without disclosing the server payload.
+func (r Rejected) Error() string { return "Vox rejected command: " + string(r.Code) }
+
+type commands interface {
+	update(*pb.ConversationSessionUpdate) proto.Message
+	start(*pb.ConversationResponseStart) proto.Message
+	delta(*pb.ConversationResponseDelta) proto.Message
+	commit(*pb.ConversationResponseCommit) proto.Message
+	cancelResponse(*pb.ConversationResponseCancel) proto.Message
 }
 
 // Call shares generation-aware commands across PCM and RTC.
 type Call struct {
-	stream   grpc.ClientStream
-	cancel   context.CancelFunc
-	envelope func() proto.Message
-	receive  func() (Event, error)
-	sendMu   sync.Mutex
-	closing  bool
-	events   chan Event
-
-	terminal error
-	done     chan struct{}
-	pending  sync.Map
+	*sender
+	recognition atomic.Uint32
+	commands    commands
+	terminal    error
+	done        chan struct{}
+	closeOnce   sync.Once
+	closeDone   chan struct{}
+	closeErr    error
+	pendingMu   sync.Mutex
+	pending     map[string]chan StartResult
 }
 
-// Conversation ends with the stream and never reconnects. The device must cancel echoes.
-// The caller plays samples and must honor AudioSuspend, AudioResume and AudioClear.
-type Conversation struct{ *Call }
+const eventLimit = 4096
 
-// RTCCall permits only the creator to attach, once. Backend control cannot reattach.
-// ResponseDone means Vox sent the last packet, not that the device played it.
-type RTCCall struct{ *Call }
-
-func (c *Client) newCall(ctx context.Context, service, method string) (*Call, error) {
-
-	ctx, cancel := context.WithCancel(ctx)
-	stream, err := c.stream(ctx, service, method)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	return &Call{stream: stream, cancel: cancel, events: make(chan Event, eventLimit+1), done: make(chan struct{})}, nil
+type receiver[T Event] struct {
+	*Call
+	events chan T
+	read   func() (T, error)
 }
 
-// Converse configures the session before sending any audio.
-func (c *Client) Converse(ctx context.Context, o SessionConfig) (*Conversation, error) {
-	call, err := c.newCall(ctx, "ConversationService", "Converse")
-	if err != nil {
-		return nil, err
-	}
-	call.envelope = func() proto.Message { return &pb.ConverseClientMessage{} }
-	call.receive = func() (Event, error) {
-		m := new(pb.ConverseServerMessage)
-		if err := call.stream.RecvMsg(m); err != nil {
-			return Event{}, err
+func newReceiver[T Event](s *sender, commands commands, read func() (T, error)) *receiver[T] {
+	a := &Call{sender: s, commands: commands, done: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]chan StartResult)}
+	return &receiver[T]{Call: a, events: make(chan T, eventLimit), read: read}
+}
+
+func (a *receiver[T]) next() (T, error) {
+	for {
+		e, err := a.read()
+		if err != nil || Event(e) != nil {
+			return e, err
 		}
-		return decodeConverseServerMessage(m), nil
 	}
-	if err = call.begin(o.message(), 5*time.Second, func(e Event) bool { return e.SessionCreated != nil }); err != nil {
-		return nil, err
-	}
-	return &Conversation{call}, nil
 }
 
-// AttachRTC waits up to ten seconds for the owner attachment.
-func (c *Client) AttachRTC(ctx context.Context, id string) (*RTCCall, error) {
-	call, err := c.newCall(ctx, "RtcService", "Control")
-	if err != nil {
-		return nil, err
-	}
-	call.envelope = func() proto.Message { return &pb.RtcControlClientMessage{} }
-	call.receive = func() (Event, error) {
-		m := new(pb.RtcControlServerMessage)
-		if err := call.stream.RecvMsg(m); err != nil {
-			return Event{}, err
-		}
-		return decodeRtcControlServerMessage(m), nil
-	}
-	if err = call.begin(&pb.RtcControlAttach{SessionId: id}, 10*time.Second, func(e Event) bool { return e.Attached != nil && e.Attached.SessionId == id }); err != nil {
-		return nil, err
-	}
-	return &RTCCall{call}, nil
-}
-func (a *Call) begin(first proto.Message, limit time.Duration, valid func(Event) bool) error {
-	result := make(chan error, 1)
-	go func() {
-		if err := a.write(first); err != nil {
-			result <- err
-			return
-		}
-		e, err := a.receive()
+func (a *receiver[T]) begin(first proto.Message, limit time.Duration, valid func(T) bool) error {
+	err := a.handshake(first, limit, func() error {
+		e, err := a.next()
 		if err != nil {
-			result <- rpcError(err)
-			return
+			return rpcError(err)
 		}
 		if !valid(e) {
-			result <- a.openingError(e)
-			return
+			return openingError(e)
 		}
 		a.events <- e
-		result <- nil
-	}()
-	select {
-	case err := <-result:
-		if err != nil {
-			a.cancel()
-			return err
-		}
-
-		go a.pump()
 		return nil
-	case <-time.After(limit):
-		a.cancel()
-		return failure(Timeout, "session handshake")
+	})
+	if err == nil {
+		go a.pump()
 	}
-}
-func (a *Call) write(payload proto.Message) error {
-	msg := a.envelope()
-	m := msg.ProtoReflect()
-	fields := m.Descriptor().Fields()
-	for i := 0; i < fields.Len(); i++ {
-		f := fields.Get(i)
-		if f.Message() == payload.ProtoReflect().Descriptor() {
-			m.Set(f, protoreflect.ValueOfMessage(payload.ProtoReflect()))
-			return rpcError(a.stream.SendMsg(msg))
-		}
-	}
-	return failure(Protocol, "unsupported command")
-}
-func (a *Call) send(payload proto.Message) error {
-	a.sendMu.Lock()
-	defer a.sendMu.Unlock()
-	return a.sendLocked(payload)
-}
-func (a *Call) sendLocked(payload proto.Message) error {
-	if a.closing || a.stream.Context().Err() != nil {
-		return failure(Closed, "call ended")
-	}
-	return a.write(payload)
+	return err
 }
 
-const eventLimit = 512
+func openingError(e Event) error {
+	switch v := e.(type) {
+	case *invalidEvent:
+		return v.err
+	case *ConversationError:
+		return Rejected(*v)
+	case *SignalingError:
+		return Rejected{Code: ErrorCode(v.Code), Message: v.Message, Recoverable: v.Recoverable, GenerationID: v.GenerationId}
+	}
+	return failure(Protocol, "unexpected opening event")
+}
 
-func (a *Call) pump() {
+func (a *receiver[T]) pump() {
 	defer close(a.events)
 	defer close(a.done)
 	defer a.cancel()
 	for {
-		e, err := a.receive()
+		e, err := a.next()
 		if err == io.EOF {
 			return
 		}
 		if err != nil {
-			e.Err = rpcError(err)
+			a.terminal = rpcError(err)
+			return
 		}
-		if len(a.events) >= eventLimit {
-			e = Event{Err: failure(Closed, "event consumer stalled")}
+		if invalid, ok := Event(e).(*invalidEvent); ok {
+			a.terminal = invalid.err
+			return
 		}
-		a.terminal = e.Err
-		a.resolve(e)
-		a.events <- e
-		if e.Closed != nil || e.Err != nil {
+		select {
+		case a.events <- e:
+			a.resolve(e)
+		default:
+			a.terminal = failure(Closed, "event consumer stalled")
+			return
+		}
+		if _, ok := Event(e).(*RTCClosed); ok {
 			return
 		}
 	}
 }
+
+// Events returns the single ordered stream. After 4096 undelivered events Err reports Closed.
+func (a *receiver[T]) Events() <-chan T { return a.events }
+
+// Err returns the terminal error after Events closes, or nil while active.
+func (a *Call) Err() error {
+	select {
+	case <-a.done:
+		return a.terminal
+	default:
+		return nil
+	}
+}
+
 func (a *Call) resolve(e Event) {
 	var key string
 	var result StartResult
-	switch {
-	case e.ResponseCreated != nil:
-		r := e.ResponseCreated
-		key = r.GenerationId
-		result.Accepted = &Accepted{key, r.ResponseId, r.Output}
-	case e.Error != nil:
-		key = e.Error.GenerationID
-		v := Rejected(*e.Error)
-		result.Rejected = &v
+	switch v := e.(type) {
+	case *ResponseCreated:
+		key = v.GenerationId
+		result = Accepted{key, v.ResponseId, v.Output}
+	case *ConversationError:
+		key = v.GenerationID
+		result = Rejected(*v)
 	default:
 		return
 	}
-	if ch, ok := a.pending.Load(key); ok {
-		select {
-		case ch.(chan StartResult) <- result:
-		default:
-		}
+	a.pendingMu.Lock()
+	defer a.pendingMu.Unlock()
+	select {
+	case a.pending[key] <- result:
+	default:
 	}
 }
 
-// Events returns the single ordered stream. Consume it throughout the call.
-func (a *Call) Events() <-chan Event { return a.events }
+const (
+	timestampsOption = 1 << iota
+	contextOption
+)
 
-// Configure applies updated settings.
-func (a *Call) Configure(o SessionConfig) error { return a.send(o.message()) }
+// Configure initializes RTC. Vox rejects repeat updates on PCM calls.
+func (a *Call) Configure(o SessionConfig) error {
+	if err := validateRate(o.SampleRate); err != nil {
+		return err
+	}
+	var flags uint32
+	if o.IncludeWordTimestamps {
+		flags |= timestampsOption
+	}
+	if o.SpeechContext {
+		flags |= contextOption
+	}
+	a.sendMu.Lock()
+	defer a.sendMu.Unlock()
+	if err := a.sendLocked(a.commands.update(o.message())); err != nil {
+		return err
+	}
+	a.recognition.Store(flags)
+	return nil
+}
 
 // StartResponse requests a new generation without waiting.
 func (a *Call) StartResponse(o ResponseStart) error {
-	return a.send(startMessage(o))
+	return a.send(a.commands.start(startMessage(o)))
 }
+
 func startMessage(o ResponseStart) *pb.ConversationResponseStart {
 	return &pb.ConversationResponseStart{GenerationId: o.GenerationID, SupersedesGenerationId: o.SupersedesGenerationID, AllowInterruptions: o.AllowInterruptions, Output: o.Output}
 }
 
 // AppendText submits one delta.
 func (a *Call) AppendText(text, generation string) error {
-	return a.send(&pb.ConversationResponseDelta{Delta: text, GenerationId: generation})
+	return a.send(a.commands.delta(&pb.ConversationResponseDelta{Delta: text, GenerationId: generation}))
 }
 
 // Commit finishes text input.
 func (a *Call) Commit(generation string) error {
-	return a.send(&pb.ConversationResponseCommit{GenerationId: generation})
+	return a.send(a.commands.commit(&pb.ConversationResponseCommit{GenerationId: generation}))
 }
 
 // Cancel stops an active generation.
 func (a *Call) Cancel(generation string) error {
-	return a.send(&pb.ConversationResponseCancel{GenerationId: generation})
+	return a.send(a.commands.cancelResponse(&pb.ConversationResponseCancel{GenerationId: generation}))
 }
 
 // StartResponseAndWait preserves matching acknowledgements on Events.
@@ -260,20 +243,25 @@ func (a *Call) StartResponseAndWait(o ResponseStart, timeout time.Duration) (Sta
 		o.GenerationID = uuid.NewString()
 	}
 	ack := make(chan StartResult, 1)
-	if _, loaded := a.pending.LoadOrStore(o.GenerationID, ack); loaded {
-		return StartResult{}, failure(Protocol, "duplicate pending generation")
+	a.pendingMu.Lock()
+	if _, loaded := a.pending[o.GenerationID]; loaded {
+		a.pendingMu.Unlock()
+		return nil, errors.New("duplicate pending generation")
 	}
-	defer a.pending.Delete(o.GenerationID)
+	a.pending[o.GenerationID] = ack
+	a.pendingMu.Unlock()
+	defer func() { a.pendingMu.Lock(); delete(a.pending, o.GenerationID); a.pendingMu.Unlock() }()
+	expired := &Error{Kind: Timeout, Message: "response start", GenerationID: o.GenerationID}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	sent := make(chan error, 1)
 	expires := time.Now().Add(timeout)
-	request := proto.Clone(startMessage(o))
+	request := proto.Clone(a.commands.start(startMessage(o)))
 	go func() {
 		a.sendMu.Lock()
 		defer a.sendMu.Unlock()
 		if !time.Now().Before(expires) {
-			sent <- failure(Timeout, "response start")
+			sent <- expired
 			return
 		}
 		sent <- a.sendLocked(request)
@@ -281,10 +269,10 @@ func (a *Call) StartResponseAndWait(o ResponseStart, timeout time.Duration) (Sta
 	select {
 	case err := <-sent:
 		if err != nil {
-			return StartResult{}, err
+			return nil, err
 		}
 	case <-timer.C:
-		return StartResult{}, failure(Timeout, "response start")
+		return nil, expired
 	}
 	select {
 	case got := <-ack:
@@ -294,10 +282,13 @@ func (a *Call) StartResponseAndWait(o ResponseStart, timeout time.Duration) (Sta
 		case got := <-ack:
 			return got, nil
 		default:
-			return StartResult{}, failure(Closed, "response start")
+			if a.terminal != nil {
+				return nil, a.terminal
+			}
+			return nil, failure(Closed, "response start")
 		}
 	case <-timer.C:
-		return StartResult{}, failure(Timeout, "response start")
+		return nil, expired
 	}
 }
 
@@ -307,87 +298,47 @@ func (a *Call) SupersedeResponseAndWait(old string, o ResponseStart, timeout tim
 	return a.StartResponseAndWait(o, timeout)
 }
 
-// SpeakText sends one delta and commit if accepted. Rejections appear on Events.
-func (a *Call) SpeakText(text string, o ResponseStart) (string, error) {
-	r, err := a.StartResponseAndWait(o, 10*time.Second)
-	if err != nil {
-		return "", err
+// SpeakText returns the start outcome and sends a delta and commit only on acceptance.
+func (a *Call) SpeakText(text string, o ResponseStart) (StartResult, error) {
+	result, err := a.StartResponseAndWait(o, speakStartTimeout)
+	accepted, ok := result.(Accepted)
+	if !ok {
+		return result, err
 	}
-	if r.Rejected != nil {
-		return r.Rejected.GenerationID, nil
+	if err = a.AppendText(text, accepted.GenerationID); err != nil {
+		return result, err
 	}
-	id := r.Accepted.GenerationID
-	if err = a.AppendText(text, id); err != nil {
-		return id, err
-	}
-	return id, a.Commit(id)
+	return result, a.Commit(accepted.GenerationID)
 }
 
-// SendAudio appends a PCM16 frame using zero for the configured sample rate.
-func (a *Conversation) SendAudio(data []byte, rate uint32) error {
-	return a.send(&pb.ConversationAudioAppend{Pcm16: data, SampleRate: rate})
+func (a *Call) closeCall(last proto.Message) error {
+	a.closeOnce.Do(func() { go func() { a.closeErr = a.drain(last); close(a.closeDone) }() })
+	<-a.closeDone
+	return a.closeErr
 }
-
-// SendOffer relays SDP with an optional ICE restart generation.
-func (a *RTCCall) SendOffer(sdp string, restart bool, generation *uint64) error {
-	return a.send(&pb.RtcControlOffer{Offer: &pb.RtcSessionDescription{Type: "offer", Sdp: sdp}, Restart: restart, Generation: generation})
-}
-
-// SendCandidate relays trickled ICE.
-func (a *RTCCall) SendCandidate(candidate *pb.RtcIceCandidate) error { return a.send(candidate) }
-
-// SendCandidatesComplete marks the end of ICE candidates.
-func (a *RTCCall) SendCandidatesComplete(generation *uint64) error {
-	return a.send(&pb.RtcIceCandidatesComplete{Generation: generation})
-}
-
-// SendClientEvent sends a JSON application payload to the browser.
-func (a *RTCCall) SendClientEvent(name string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return failure(Protocol, "invalid JSON")
-	}
-	return a.send(&pb.RtcClientEvent{Event: name, PayloadJson: string(data)})
-}
-func (a *Call) finish(last proto.Message) error {
-	a.sendMu.Lock()
-	if a.closing || a.stream.Context().Err() != nil {
-		a.sendMu.Unlock()
+func (a *Call) drain(last proto.Message) error {
+	result := make(chan error, 1)
+	go func() {
+		err := a.sender.finish(last)
+		if err != nil {
+			a.cancel()
+		}
 		<-a.done
-		return a.terminal
-	}
-	a.closing = true
-	var err error
-	if last != nil {
-		err = a.write(last)
-	}
-	if err == nil {
-		err = rpcError(a.stream.CloseSend())
-	}
-	a.sendMu.Unlock()
-	if err != nil {
-		a.cancel()
+		if e, ok := err.(*Error); ok && e.Kind != Closed {
+			result <- err
+			return
+		}
+		result <- a.terminal
+	}()
+	select {
+	case err := <-result:
+		var terminal *Error
+		if errors.As(err, &terminal) && terminal.Kind == Closed {
+			return nil
+		}
 		return err
+	case <-time.After(closeTimeout):
+		a.cancel()
+		return nil
 	}
-	<-a.done
-	return a.terminal
-}
-
-// Close half-closes input and waits for remaining events.
-func (a *Conversation) Close() error { return a.finish(nil) }
-
-// Close terminates the owned session with a reason.
-func (a *RTCCall) Close(reason string) error { return a.finish(&pb.RtcControlClose{Reason: reason}) }
-
-func (a *Call) openingError(e Event) error {
-	if e.Err != nil {
-		return e.Err
-	}
-	if e.Error != nil {
-		return failure(Protocol, redact(a.stream.Context(), e.Error.Message))
-	}
-	if e.SignalingError != nil {
-		return failure(Protocol, redact(a.stream.Context(), e.SignalingError.Message))
-	}
-	return failure(Protocol, "unexpected opening event")
 }

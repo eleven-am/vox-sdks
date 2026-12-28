@@ -4,10 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/eleven-am/vox-sdks/go/vox/pb"
-	"github.com/gorilla/websocket"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -15,9 +11,37 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/eleven-am/vox-sdks/go/vox/pb"
+	"github.com/gorilla/websocket"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
-func fixture(t *testing.T) *Client {
+type scenario struct {
+	openingCount    int
+	endAfterOpening bool
+	rejectConfig    bool
+	invalidEvent    bool
+	onStart         func(string) *pb.ConverseServerMessage
+	record          chan any
+}
+type recordingServer struct {
+	grpc.ServerStream
+	record chan any
+}
+
+func (s recordingServer) RecvMsg(msg any) error {
+	err := s.ServerStream.RecvMsg(msg)
+	if err == nil && s.record != nil {
+		s.record <- msg
+	}
+	return err
+}
+
+func fixture(t *testing.T) *Client { t.Helper(); return scenario{}.client(t) }
+
+func (script scenario) client(t *testing.T) *Client {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -31,11 +55,12 @@ func fixture(t *testing.T) *Client {
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("%s got %v want %v", method, got, want)
 		}
+		s = recordingServer{s, script.record}
 		switch method {
 		case "/vox.StreamingService/StreamTranscribe":
 			return fakeTranscribe(s)
 		case "/vox.ConversationService/Converse":
-			return fakeCall(s)
+			return script.fakeCall(s)
 		case "/vox.RtcService/Control":
 			return fakeControl(s)
 		default:
@@ -51,12 +76,14 @@ func fixture(t *testing.T) *Client {
 	t.Cleanup(func() { c.Close() })
 	return c
 }
+
 func exchange(s grpc.ServerStream, req any, result func() any) error {
 	if err := s.RecvMsg(req); err != nil {
 		return err
 	}
 	return s.SendMsg(result())
 }
+
 func fakeRequest(method string, s grpc.ServerStream) error {
 	switch method {
 	case "/vox.HealthService/Health":
@@ -86,6 +113,7 @@ func fakeRequest(method string, s grpc.ServerStream) error {
 	}
 	return fmt.Errorf("unexpected %s", method)
 }
+
 func fakeTranscribe(s grpc.ServerStream) error {
 	var text string
 	for {
@@ -95,6 +123,9 @@ func fakeTranscribe(s grpc.ServerStream) error {
 		}
 		switch {
 		case r.GetConfig() != nil:
+			if err := s.SendMsg(&pb.StreamOutput{}); err != nil {
+				return err
+			}
 			if err := s.SendMsg(&pb.StreamOutput{Msg: &pb.StreamOutput_Ready{Ready: &pb.StreamReady{}}}); err != nil {
 				return err
 			}
@@ -105,7 +136,41 @@ func fakeTranscribe(s grpc.ServerStream) error {
 		}
 	}
 }
-func fakeCall(s grpc.ServerStream) error {
+
+func acceptStart(id string) *pb.ConverseServerMessage {
+	return &pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_ResponseCreated{ResponseCreated: &pb.ConversationResponseCreated{GenerationId: id, ResponseId: "accepted", Output: &pb.ConversationResponseOutput{}}}}
+}
+
+func rejectStart(id string) *pb.ConverseServerMessage {
+	return &pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_Error{Error: &pb.ConversationError{GenerationId: id, Code: "response_failed", Recoverable: true}}}
+}
+
+func (f scenario) fakeCall(s grpc.ServerStream) error {
+	first := new(pb.ConverseClientMessage)
+	if err := s.RecvMsg(first); err != nil {
+		return err
+	}
+	if first.GetSessionUpdate() == nil {
+		return errors.New("first command must configure")
+	}
+	if f.rejectConfig {
+		return s.SendMsg(rejectStart(""))
+	}
+	if err := sendOpening(s, max(1, f.openingCount)); err != nil || f.endAfterOpening {
+		return err
+	}
+	if f.invalidEvent {
+		if err := s.SendMsg(&pb.ConverseServerMessage{}); err != nil {
+			return err
+		}
+	}
+	return f.respond(s)
+}
+
+func (f scenario) respond(s grpc.ServerStream) error {
+	if f.onStart == nil {
+		f.onStart = acceptStart
+	}
 	for {
 		r := new(pb.ConverseClientMessage)
 		err := s.RecvMsg(r)
@@ -115,32 +180,18 @@ func fakeCall(s grpc.ServerStream) error {
 		if err != nil {
 			return err
 		}
-		out := new(pb.ConverseServerMessage)
-		switch {
-		case r.GetSessionUpdate() != nil:
-			voice := r.GetSessionUpdate().Voice
-			if err := sendOpening(s, voice); err != nil || voice == "end" {
-				return err
-			}
-			continue
-		case r.GetResponseStart() != nil:
-			id := r.GetResponseStart().GenerationId
-			if id == "timeout" {
-				continue
-			}
-			if id == "reject" {
-				out.Msg = &pb.ConverseServerMessage_Error{Error: &pb.ConversationError{GenerationId: id, Code: "response_failed"}}
-			} else {
-				out.Msg = &pb.ConverseServerMessage_ResponseCreated{ResponseCreated: &pb.ConversationResponseCreated{GenerationId: id, ResponseId: "accepted"}}
-			}
-		default:
+		if r.GetResponseStart() == nil {
 			continue
 		}
-		if err = s.SendMsg(out); err != nil {
-			return err
+		reply := f.onStart(r.GetResponseStart().GenerationId)
+		if reply != nil {
+			if err = s.SendMsg(reply); err != nil {
+				return err
+			}
 		}
 	}
 }
+
 func fakeControl(s grpc.ServerStream) error {
 	for {
 		r := new(pb.RtcControlClientMessage)
@@ -165,82 +216,122 @@ func fakeControl(s grpc.ServerStream) error {
 		}
 	}
 }
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("got %v want success", err)
 	}
 }
-func TestSpeech(t *testing.T) {
+
+func TestUnaryMapping(t *testing.T) {
 	c := fixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	h, err := c.Health(ctx)
-	must(t, err)
-	if h.Status != "ok" {
-		t.Fatalf("health got %v want ok", h)
-	}
-	models, err := c.ListModels(ctx)
-	must(t, err)
-	if models.Models[0].Name != "list" {
-		t.Fatalf("list got %v want list", models)
-	}
-	m, err := c.ShowModel(ctx, "test")
-	must(t, err)
-	if m.Name != "test" {
-		t.Fatalf("show got %v want test", m)
-	}
-	v, err := c.ListVoices(ctx, "model")
-	must(t, err)
-	if v.Voices[0].Model != "model" {
-		t.Fatalf("voice filter got %v want model", v)
-	}
-	ref, err := c.CreateVoice(ctx, "name", []byte{1}, VoiceOptions{Language: "es"})
-	must(t, err)
-	if ref.Voice.Language != "es" {
-		t.Fatalf("create got %v want es", ref)
-	}
-	d, err := c.DeleteVoice(ctx, "v")
-	must(t, err)
-	if d.Id != "v" {
-		t.Fatalf("delete got %v want v", d)
-	}
-	result, err := c.Transcribe(ctx, []byte("hello"), TranscribeOptions{Language: "en"})
-	must(t, err)
-	if result.Text != "hello" || result.Language != "en" {
-		t.Fatalf("transcribe got %v want hello en", result)
-	}
-	data, rate, err := c.SynthesizeAll(ctx, "a", SpeechOptions{})
-	must(t, err)
-	if string(data) != "\x00\x40" || rate != 24000 {
-		t.Fatalf("synth got %v %d want [0 64] 24000", data, rate)
-	}
-	i, e, err := c.StreamTranscription(ctx, nil)
-	must(t, err)
-	must(t, i.SendPCM([]byte("1"), 16000))
-	must(t, i.SendOpus([]byte("2"), 48000, 1))
-	must(t, i.SendEncoded([]byte("3"), "wav"))
-	must(t, i.Finish())
-	event, err := e.Recv()
-	must(t, err)
-	if event.(Final).Text != "123" {
-		t.Fatalf("stream got %v want 123", event)
-	}
+	t.Run("Health", func(t *testing.T) {
+		h, err := c.Health(ctx)
+		must(t, err)
+		if h.Status != "ok" {
+			t.Fatalf("health got %v want ok", h)
+		}
+	})
+	t.Run("ListModels", func(t *testing.T) {
+		models, err := c.ListModels(ctx)
+		must(t, err)
+		if models.Models[0].Name != "list" {
+			t.Fatalf("list got %v want list", models)
+		}
+	})
+	t.Run("ShowModel", func(t *testing.T) {
+		m, err := c.ShowModel(ctx, "test")
+		must(t, err)
+		if m.Name != "test" {
+			t.Fatalf("show got %v want test", m)
+		}
+	})
+	t.Run("ListVoices", func(t *testing.T) {
+		v, err := c.ListVoices(ctx, "model")
+		must(t, err)
+		if v.Voices[0].Model != "model" {
+			t.Fatalf("voice filter got %v want model", v)
+		}
+	})
+	t.Run("CreateVoice", func(t *testing.T) {
+		ref, err := c.CreateVoice(ctx, "name", []byte{1}, VoiceOptions{Language: "es"})
+		must(t, err)
+		if ref.Voice.Language != "es" {
+			t.Fatalf("create got %v want es", ref)
+		}
+	})
+	t.Run("DeleteVoice", func(t *testing.T) {
+		d, err := c.DeleteVoice(ctx, "v")
+		must(t, err)
+		if d.Id != "v" {
+			t.Fatalf("delete got %v want v", d)
+		}
+	})
 }
-func TestCall(t *testing.T) {
+
+func TestAudioMapping(t *testing.T) {
 	c := fixture(t)
+	ctx := t.Context()
+	t.Run("Transcribe", func(t *testing.T) {
+		result, err := c.Transcribe(ctx, []byte("hello"), TranscribeOptions{Language: "en"})
+		must(t, err)
+		if result.Text != "hello" || result.Language != "en" {
+			t.Fatalf("transcribe got %v want hello en", result)
+		}
+	})
+	t.Run("SynthesizeAll", func(t *testing.T) {
+		audio, err := c.SynthesizeAll(ctx, "a", SpeechOptions{})
+		must(t, err)
+		data, rate := audio.PCM16, audio.SampleRate
+		if string(data) != "\x00\x40" || rate != 24000 {
+			t.Fatalf("synth got %v %d want [0 64] 24000", data, rate)
+		}
+	})
+	t.Run("StreamTranscription", func(t *testing.T) {
+		i, e, err := c.StreamTranscription(ctx, StreamOptions{})
+		must(t, err)
+		must(t, i.SendPCM([]byte("1"), 16000))
+		must(t, i.SendOpus([]byte("2"), 48000, 1))
+		must(t, i.SendEncoded([]byte("3"), "wav"))
+		must(t, i.Finish())
+		event, err := e.Recv()
+		must(t, err)
+		if event.(Final).Text != "123" {
+			t.Fatalf("stream got %v want 123", event)
+		}
+	})
+}
+
+func TestCall(t *testing.T) {
+	nstart := 0
+	c := scenario{onStart: func(id string) *pb.ConverseServerMessage {
+		nstart++
+		switch nstart {
+		case 1:
+			return acceptStart(id)
+		case 2:
+			return rejectStart(id)
+		default:
+			return nil
+		}
+	}}.client(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	a, err := c.Converse(ctx, SessionConfig{})
 	must(t, err)
 	ack, err := a.StartResponseAndWait(ResponseStart{}, time.Second)
 	must(t, err)
-	if ack.Accepted == nil || ack.Accepted.GenerationID == "" {
+	accepted, ok := ack.(Accepted)
+	if !ok || accepted.GenerationID == "" {
 		t.Fatalf("start got %v want accepted with generation", ack)
 	}
-	r, err := a.SupersedeResponseAndWait(ack.Accepted.GenerationID, ResponseStart{GenerationID: "reject"}, time.Second)
+	r, err := a.SupersedeResponseAndWait(accepted.GenerationID, ResponseStart{GenerationID: "reject"}, time.Second)
 	must(t, err)
-	if r.Rejected == nil || r.Rejected.GenerationID != "reject" {
+	refused, ok := r.(Rejected)
+	if !ok || refused.GenerationID != "reject" || refused.Code != ResponseFailed {
 		t.Fatalf("supersede got %v want rejection", r)
 	}
 	_, err = a.StartResponseAndWait(ResponseStart{GenerationID: "timeout"}, time.Millisecond*50)
@@ -260,6 +351,7 @@ func TestCall(t *testing.T) {
 		t.Fatalf("after close got %v want closed", err)
 	}
 }
+
 func TestRelay(t *testing.T) {
 	srv := httptest.NewServer(Gateway{Client: fixture(t)})
 	defer srv.Close()
@@ -272,23 +364,28 @@ func TestRelay(t *testing.T) {
 	if ready.Type != "gateway.ready" {
 		t.Fatalf("open got %v want gateway.ready", ready)
 	}
-	must(t, conn.WriteMessage(1, []byte(`{"id":"q","type":"rtc.offer","data":{"offer":{"type":"offer","sdp":"abc"},"generation":2}}`)))
+	must(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"id":"q","type":"rtc.offer","data":{"offer":{"type":"offer","sdp":"abc"},"generation":2}}`)))
 	must(t, conn.ReadJSON(&answer))
-	if answer.ID != "q" || answer.Type != "rtc.answer" {
+	if answer.ID != "q" || answer.Type != "rtc.answer" || answer.Data.(map[string]any)["generation"] != float64(2) || answer.Data.(map[string]any)["answer"].(map[string]any)["sdp"] != "abc" {
 		t.Fatalf("offer got %v want q rtc.answer", answer)
 	}
-	must(t, conn.WriteMessage(1, []byte(`{"type":"rtc.ice_candidate","data":{"generation":2,"candidate":null}}`)))
+	must(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"rtc.ice_candidate","data":{"generation":2,"candidate":null}}`)))
 	must(t, conn.ReadJSON(&ice))
 	if ice.Type != "rtc.ice_candidate" {
 		t.Fatalf("end got %v want ice candidate", ice)
 	}
-	must(t, conn.WriteMessage(1, []byte(`{"type":"rtc.close","data":{}}`)))
+	must(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"rtc.close","data":{"reason":"user"}}`)))
+	var terminal envelope
+	must(t, conn.ReadJSON(&terminal))
+	if terminal.Type != "rtc.session.closed" || terminal.Data.(map[string]any)["reason"] != "user" {
+		t.Fatalf("close: got %v want user reason", terminal)
+	}
 }
 
 func TestPeerEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	a, err := fixture(t).Converse(ctx, SessionConfig{Voice: "end"})
+	a, err := scenario{endAfterOpening: true}.client(t).Converse(ctx, SessionConfig{})
 	must(t, err)
 	for range a.Events() {
 	}
@@ -301,7 +398,7 @@ func TestPeerEnd(t *testing.T) {
 func TestBacklog(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	a, err := fixture(t).Converse(ctx, SessionConfig{Voice: "backlog"})
+	a, err := scenario{openingCount: 201}.client(t).Converse(ctx, SessionConfig{})
 	must(t, err)
 	_, err = a.StartResponseAndWait(ResponseStart{}, time.Second)
 	must(t, err)
@@ -333,14 +430,7 @@ func TestStartTimeoutBehindSender(t *testing.T) {
 	must(t, a.Close())
 }
 
-func sendOpening(s grpc.ServerStream, voice string) error {
-	count := 1
-	if voice == "backlog" {
-		count = 201
-	}
-	if voice == "overflow" {
-		count = eventLimit + 1
-	}
+func sendOpening(s grpc.ServerStream, count int) error {
 	for range count {
 		err := s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}})
 		if err != nil {
@@ -349,13 +439,16 @@ func sendOpening(s grpc.ServerStream, voice string) error {
 	}
 	return nil
 }
+
 func TestBoundedBacklog(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	a, err := fixture(t).Converse(ctx, SessionConfig{Voice: "overflow"})
+	a, err := scenario{openingCount: eventLimit + 1}.client(t).Converse(ctx, SessionConfig{})
 	must(t, err)
 	<-a.done
-	if err = a.Close(); err == nil {
-		t.Fatal("overflow: got success want terminal failure")
+	must(t, a.Close())
+	var got *Error
+	if !errors.As(a.Err(), &got) || got.Kind != Closed {
+		t.Fatalf("overflow: got %v want Closed", a.Err())
 	}
 }

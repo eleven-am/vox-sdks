@@ -3,17 +3,27 @@ package vox
 import (
 	"context"
 	"encoding/json"
-	"github.com/eleven-am/vox-sdks/go/vox/pb"
-	"github.com/gorilla/websocket"
 	"net/http"
 	"time"
+
+	"github.com/eleven-am/vox-sdks/go/vox/pb"
+	"github.com/gorilla/websocket"
+)
+
+const (
+	socketWriteTimeout  = 10 * time.Second
+	maxSignalBytes      = 256 << 10
+	maxSafeGeneration   = 1<<53 - 1
+	browserDisconnected = "browser_disconnected"
 )
 
 // Gateway relays browser signaling behind the application's HTTP authentication.
 // OnEvent must return promptly and must not consume the call's Events stream.
 type Gateway struct {
-	Client  *Client
-	OnEvent func(*RTCCall, Event)
+	Client *Client
+	// OnSession configures or refuses a caller before ready. Nil selects defaults.
+	OnSession func(*http.Request, *RTCCall) error
+	OnEvent   func(*RTCCall, Event)
 }
 type envelope struct {
 	ID   string `json:"id,omitempty"`
@@ -21,9 +31,10 @@ type envelope struct {
 	Data any    `json:"data"`
 }
 type command struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	Data struct {
+	parseErr error
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Data     struct {
 		Generation *uint64                    `json:"generation"`
 		Offer      struct{ Type, SDP string } `json:"offer"`
 		Restart    bool                       `json:"restart"`
@@ -32,6 +43,7 @@ type command struct {
 	} `json:"data"`
 }
 type relay struct {
+	sessionID string
 	socket    *websocket.Conn
 	call      *RTCCall
 	pending   map[uint64]string
@@ -39,17 +51,42 @@ type relay struct {
 }
 
 func (r *relay) send(id, kind string, data any) error {
-	if err := r.socket.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := r.socket.SetWriteDeadline(time.Now().Add(socketWriteTimeout)); err != nil {
 		return err
+	}
+	if r.sessionID != "" && kind != "gateway.ready" && kind != "gateway.error" {
+		fields, err := scopedPayload(data, r.sessionID)
+		if err != nil {
+			return err
+		}
+		data = fields
 	}
 	return r.socket.WriteJSON(envelope{id, kind, data})
 }
+
+type browserSession struct {
+	ID      string             `json:"sessionId"`
+	Expires string             `json:"expiresAt"`
+	TTL     uint32             `json:"attachTtlSeconds"`
+	ICE     []*pb.RtcIceServer `json:"iceServers"`
+}
+
 func bootstrap(b *pb.RtcSessionBootstrap) any {
-	servers := make([]any, 0, len(b.IceServers))
-	for _, ice := range b.IceServers {
-		servers = append(servers, ice)
+	return struct {
+		Session browserSession `json:"session"`
+	}{browserSession{b.SessionId, b.ExpiresAt, b.AttachTtlSeconds, append([]*pb.RtcIceServer{}, b.IceServers...)}}
+}
+
+func (g Gateway) configure(req *http.Request, call *RTCCall) error {
+	if g.OnSession != nil {
+		return g.OnSession(req, call)
 	}
-	return map[string]any{"session": map[string]any{"sessionId": b.SessionId, "expiresAt": b.ExpiresAt, "attachTtlSeconds": b.AttachTtlSeconds, "iceServers": servers}}
+	return call.Configure(SessionConfig{})
+}
+
+func closeBrowser(socket *websocket.Conn, reason string) {
+	_ = socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason), time.Now().Add(socketWriteTimeout))
+	_ = socket.Close()
 }
 
 // ServeHTTP owns a single creator attachment for the WebSocket lifetime.
@@ -59,18 +96,27 @@ func (g Gateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
-	defer socket.Close()
-	socket.SetReadLimit(256 << 10)
+	reason := ""
+	defer func() { closeBrowser(socket, reason) }()
+	socket.SetReadLimit(maxSignalBytes)
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
 	r := relay{socket: socket, pending: make(map[uint64]string)}
 	enabled := true
 	b, err := g.Client.CreateRTCSession(ctx, &enabled)
 	if err == nil {
+		r.sessionID = b.SessionId
 		r.call, err = g.Client.AttachRTC(ctx, b.SessionId)
 	}
 	if err != nil {
 		_ = r.send("", "gateway.error", map[string]string{"message": "Vox session failed"})
+		return
+	}
+	defer func() { _ = r.call.Close(reason) }()
+	reason = browserDisconnected
+	if err = g.configure(req, r.call); err != nil {
+		reason = refusalReason(err)
+		_ = r.send("", "gateway.error", map[string]string{"message": reason})
 		return
 	}
 	if r.send("", "gateway.ready", bootstrap(b)) != nil {
@@ -80,6 +126,7 @@ func (g Gateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	go readCommands(ctx, socket, commands)
 	r.run(ctx, commands, g.OnEvent)
 }
+
 func readCommands(ctx context.Context, s *websocket.Conn, ch chan<- command) {
 	defer close(ch)
 	for {
@@ -89,7 +136,7 @@ func readCommands(ctx context.Context, s *websocket.Conn, ch chan<- command) {
 		}
 		var m command
 		if kind != websocket.TextMessage || json.Unmarshal(data, &m) != nil {
-			m.Type = ""
+			m.parseErr = failure(Protocol, "invalid browser frame")
 		}
 		select {
 		case ch <- m:
@@ -98,17 +145,18 @@ func readCommands(ctx context.Context, s *websocket.Conn, ch chan<- command) {
 		}
 	}
 }
+
 func (r *relay) run(ctx context.Context, commands <-chan command, hook func(*RTCCall, Event)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case m, ok := <-commands:
-			if !r.dispatch(m, ok) {
+			if !ok || !r.dispatch(m) {
 				return
 			}
 		case e, ok := <-r.call.Events():
-			if !ok || e.Err != nil || r.forward(e) != nil {
+			if !ok || r.forward(e) != nil {
 				return
 			}
 			if hook != nil {
@@ -117,17 +165,19 @@ func (r *relay) run(ctx context.Context, commands <-chan command, hook func(*RTC
 		}
 	}
 }
+
 func generation(g *uint64) uint64 {
 	if g == nil {
 		return 0
 	}
 	return *g
 }
+
 func (r *relay) command(m command) error {
 	d := m.Data
 	n := generation(d.Generation)
 	bad := failure(Protocol, "invalid signaling")
-	if (n == 0 && (r.generated || d.Generation != nil)) || n > 1<<53-1 {
+	if (n == 0 && (r.generated || d.Generation != nil)) || n > maxSafeGeneration {
 		return bad
 	}
 	switch m.Type {
@@ -158,8 +208,14 @@ func (r *relay) command(m command) error {
 	}
 	return bad
 }
+
 func (r *relay) answer(kind string, g *uint64, data map[string]any) error {
 	key := generation(g)
+	if g == nil && len(r.pending) == 1 {
+		for n := range r.pending {
+			key = n
+		}
+	}
 	id := r.pending[key]
 	delete(r.pending, key)
 	if g != nil {
@@ -167,41 +223,58 @@ func (r *relay) answer(kind string, g *uint64, data map[string]any) error {
 	}
 	return r.send(id, kind, data)
 }
+
 func (r *relay) forward(e Event) error {
-	switch {
-	case e.Answer != nil:
-		return r.answer("rtc.answer", e.Answer.Generation, map[string]any{"answer": e.Answer.Answer})
-	case e.SignalingError != nil:
-		v := e.SignalingError
+	switch v := e.(type) {
+	case *Answer:
+		return r.answer("rtc.answer", v.Generation, map[string]any{"answer": v.Answer})
+	case *SignalingError:
 		return r.answer("rtc.signaling_error", v.Generation, map[string]any{"message": v.Message, "code": v.Code, "recoverable": v.Recoverable})
-	case e.Candidate != nil:
-		v := e.Candidate
+	case *Candidate:
 		return r.send("", "rtc.ice_candidate", map[string]any{"generation": v.Generation, "candidate": map[string]any{"candidate": v.Candidate, "sdpMid": v.SdpMid, "sdpMLineIndex": v.SdpMLineIndex, "usernameFragment": v.UsernameFragment}})
-	case e.CandidatesComplete != nil:
-		return r.send("", "rtc.ice_candidate", map[string]any{"generation": e.CandidatesComplete.Generation, "candidate": nil})
-	case e.Closed != nil:
-		return r.send("", "rtc.session.closed", e.Closed)
-	case e.Error != nil:
-		return r.send("", "error", map[string]any{"code": e.Error.Code, "message": e.Error.Message, "recoverable": e.Error.Recoverable, "generation_id": e.Error.GenerationID})
-	case e.BrowserEvent != nil:
-		return r.send("", "browser.event", map[string]any{"event": e.BrowserEvent.Name, "payload": e.BrowserEvent.JSON})
-	case e.Wire != nil:
-		return r.send("", e.Wire.Type, json.RawMessage(e.Wire.PayloadJson))
+	case *CandidatesComplete:
+		return r.send("", "rtc.ice_candidate", map[string]any{"generation": v.Generation, "candidate": nil})
+	case *RTCClosed:
+		return r.send("", "rtc.session.closed", v.RtcControlClosed)
+	case *BrowserEvent:
+		return r.send("", "browser.event", map[string]any{"event": v.Name, "payload": v.JSON})
+	case *WireEvent:
+		if v.Type != "response.audio.delta" {
+			return r.send("", v.Type, json.RawMessage(v.PayloadJson))
+		}
+	case ConversationEvent:
+		return r.conversation(v)
 	}
 	return nil
 }
 
-func (r *relay) dispatch(m command, ok bool) bool {
-	if !ok {
-		_ = r.call.Close("browser_disconnected")
-		return false
+func (r *relay) dispatch(m command) bool {
+	if m.parseErr != nil {
+		return r.invalid(m.ID)
 	}
 	if m.Type == "rtc.close" {
-		_ = r.call.Close(m.Data.Reason)
-		return false
+		return r.call.Close(m.Data.Reason) == nil
 	}
 	if err := r.command(m); err != nil {
-		return r.send(m.ID, "gateway.error", map[string]string{"message": "Invalid RTC command", "code": "command_invalid"}) == nil
+		return r.invalid(m.ID)
 	}
 	return true
+}
+
+func (r *relay) invalid(id string) bool {
+	return r.send(id, "gateway.error", map[string]string{"message": "Invalid RTC command", "code": "command_invalid"}) == nil
+}
+
+// SessionRefusal is an explicitly browser-safe refusal reason from OnSession.
+type SessionRefusal string
+
+// Error returns the public reason supplied by the application.
+func (r SessionRefusal) Error() string { return string(r) }
+
+func refusalReason(err error) string {
+	const maxCloseReasonBytes = 123
+	if denied, ok := err.(SessionRefusal); ok && len(denied) <= maxCloseReasonBytes {
+		return string(denied)
+	}
+	return "session refused"
 }

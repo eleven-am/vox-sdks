@@ -3,6 +3,7 @@ package vox
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"testing"
 )
@@ -21,6 +22,7 @@ func TestInvalidTokens(t *testing.T) {
 		c.Close()
 	}
 }
+
 func TestSamples(t *testing.T) {
 	got, err := pcm16([]byte{0, 0, 0, 191, 0, 0, 0, 63, 0, 0, 0, 64})
 	if err != nil || !reflect.DeepEqual(got, []byte{0, 192, 0, 64, 255, 127}) {
@@ -40,5 +42,23 @@ func TestProviderError(t *testing.T) {
 	var got *Error
 	if !errors.As(err, &got) || got.Kind != TokenUnavailable || !errors.Is(err, cause) {
 		t.Fatalf("provider failure: got %v want TokenUnavailable with cause", err)
+	}
+}
+
+func TestSendEOFMeansClosed(t *testing.T) {
+	var got *Error
+	err := rpcError(io.EOF)
+	if !errors.As(err, &got) || got.Kind != Closed {
+		t.Fatalf("send after EOF: got %v want Closed", err)
+	}
+}
+
+func TestSpeakRefusal(t *testing.T) {
+	a, err := scenario{onStart: rejectStart}.client(t).Converse(t.Context(), SessionConfig{})
+	must(t, err)
+	defer a.Close()
+	result, err := a.SpeakText("x", ResponseStart{GenerationID: "reject"})
+	if id, ok := result.(Rejected); err != nil || !ok || id.GenerationID != "reject" {
+		t.Fatalf("refusal: got %v %v want rejection with no error", result, err)
 	}
 }
