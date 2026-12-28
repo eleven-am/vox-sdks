@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+
+run() {
+    if command -v heavy >/dev/null 2>&1; then
+        HEAVY_PROJECT=vox heavy "$@"
+    else
+        "$@"
+    fi
+}
+
+run cargo build --all-targets --locked
+run cargo test --locked --lib
+run cargo test --locked --test suite
+
+cat <<'REPORT'
+
+verify: built the crate and every example, ran the unit tests, and ran the
+integration suite against the in-process fake Vox (every RPC, both call kinds
+and the browser relay over a real WebSocket).
+
+Not tested here:
+- live Vox: run examples/live_check with VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET
+- https with the system root certificates
+- browser media: the relay is exercised, but no real WebRTC peer connects
+- real ISIS tokens
+REPORT
