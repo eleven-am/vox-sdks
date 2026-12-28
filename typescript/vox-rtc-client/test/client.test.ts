@@ -572,7 +572,7 @@ test("remote audio reaches the browser only through the peer connection track", 
   const signalingCount = socket.sent.length;
   pc.ontrack?.({
     streams: [remote as unknown as MediaStream],
-  } as RTCTrackEvent);
+  } as unknown as RTCTrackEvent);
 
   assert.equal(audio.srcObject, remote);
   assert.deepEqual(remoteEvents, [remote]);
