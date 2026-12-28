@@ -1,4 +1,4 @@
-use super::fake::start;
+use super::fake::{Expiry, start};
 use super::gateway::{PATIENCE, browser, next_frame, serve};
 use eleven_vox::{ConversationCommands, GatewayOptions, GatewaySession, SessionConfig};
 use futures_util::StreamExt;
@@ -180,7 +180,7 @@ async fn no_ready_follows_a_closed_event_even_before_the_stream_ends() {
 #[tokio::test]
 async fn the_default_path_reports_the_closed_reason_and_never_sends_ready() {
     let vox = start().await;
-    vox.log.expire_on_update();
+    vox.log.set_expiry(Expiry::OnUpdateAfterDelay);
     let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
     let mut socket = browser(&url).await;
     let ended = ended(&mut socket).await;
@@ -200,7 +200,7 @@ async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxErr
 #[tokio::test]
 async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
     let vox = start().await;
-    vox.log.expire_on_update();
+    vox.log.set_expiry(Expiry::OnUpdateAfterDelay);
     let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
     let options = GatewayOptions {
         on_session: Some(hook),
@@ -226,4 +226,37 @@ async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
     )
     .await;
     assert!(shut.is_ok(), "gateway close stayed held by the hung hook");
+}
+
+async fn expired_run(hooked: bool) -> Ended {
+    let vox = start().await;
+    vox.log.set_expiry(Expiry::OnUpdateAtOnce);
+    let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
+    let options = GatewayOptions {
+        on_session: hooked.then_some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    ended(&mut socket).await
+}
+
+#[tokio::test]
+async fn an_end_right_behind_closed_keeps_the_closed_reason_without_a_hook() {
+    let ended = expired_run(false).await;
+    assert_eq!(
+        (ended.kinds, ended.reason.as_str()),
+        (Vec::<String>::new(), "expired"),
+        "input: Closed(expired) and the stream end back to back, no hook; want no frames and reason expired"
+    );
+}
+
+#[tokio::test]
+async fn an_end_right_behind_closed_keeps_the_closed_reason_with_a_hook() {
+    let ended = expired_run(true).await;
+    assert_eq!(
+        (ended.kinds, ended.reason.as_str()),
+        (Vec::<String>::new(), "expired"),
+        "input: Closed(expired) and the stream end back to back, hook pending; want no frames and reason expired"
+    );
 }

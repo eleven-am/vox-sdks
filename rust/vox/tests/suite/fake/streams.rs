@@ -2,7 +2,7 @@
 
 use super::proto::*;
 use super::reaction::{Command, HOLD_OPEN_VOICE, Reaction, react, transcript_for_audio};
-use super::{FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID};
+use super::{Expiry, FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -167,7 +167,10 @@ pub fn control(
     Ok(Response::new(outgoing))
 }
 
-async fn expire(sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>) -> bool {
+async fn expire(
+    sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>,
+    end_delay: std::time::Duration,
+) -> bool {
     let closed = RtcControlClosed {
         session_id: SESSION_ID.to_owned(),
         reason: "expired".to_owned(),
@@ -176,7 +179,7 @@ async fn expire(sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>) 
         msg: Some(rtc_control_server_message::Msg::Closed(closed)),
     };
     drop(sender.send(Ok(message)).await);
-    tokio::time::sleep(EXPIRY_END_DELAY).await;
+    tokio::time::sleep(end_delay).await;
     false
 }
 
@@ -187,8 +190,12 @@ async fn serve_control(
 ) -> bool {
     use rtc_control_client_message::Msg;
     let Some(msg) = message.msg else { return true };
-    if log.expires_on_update() && matches!(msg, Msg::SessionUpdate(_)) {
-        return expire(sender).await;
+    if matches!(msg, Msg::SessionUpdate(_)) {
+        match log.expiry() {
+            Expiry::OnUpdateAfterDelay => return expire(sender, EXPIRY_END_DELAY).await,
+            Expiry::OnUpdateAtOnce => return expire(sender, std::time::Duration::ZERO).await,
+            Expiry::Never => {}
+        }
     }
     let command = match msg {
         Msg::SessionUpdate(update) => {
