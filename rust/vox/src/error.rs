@@ -88,8 +88,9 @@ pub enum Error {
     #[error("the stream or session has ended: {0}")]
     Closed(CloseReason),
 
-    /// Vox refused to start a call: it answered the opening `session_update` or `attach` with an
-    /// `error` event, which is a normal answer and not a contract violation.
+    /// Vox refused a `session_update` or `attach`: it answered with an `error` event, which is a
+    /// normal answer and not a contract violation. It is returned when a call opens and by
+    /// `configure` after it opened.
     #[error("vox refused with {}: {message}", code.as_str())]
     CommandRejected {
         /// Why Vox refused.

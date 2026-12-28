@@ -6,8 +6,9 @@ use super::command::ResponseOutput;
 use super::event::{Event, SessionCreated};
 use crate::error::{CloseReason, Error, Result};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use tokio::sync::{Mutex as TurnLock, MutexGuard as Turn, oneshot};
+use tokio::sync::{Mutex as TurnLock, OwnedMutexGuard as Turn, oneshot};
 use tokio::time::Instant;
 
 const RESPONSE_START_STEP: &str = "response start";
@@ -50,7 +51,7 @@ pub enum StartOutcome {
 #[derive(Debug, Default)]
 pub struct PendingStarts {
     state: Mutex<StartState>,
-    configure_turn: TurnLock<()>,
+    configure_turn: Arc<TurnLock<()>>,
 }
 
 #[derive(Debug, Default)]
@@ -60,13 +61,14 @@ struct StartState {
     next_ticket: u64,
     waiting: HashMap<String, Waiter>,
     configuring: Option<Configuring>,
-    applied: RequestedFlags,
 }
 
 #[derive(Debug)]
 struct Configuring {
     flags: RequestedFlags,
+    sent: bool,
     answer: oneshot::Sender<Result<SessionCreated>>,
+    _turn: Turn<()>,
 }
 
 #[derive(Debug)]
@@ -112,25 +114,25 @@ impl PendingStarts {
     }
 
     pub(crate) async fn begin_configure(&self, flags: RequestedFlags) -> Result<Configure<'_>> {
-        let turn = self.configure_turn.lock().await;
+        let turn = self.configure_turn.clone().lock_owned().await;
         let mut state = self.state();
         if let Some(reason) = state.closed {
             return Err(Error::Closed(reason));
         }
         let (answer, receiver) = oneshot::channel();
-        state.configuring = Some(Configuring { flags, answer });
+        state.configuring = Some(Configuring {
+            flags,
+            sent: false,
+            answer,
+            _turn: turn,
+        });
         Ok(Configure {
             pending: self,
             receiver,
-            _turn: turn,
         })
     }
 
-    pub(crate) fn applied_flags(&self) -> RequestedFlags {
-        self.state().applied
-    }
-
-    pub(crate) fn observe(&self, event: &Event) {
+    pub(crate) fn observe(&self, event: &mut Event) {
         match event {
             Event::ResponseCreated(created) => {
                 let accepted = Accepted {
@@ -156,7 +158,12 @@ impl PendingStarts {
                     recoverable: error.recoverable,
                 })),
             },
-            Event::SessionCreated(created) => self.answer_configure(Ok(created.clone())),
+            Event::SessionCreated(created) => {
+                if let Some(flags) = self.answer_configure_with(created) {
+                    created.include_word_timestamps = flags.include_word_timestamps;
+                    created.speech_context = flags.speech_context;
+                }
+            }
             _ => {}
         }
     }
@@ -168,14 +175,18 @@ impl PendingStarts {
     }
 
     fn answer_configure(&self, outcome: Result<SessionCreated>) {
-        let mut state = self.state();
-        let Some(configuring) = state.configuring.take() else {
-            return;
-        };
-        if outcome.is_ok() {
-            state.applied = configuring.flags;
+        if let Some(configuring) = self.state().configuring.take() {
+            drop(configuring.answer.send(outcome));
         }
-        drop(configuring.answer.send(outcome));
+    }
+
+    fn answer_configure_with(&self, created: &SessionCreated) -> Option<RequestedFlags> {
+        let configuring = self.state().configuring.take()?;
+        let mut applied = created.clone();
+        applied.include_word_timestamps = configuring.flags.include_word_timestamps;
+        applied.speech_context = configuring.flags.speech_context;
+        drop(configuring.answer.send(Ok(applied)));
+        Some(configuring.flags)
     }
 
     pub(crate) fn close(&self, reason: CloseReason) {
@@ -212,10 +223,15 @@ impl PendingStarts {
 pub(crate) struct Configure<'a> {
     pending: &'a PendingStarts,
     receiver: oneshot::Receiver<Result<SessionCreated>>,
-    _turn: Turn<'a, ()>,
 }
 
 impl Configure<'_> {
+    pub(crate) fn mark_sent(&self) {
+        if let Some(configuring) = self.pending.state().configuring.as_mut() {
+            configuring.sent = true;
+        }
+    }
+
     pub(crate) async fn answer_by(&mut self, deadline: Instant) -> Result<SessionCreated> {
         match tokio::time::timeout_at(deadline, &mut self.receiver).await {
             Ok(Ok(outcome)) => outcome,
@@ -227,7 +243,14 @@ impl Configure<'_> {
 
 impl Drop for Configure<'_> {
     fn drop(&mut self) {
-        self.pending.state().configuring = None;
+        let mut state = self.pending.state();
+        if state
+            .configuring
+            .as_ref()
+            .is_some_and(|configuring| !configuring.sent)
+        {
+            state.configuring = None;
+        }
     }
 }
 
@@ -280,10 +303,10 @@ mod tests {
     async fn a_finished_registration_does_not_remove_a_newer_waiter() {
         let pending = PendingStarts::default();
         let first = pending.register("g").unwrap();
-        pending.observe(&created("g", "r1"));
+        pending.observe(&mut created("g", "r1"));
         let mut second = pending.register("g").unwrap();
         drop(first);
-        pending.observe(&created("g", "r2"));
+        pending.observe(&mut created("g", "r2"));
         let outcome = second
             .outcome_by(Instant::now() + Duration::from_secs(1))
             .await;
@@ -338,19 +361,20 @@ mod tests {
             language: String::new(),
             sample_rate: 0,
             vad_backend: String::new(),
+            include_word_timestamps: false,
+            speech_context: false,
         })
     }
 
     #[tokio::test]
     async fn an_error_for_a_pending_start_does_not_answer_the_configuration() {
         let pending = PendingStarts::default();
-        let flags = RequestedFlags {
-            include_word_timestamps: true,
-            speech_context: false,
-        };
-        let mut configure = pending.begin_configure(flags).await.unwrap();
+        let mut configure = pending
+            .begin_configure(RequestedFlags::default())
+            .await
+            .unwrap();
         let mut start = pending.register("g").unwrap();
-        pending.observe(&error_for(Some("g")));
+        pending.observe(&mut error_for(Some("g")));
         let started = start
             .outcome_by(Instant::now() + Duration::from_secs(1))
             .await;
@@ -359,37 +383,99 @@ mod tests {
             .await;
         assert!(
             matches!(started, Ok(StartOutcome::Rejected(_)))
-                && matches!(waiting, Err(Error::Timeout { .. }))
-                && pending.applied_flags() == RequestedFlags::default(),
+                && matches!(waiting, Err(Error::Timeout { .. })),
             "input: an error carrying a pending start's generation id; got {started:?} and {waiting:?}, want the start rejected and the configuration still waiting"
         );
     }
 
     #[tokio::test]
-    async fn flags_are_applied_only_when_vox_answers_with_session_created() {
+    async fn the_answer_carries_the_flags_its_own_update_asked_for() {
         let pending = PendingStarts::default();
         let asked = RequestedFlags {
             include_word_timestamps: true,
             speech_context: true,
         };
         let mut refused = pending.begin_configure(asked).await.unwrap();
-        pending.observe(&error_for(None));
+        refused.mark_sent();
+        pending.observe(&mut error_for(None));
         let refusal = refused
             .answer_by(Instant::now() + Duration::from_secs(1))
             .await;
-        let after_refusal = pending.applied_flags();
         drop(refused);
-        let mut accepted = pending.begin_configure(asked).await.unwrap();
-        pending.observe(&session_created());
+        let mut accepted = pending
+            .begin_configure(RequestedFlags::default())
+            .await
+            .unwrap();
+        accepted.mark_sent();
+        let mut event = session_created();
+        pending.observe(&mut event);
         let applied = accepted
             .answer_by(Instant::now() + Duration::from_secs(1))
             .await;
+        let in_event = matches!(&event, Event::SessionCreated(created) if !created.speech_context);
         assert!(
             matches!(refusal, Err(Error::CommandRejected { .. }))
-                && after_refusal == RequestedFlags::default()
-                && applied.is_ok()
-                && pending.applied_flags() == asked,
-            "input: refused then accepted update; got {refusal:?}, flags {after_refusal:?} after the refusal, {applied:?}, want CommandRejected, no flags, then the asked flags"
+                && matches!(&applied, Ok(created) if !created.include_word_timestamps)
+                && in_event,
+            "input: refused update asking for both flags, then an accepted one asking for none; got {refusal:?}, {applied:?}, want CommandRejected then an answer without flags"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sent_update_keeps_the_turn_after_its_caller_gives_up() {
+        let pending = PendingStarts::default();
+        let mut abandoned = pending
+            .begin_configure(RequestedFlags::default())
+            .await
+            .unwrap();
+        abandoned.mark_sent();
+        let timed_out = abandoned
+            .answer_by(Instant::now() + Duration::from_millis(5))
+            .await;
+        drop(abandoned);
+        let blocked = tokio::time::timeout(
+            Duration::from_millis(20),
+            pending.begin_configure(RequestedFlags::default()),
+        )
+        .await;
+        pending.observe(&mut session_created());
+        let released = tokio::time::timeout(
+            Duration::from_millis(200),
+            pending.begin_configure(RequestedFlags::default()),
+        )
+        .await;
+        assert!(
+            matches!(timed_out, Err(Error::Timeout { .. })) && blocked.is_err() && released.is_ok(),
+            "input: a sent update whose caller timed out; got {timed_out:?}, next update {}, after the answer {}, want the next to wait until the answer",
+            if blocked.is_err() {
+                "waiting"
+            } else {
+                "started"
+            },
+            if released.is_ok() {
+                "started"
+            } else {
+                "waiting"
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_that_was_never_sent_releases_the_turn_when_dropped() {
+        let pending = PendingStarts::default();
+        let unsent = pending
+            .begin_configure(RequestedFlags::default())
+            .await
+            .unwrap();
+        drop(unsent);
+        let next = tokio::time::timeout(
+            Duration::from_millis(50),
+            pending.begin_configure(RequestedFlags::default()),
+        )
+        .await;
+        assert!(
+            next.is_ok(),
+            "input: an update dropped before its write; want the next update to start"
         );
     }
 }

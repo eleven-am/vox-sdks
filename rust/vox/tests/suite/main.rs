@@ -1,10 +1,12 @@
 //! Integration tests: the SDK against an in-process fake Vox.
 
 mod auth;
+mod configure;
 mod conversation;
 mod fake;
 mod gateway;
 mod hook;
+mod hook_state;
 mod limits;
 mod mapping;
 mod requests;

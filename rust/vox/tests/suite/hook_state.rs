@@ -1,0 +1,118 @@
+use super::fake::start;
+use super::gateway::{PATIENCE, browser, next_frame, serve};
+use eleven_vox::{ConversationCommands, GatewayOptions, GatewaySession, SessionConfig};
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::sync::Arc;
+use tokio_tungstenite::tungstenite::Message;
+
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+
+async fn frame_types_until_close(socket: &mut super::gateway::Socket) -> Vec<String> {
+    let mut kinds = Vec::new();
+    while let Ok(Some(Ok(message))) = tokio::time::timeout(CLOSE_WAIT, socket.next()).await {
+        if let Message::Text(text) = message {
+            let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+            kinds.push(frame["type"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    kinds
+}
+
+async fn drain_to_the_end(mut session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    let drained = tokio::time::timeout(PATIENCE, async {
+        while session.events.next().await.is_some() {}
+    })
+    .await;
+    drained.map_err(|_| "the hook's events never ended".into())
+}
+
+async fn close_then_drain(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    session.call.close("hook closed it").await;
+    drain_to_the_end(session).await
+}
+
+async fn fail_then_drain(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    let config = SessionConfig {
+        voice: Some("malformed-first".to_owned()),
+        ..Default::default()
+    };
+    drop(session.call.configure(config).await);
+    drain_to_the_end(session).await
+}
+
+fn flags(include_word_timestamps: bool, speech_context: bool) -> SessionConfig {
+    SessionConfig {
+        include_word_timestamps,
+        speech_context,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn each_held_session_created_keeps_the_flags_of_its_own_update() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|session: GatewaySession| {
+        Box::pin(async move {
+            session.call.configure(flags(false, false)).await?;
+            session.call.configure(flags(true, true)).await?;
+            Ok(())
+        })
+    });
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    next_frame(&mut socket).await;
+    let first = next_frame(&mut socket).await;
+    let second = next_frame(&mut socket).await;
+    let seen = [&first, &second].map(|created| {
+        (
+            created["data"]["session"]["include_word_timestamps"].as_bool(),
+            created["data"]["session"]["speech_context"].as_bool(),
+        )
+    });
+    assert_eq!(
+        seen,
+        [(Some(false), Some(false)), (Some(true), Some(true))],
+        "input: two updates configured during setup; got {first} then {second}, want each frame to carry its own flags"
+    );
+}
+
+#[tokio::test]
+async fn a_hook_that_drains_to_the_end_of_an_ended_call_gets_no_ready() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|session: GatewaySession| Box::pin(close_then_drain(session)));
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let kinds = frame_types_until_close(&mut socket).await;
+    assert!(
+        kinds.is_empty(),
+        "input: a hook that closed the call and drained its events; got frames {kinds:?}, want none (no ready, no refusal)"
+    );
+}
+
+#[tokio::test]
+async fn an_early_upstream_failure_ends_the_hook_events_and_blocks_ready() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|session: GatewaySession| Box::pin(fail_then_drain(session)));
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let kinds = frame_types_until_close(&mut socket).await;
+    assert!(
+        kinds.is_empty(),
+        "input: a protocol failure during setup; got frames {kinds:?}, want none (no ready, no refusal)"
+    );
+}

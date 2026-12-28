@@ -155,7 +155,7 @@ fn signaling_error(error: proto::RtcSignalingError) -> SignalingError {
 }
 
 impl crate::conversation::pump::Incoming for RtcEvent {
-    fn conversation_event(&self) -> Option<&Event> {
+    fn conversation_event(&mut self) -> Option<&mut Event> {
         match self {
             Self::Conversation(event) => Some(event),
             _ => None,

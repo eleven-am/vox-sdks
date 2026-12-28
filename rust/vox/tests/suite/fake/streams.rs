@@ -11,6 +11,8 @@ use tokio_stream::{Stream, StreamExt};
 use tonic::{Request, Response, Status, Streaming};
 
 pub const DUPLICATE_READY_MODEL: &str = "duplicate-ready";
+const SLOW_ANSWER_VOICE: &str = "slow-answer";
+const SLOW_ANSWER_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 
 type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 pub type ControlStream = Outgoing<RtcControlServerMessage>;
@@ -171,7 +173,12 @@ async fn serve_control(
     use rtc_control_client_message::Msg;
     let Some(msg) = message.msg else { return true };
     let command = match msg {
-        Msg::SessionUpdate(update) => Command::SessionUpdate(update),
+        Msg::SessionUpdate(update) => {
+            if update.voice == SLOW_ANSWER_VOICE {
+                tokio::time::sleep(SLOW_ANSWER_DELAY).await;
+            }
+            Command::SessionUpdate(update)
+        }
         Msg::ResponseStart(start) => Command::Start(start),
         Msg::ResponseDelta(delta) => Command::Delta(delta),
         Msg::ResponseCommit(commit) => Command::Commit(commit),

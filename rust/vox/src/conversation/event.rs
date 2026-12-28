@@ -171,6 +171,12 @@ pub struct SessionCreated {
     pub sample_rate: u32,
     /// Voice activity detector in use.
     pub vad_backend: String,
+    /// Whether the update this answers asked for per-word timings; the SDK's record of the
+    /// request, not part of Vox's report.
+    pub include_word_timestamps: bool,
+    /// Whether the update this answers asked for the speech context; the SDK's record of the
+    /// request, not part of Vox's report.
+    pub speech_context: bool,
 }
 
 /// A completed user turn.

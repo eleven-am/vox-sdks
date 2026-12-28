@@ -3,8 +3,7 @@
 use crate::client::Client;
 use crate::conversation::pump::{self, EventStream, Pump};
 use crate::conversation::{
-    CallCore, Command, ConversationCommands, ErrorCode, Link, PendingStarts, RequestedFlags,
-    non_empty,
+    CallCore, Command, ConversationCommands, ErrorCode, Link, PendingStarts, non_empty,
 };
 use crate::error::{Error, Result};
 use crate::opening::{Opened, Opening};
@@ -140,10 +139,6 @@ impl Client {
 }
 
 impl RtcCall {
-    pub(crate) fn requested_flags(&self) -> RequestedFlags {
-        self.link.pending().applied_flags()
-    }
-
     /// The media provider Vox reported when attaching.
     pub fn provider(&self) -> &str {
         &self.provider

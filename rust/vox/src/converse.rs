@@ -1,7 +1,8 @@
 //! The PCM call: `ConversationService.Converse`.
 
-use crate::audio::{check_config_rate, pcm_rate_on_wire};
+use crate::audio::{check_config_rate, pcm_packet_on_wire};
 use crate::client::Client;
+use crate::conversation::RequestedFlags;
 use crate::conversation::pump::{self, EventStream, Pump};
 use crate::conversation::{
     CallCore, Command, ConversationCommands, ErrorEvent, Event, Link, PendingStarts, SessionConfig,
@@ -57,6 +58,7 @@ impl Client {
         timeout: Duration,
     ) -> Result<Conversation> {
         check_config_rate(config.sample_rate)?;
+        let requested = RequestedFlags::from(&config);
         let opening = Opening {
             first_message: proto::ConverseClientMessage::from(Command::Configure(config)),
             decode_first: event_from,
@@ -74,7 +76,11 @@ impl Client {
                     .await
             })
             .await?;
-        let session = expect_session_created(first)?;
+        let session = SessionCreated {
+            include_word_timestamps: requested.include_word_timestamps,
+            speech_context: requested.speech_context,
+            ..expect_session_created(first)?
+        };
         let pending = Arc::new(PendingStarts::default());
         let Pump { events, task } = pump::spawn(stream, event_from, pending.clone());
         Ok(Conversation {
@@ -86,19 +92,22 @@ impl Client {
 }
 
 impl Conversation {
-    /// The settings Vox reports in effect; authoritative over what was requested.
+    /// The settings Vox reported when the call opened, authoritative over what was requested.
+    /// Later accepted updates are reported by [`ConversationCommands::configure`] and by
+    /// `SessionCreated` events.
     pub fn session(&self) -> &SessionCreated {
         &self.session
     }
 
     /// Sends 16-bit little-endian mono PCM; `sample_rate` defaults to the session's rate.
     ///
-    /// Fails with [`Error::InvalidArgument`] when `sample_rate` is zero and with [`Error::Closed`]
-    /// once the call has ended.
+    /// Fails with [`Error::InvalidArgument`] for what Vox refuses: an empty packet, a partial
+    /// sample, more than 200 ms, or an explicit rate that is not the session's. Fails with
+    /// [`Error::Closed`] once the call has ended.
     pub async fn send_audio(&self, pcm16: Vec<u8>, sample_rate: Option<u32>) -> Result<()> {
         let append = proto::ConversationAudioAppend {
+            sample_rate: pcm_packet_on_wire(&pcm16, sample_rate, self.session.sample_rate)?,
             pcm16,
-            sample_rate: pcm_rate_on_wire(sample_rate)?,
         };
         self.link
             .send(proto::ConverseClientMessage {

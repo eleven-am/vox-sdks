@@ -69,3 +69,28 @@ async fn a_zero_sample_rate_in_a_config_means_the_default() {
         opened.err()
     );
 }
+
+#[tokio::test]
+async fn pcm_the_server_would_refuse_is_an_invalid_argument() {
+    let vox = start().await;
+    let call = opened(&vox).await;
+    let cases = [
+        (vec![], None),
+        (vec![0; 3], None),
+        (vec![0; 6_402], None),
+        (vec![0; 4], Some(8_000)),
+    ];
+    for (pcm, rate) in cases {
+        let described = format!("{} bytes at {rate:?}", pcm.len());
+        let failure = call.send_audio(pcm, rate).await;
+        assert!(
+            matches!(failure, Err(Error::InvalidArgument(_))),
+            "input: {described} on a 16 kHz session; got {failure:?}, want InvalidArgument"
+        );
+    }
+    let accepted = call.send_audio(vec![0; 6_400], Some(16_000)).await;
+    assert!(
+        accepted.is_ok(),
+        "input: 200 ms at the session rate; got {accepted:?}, want Ok"
+    );
+}

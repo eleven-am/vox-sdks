@@ -59,6 +59,10 @@ pub(super) async fn serve(
             return;
         }
     };
+    if admitted.ended {
+        end_before_ready(&state, &mut browser, &call, &admitted.held).await;
+        return;
+    }
     let ready = wire::ready_data(&bootstrap);
     if browser.send(None, wire::KIND_READY, ready).await.is_err() {
         call.close(REASON_READY_FAILED).await;
@@ -76,6 +80,24 @@ pub(super) async fn serve(
         reason: REASON_BROWSER_GONE.to_owned(),
     };
     relay.run(receiver, events, shutdown).await;
+}
+
+async fn end_before_ready(
+    state: &GatewayState,
+    browser: &mut Browser,
+    call: &RtcCall,
+    held: &[Result<RtcEvent>],
+) {
+    let failure = held.iter().find_map(|item| item.as_ref().err());
+    let reason = match failure {
+        Some(error) => {
+            state.report(error);
+            error.to_string()
+        }
+        None => REASON_VOX_ENDED.to_owned(),
+    };
+    browser.close(CLOSE_INTERNAL_ERROR, &reason).await;
+    call.close(&reason).await;
 }
 
 async fn start_session(
@@ -294,7 +316,7 @@ impl Relay {
             RtcEvent::Closed { reason } => Some(reason.clone()),
             _ => None,
         };
-        let frame = match wire::translate(&event, &self.session_id, self.call.requested_flags()) {
+        let frame = match wire::translate(&event, &self.session_id) {
             Translation::Forward(frame) => frame,
             Translation::Skip => return Flow::Continue,
             Translation::Malformed(detail) => return self.reply_malformed(&detail).await,

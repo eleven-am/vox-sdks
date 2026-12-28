@@ -1,6 +1,6 @@
 //! Translation of Vox events into the JSON frames `@eleven-am/vox-rtc-client` reads.
 
-use crate::conversation::{Event, RequestedFlags};
+use crate::conversation::Event;
 use crate::rtc_event::{IceCandidate, RtcEvent, SignalingError};
 use serde_json::{Map, Value, json};
 
@@ -27,12 +27,8 @@ const OUTPUT_AUDIO_FORMAT: &str = "pcm16";
 const SESSION_SCOPE_KEY: &str = "session_id";
 const NULLABLE_KEYS: [&str; 2] = ["candidate", "payload"];
 
-pub(super) fn translate(
-    event: &RtcEvent,
-    session_id: &str,
-    requested: RequestedFlags,
-) -> Translation {
-    match unscoped(event, requested) {
+pub(super) fn translate(event: &RtcEvent, session_id: &str) -> Translation {
+    match unscoped(event) {
         Translation::Forward(mut frame) => {
             scope(&mut frame.data, session_id);
             Translation::Forward(frame)
@@ -48,9 +44,9 @@ fn scope(data: &mut Value, session_id: &str) {
     }
 }
 
-fn unscoped(event: &RtcEvent, requested: RequestedFlags) -> Translation {
+fn unscoped(event: &RtcEvent) -> Translation {
     match event {
-        RtcEvent::Conversation(conversation) => conversation_frame(conversation, requested),
+        RtcEvent::Conversation(conversation) => conversation_frame(conversation),
         RtcEvent::Answer { sdp, generation } => frame(
             KIND_ANSWER,
             json!({"answer": {"type": "answer", "sdp": sdp}, "generation": generation}),
@@ -99,7 +95,7 @@ fn frame(kind: &str, data: Value) -> Translation {
     })
 }
 
-fn conversation_frame(event: &Event, requested: RequestedFlags) -> Translation {
+fn conversation_frame(event: &Event) -> Translation {
     if matches!(event, Event::AudioDelta(_)) {
         return Translation::Skip;
     }
@@ -111,7 +107,7 @@ fn conversation_frame(event: &Event, requested: RequestedFlags) -> Translation {
             let data = envelope.remove("data").unwrap_or(Value::Null);
             match kind {
                 Some(kind) if matches!(event, Event::SessionCreated(_)) => {
-                    frame(&kind, json!({"session": session_object(data, requested)}))
+                    frame(&kind, json!({"session": session_object(data)}))
                 }
                 Some(kind) if matches!(event, Event::TranscriptDone(_)) => {
                     frame(&kind, without_empty_words(data))
@@ -148,18 +144,13 @@ fn without_empty_words(mut data: Value) -> Value {
     data
 }
 
-fn session_object(mut session: Value, requested: RequestedFlags) -> Value {
+fn session_object(mut session: Value) -> Value {
     if let Value::Object(fields) = &mut session {
         let policy = fields.remove("policy").unwrap_or(Value::Null);
         fields.insert("turn_policy".to_owned(), browser_policy(&policy));
         let rate = fields.get("sample_rate").cloned().unwrap_or(Value::Null);
         fields.insert("output_sample_rate".to_owned(), rate);
         fields.insert("output_audio_format".to_owned(), json!(OUTPUT_AUDIO_FORMAT));
-        fields.insert(
-            "include_word_timestamps".to_owned(),
-            json!(requested.include_word_timestamps),
-        );
-        fields.insert("speech_context".to_owned(), json!(requested.speech_context));
     }
     session
 }
@@ -213,7 +204,7 @@ mod tests {
     const SESSION: &str = "sess-1";
 
     fn forwarded(event: &RtcEvent) -> Frame {
-        match translate(event, SESSION, RequestedFlags::default()) {
+        match translate(event, SESSION) {
             Translation::Forward(frame) => frame,
             _ => panic!("input {event:?}: got no frame, want one"),
         }
@@ -265,10 +256,7 @@ mod tests {
         };
         for event in [audio, browser] {
             assert!(
-                matches!(
-                    translate(&event, SESSION, RequestedFlags::default()),
-                    Translation::Skip
-                ),
+                matches!(translate(&event, SESSION), Translation::Skip),
                 "input {event:?}: got a frame, want skip"
             );
         }
@@ -303,10 +291,7 @@ mod tests {
             payload_json: "[1]".to_owned(),
         };
         assert!(
-            matches!(
-                translate(&bad, SESSION, RequestedFlags::default()),
-                Translation::Malformed(_)
-            ),
+            matches!(translate(&bad, SESSION), Translation::Malformed(_)),
             "input {bad:?}: want Malformed"
         );
     }
@@ -329,6 +314,8 @@ mod tests {
             language: "en".to_owned(),
             sample_rate: 24_000,
             vad_backend: "silero".to_owned(),
+            include_word_timestamps: false,
+            speech_context: false,
         }));
         let frame = forwarded(&event);
         assert_eq!(frame.kind, "session.created", "input {event:?}");
@@ -385,10 +372,7 @@ mod tests {
             payload_json: r#"{"audio":"AAAA"}"#.to_owned(),
         };
         assert!(
-            matches!(
-                translate(&event, SESSION, RequestedFlags::default()),
-                Translation::Skip
-            ),
+            matches!(translate(&event, SESSION), Translation::Skip),
             "input {event:?}: got a frame, want skip"
         );
     }

@@ -23,6 +23,10 @@ pub(super) struct Attached {
 pub(super) struct Tee(Option<mpsc::Sender<Result<RtcEvent>>>);
 
 impl Tee {
+    pub(super) fn close(&mut self) {
+        self.0 = None;
+    }
+
     pub(super) fn deliver(&mut self, item: &Result<RtcEvent>) {
         if let Some(sender) = &self.0
             && sender.try_send(item.clone()).is_err()
@@ -35,6 +39,7 @@ impl Tee {
 pub(super) struct Admitted {
     pub(super) tee: Tee,
     pub(super) held: Vec<Result<RtcEvent>>,
+    pub(super) ended: bool,
 }
 
 pub(super) async fn attach(state: &GatewayState) -> Result<Attached> {
@@ -62,6 +67,7 @@ pub(super) async fn configure(
         return Ok(Admitted {
             tee: Tee(None),
             held: Vec::new(),
+            ended: false,
         });
     };
     let (sender, receiver) = mpsc::channel(EVENT_BACKLOG);
@@ -75,19 +81,25 @@ pub(super) async fn configure(
     let mut held = Vec::new();
     let mut running = hook(session);
     let mut reading = true;
+    let mut ended = false;
     loop {
         tokio::select! {
             outcome = &mut running => {
                 outcome?;
-                return Ok(Admitted { tee, held });
+                return Ok(Admitted { tee, held, ended });
             }
             item = events.next(), if reading => match item {
                 Some(_) if held.len() >= EVENT_BACKLOG => return Err(SETUP_OVERFLOW.into()),
                 Some(item) => {
+                    ended |= item.is_err();
                     tee.deliver(&item);
                     held.push(item);
                 }
-                None => reading = false,
+                None => {
+                    tee.close();
+                    reading = false;
+                    ended = true;
+                }
             },
         }
     }

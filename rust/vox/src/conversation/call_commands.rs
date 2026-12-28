@@ -38,7 +38,9 @@ pub trait ConversationCommands: CallCore {
     /// Applies session settings and waits for Vox's answer, which is the settings in effect.
     /// Vox expects this before audio or responses on a WebRTC call.
     ///
-    /// One update is in flight per call; a second waits for the first. Fails with
+    /// One update is in flight per call; a second waits for the first. Vox's answers carry no id,
+    /// so a sent update keeps its place until Vox answers it or the call ends, even when its caller
+    /// timed out or stopped waiting. Fails with
     /// [`crate::Error::CommandRejected`] when Vox refuses the update, with
     /// [`crate::Error::Timeout`] when no answer arrives within five seconds, queueing and waiting
     /// for an earlier update included, with [`crate::Error::Closed`] when the call ends first and
@@ -53,6 +55,7 @@ pub trait ConversationCommands: CallCore {
         tokio::time::timeout_at(deadline, self.send_command(Command::Configure(config)))
             .await
             .map_err(|_| Error::timeout(SESSION_UPDATE_STEP))??;
+        answer.mark_sent();
         answer.answer_by(deadline).await
     }
 

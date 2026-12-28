@@ -165,6 +165,8 @@ fn session_created(created: proto::ConversationSessionCreated) -> SessionCreated
         language: created.language,
         sample_rate: created.sample_rate,
         vad_backend: created.vad_backend,
+        include_word_timestamps: false,
+        speech_context: false,
     }
 }
 

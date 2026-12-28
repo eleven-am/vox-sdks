@@ -10,7 +10,7 @@ use tonic::Code;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-async fn attached(vox: &Running) -> RtcCall {
+pub(super) async fn attached(vox: &Running) -> RtcCall {
     let client = open_client(vox);
     let bootstrap = client
         .create_rtc_session(RtcSessionOptions::default())
