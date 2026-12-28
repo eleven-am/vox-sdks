@@ -47,11 +47,18 @@ export class RtcCall extends ConversationApi<RtcEvent> {
    * @param call - The attached duplex call.
    * @param events - The stream its messages are pushed into.
    * @param sessionId - The session the call is attached to.
+   * @param closeReason - The reason of a `closed` event that arrived before this object existed.
    */
-  constructor(call: ControlCall, events: EventStream<RtcEvent>, sessionId: string) {
+  constructor(
+    call: ControlCall,
+    events: EventStream<RtcEvent>,
+    sessionId: string,
+    closeReason?: string,
+  ) {
     super(events, call);
     this.#call = call;
     this.sessionId = sessionId;
+    this.#closeReason = closeReason;
     events.observe({
       event: (event) => {
         if (event.type === "closed") this.#closeReason ??= event.reason;
@@ -190,12 +197,17 @@ export async function attachRtc(
   sessionId: string,
   options: WaitOptions = {},
 ): Promise<RtcCall> {
+  let closedBeforeCall: string | undefined;
   const opened = await openWithHandshake(transport, {
     method: methods.rtcControl,
     first: { attach: { session_id: sessionId } },
     accept: (message) => acceptAttached(message, sessionId),
-    decode: decodeRtcMessage,
+    decode: (message) => {
+      const event = decodeRtcMessage(message);
+      if (event?.type === "closed") closedBeforeCall ??= event.reason;
+      return event;
+    },
     wait: { timeoutMs: options.timeoutMs ?? DEFAULT_ATTACH_TIMEOUT_MS, what: "rtc attach" },
   });
-  return new RtcCall(opened.call, opened.events, sessionId);
+  return new RtcCall(opened.call, opened.events, sessionId, closedBeforeCall);
 }
