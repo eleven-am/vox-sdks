@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { Client, type RtcCall } from "../src/index.js";
 import { expectEqual, expectVoxError } from "./expect.js";
@@ -272,7 +273,9 @@ test("the shared response helpers work on the RTC call", async () => {
     if (memberOf(message) !== "response_start") return;
     const start = message["response_start"] as { generation_id: string };
     scripted.send({
-      conversation: { response_created: { response_id: "r1", generation_id: start.generation_id } },
+      conversation: {
+        response_created: { response_id: "r1", generation_id: start.generation_id, output: {} },
+      },
     });
   });
   const call = await attached();
@@ -281,6 +284,7 @@ test("the shared response helpers work on the RTC call", async () => {
     kind: "accepted",
     generationId: "g1",
     responseId: "r1",
+    output: { params: {} },
   });
   const events = await collect(call.events(), 1);
   expectEqual(
@@ -319,4 +323,58 @@ test("when the control stream drops, events reject with the status and commands 
     { kind: "rpc", code: 14 },
   );
   await expectVoxError("after drop", "sendOffer", () => call.sendOffer("sdp"), { kind: "closed" });
+});
+
+test("closing twice at once sends one close frame", async () => {
+  serveAttach();
+  const call = await attached();
+  const first = call.close("first");
+  const second = call.close("second");
+  await until("Vox saw the half-close", () => stream.halfClosed);
+  await Promise.all([first, second]);
+  expectEqual(
+    "close frames",
+    "two concurrent close() calls",
+    stream.received.filter((message) => memberOf(message) === "close").map((m) => m["close"]),
+    [{ reason: "first" }],
+  );
+});
+
+test("a browser event with invalid JSON ends the call with protocol", async () => {
+  serveAttach();
+  const call = await attached();
+  stream.send({ browser_event: { event: "ui.click", payload_json: "{not json" } });
+  await expectVoxError(
+    "invalid browser_event",
+    "payload_json {not json",
+    () => collect(call.events(), 1),
+    {
+      kind: "protocol",
+    },
+  );
+});
+
+test("a Vox event with invalid JSON ends the call with protocol", async () => {
+  serveAttach();
+  const call = await attached();
+  stream.send({ event: { type: "rtc.odd", payload_json: "" } });
+  await expectVoxError("invalid event", "empty payload_json", () => collect(call.events(), 1), {
+    kind: "protocol",
+  });
+});
+
+test("sendClientEvent rejects invalid JSON locally with a TypeError", async () => {
+  serveAttach();
+  const call = await attached();
+  await assert.rejects(
+    () => call.sendClientEvent("ui.click", "{not json"),
+    TypeError,
+    "input: json {not json, want TypeError",
+  );
+  expectEqual(
+    "frames sent",
+    "invalid client event",
+    stream.received.filter((message) => memberOf(message) === "client_event"),
+    [],
+  );
 });

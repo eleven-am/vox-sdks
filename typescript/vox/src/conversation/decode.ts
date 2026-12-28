@@ -1,3 +1,4 @@
+import { protocolError } from "../errors.js";
 import { knownOrUnknown } from "../known-value.js";
 import { decodeOptionalSpeechContext } from "../speech-context.js";
 import { decodeWord } from "../transcription/decode.js";
@@ -29,8 +30,8 @@ export function errorCodeOf(code: string): ErrorCode {
   return knownOrUnknown(KNOWN_ERROR_CODES, code);
 }
 
-function responseOutput(output: WireResponseOutput | null): ResponseOutput | undefined {
-  if (output === null) return undefined;
+function responseOutput(output: WireResponseOutput | null): ResponseOutput {
+  if (output === null) throw protocolError("response_created carries no effective output");
   return {
     ...optionalField("model", output.model),
     ...optionalField("voice", output.voice),
@@ -110,7 +111,7 @@ const DECODERS: Decoders = {
     type: "response_created",
     responseId: p.response_id,
     ...optionalField("generationId", presentString(p.generation_id)),
-    ...optionalField("output", responseOutput(p.output)),
+    output: responseOutput(p.output),
     ...optionalField("supersedesGenerationId", presentString(p.supersedes_generation_id)),
   }),
   response_committed: (p) => ({

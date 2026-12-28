@@ -5,7 +5,7 @@ import { encodeCommand } from "../conversation/encode.js";
 import type { ConversationEvent } from "../conversation/events.js";
 import type { DuplexCall } from "../duplex.js";
 import type { WaitOptions } from "../await-event.js";
-import { isVoxError, protocolError, rejectedError } from "../errors.js";
+import { protocolError, rejectedError } from "../errors.js";
 import type { EventStream, Observable } from "../event-stream.js";
 import { openWithHandshake } from "../open-stream.js";
 import { methods } from "../rpc.js";
@@ -107,28 +107,30 @@ export class RtcCall extends ConversationApi<RtcEvent> {
    *
    * @param name - The event name.
    * @param json - A valid JSON document carrying the payload.
+   * @throws {TypeError} When `json` is not valid JSON.
    * @throws {VoxError} `closed` when the call has ended.
    * @returns Resolves when the transport has accepted the event.
    */
-  sendClientEvent(name: string, json: string): Promise<void> {
-    return this.#call.write({ client_event: { event: name, payload_json: json } });
+  async sendClientEvent(name: string, json: string): Promise<void> {
+    try {
+      JSON.parse(json);
+    } catch {
+      throw new TypeError("json must be a valid JSON document");
+    }
+    await this.#call.write({ client_event: { event: name, payload_json: json } });
   }
 
   /**
    * Asks Vox to close the session, half-closes the stream and waits up to 5
-   * seconds for Vox to end it, then cancels the call. Closing a call that has
-   * already ended resolves quietly, and closing twice is safe.
+   * seconds for Vox to end it, then cancels the call, the whole within 5
+   * seconds. Closing a call that has already ended resolves quietly, and
+   * closing twice is safe: the close frame is sent once.
    *
    * @param reason - Why the call is closing.
    * @returns Resolves when the stream has ended.
    */
-  async close(reason: string): Promise<void> {
-    try {
-      await this.#call.write({ close: { reason } });
-    } catch (failure) {
-      if (!isVoxError(failure) || failure.kind !== "closed") throw failure;
-    }
-    await this.endCall();
+  close(reason: string): Promise<void> {
+    return this.endCall(() => this.#call.write({ close: { reason } }));
   }
 
   protected send(command: ConversationCommand): Promise<void> {

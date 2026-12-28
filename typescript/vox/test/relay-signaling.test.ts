@@ -49,7 +49,11 @@ test("rtc.offer reaches Vox with its generation and the answer comes back correl
   expectEqual("answer frame", "offer-1", answer, {
     id: "offer-1",
     type: "rtc.answer",
-    payload: { answer: { type: "answer", sdp: "answer-sdp" }, generation: 4 },
+    payload: {
+      answer: { type: "answer", sdp: "answer-sdp" },
+      generation: 4,
+      session_id: "rtc_1",
+    },
   });
   const offer = harness.vox.received.find((message) => memberOf(message) === "offer")?.[
     "offer"

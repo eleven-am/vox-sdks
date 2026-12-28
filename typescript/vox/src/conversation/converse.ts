@@ -1,3 +1,4 @@
+import { pcmSampleRate } from "../sample-rate.js";
 import type { DuplexCall } from "../duplex.js";
 import { rejectedError } from "../errors.js";
 import type { EventStream, Observable } from "../event-stream.js";
@@ -45,12 +46,13 @@ export class Conversation extends ConversationApi<ConversationEvent> {
    * Sends microphone audio.
    *
    * @param pcm16 - Little-endian 16-bit mono PCM, after echo cancellation.
-   * @param sampleRate - Overrides the session sample rate for this chunk.
+   * @param sampleRate - Overrides the session sample rate for this chunk (8000 to 48000 Hz).
+   * @throws {RangeError} When `sampleRate` is not an integer from 8000 to 48000.
    * @throws {VoxError} `closed` when the call has ended.
    * @returns Resolves when the transport has accepted the audio.
    */
-  sendAudio(pcm16: Uint8Array, sampleRate?: number): Promise<void> {
-    return this.#call.write({ audio_append: { pcm16, sample_rate: sampleRate ?? 0 } });
+  async sendAudio(pcm16: Uint8Array, sampleRate?: number): Promise<void> {
+    await this.#call.write({ audio_append: { pcm16, sample_rate: pcmSampleRate(sampleRate) } });
   }
 
   /**

@@ -38,7 +38,9 @@ function describe(detail: VoxErrorDetail): string {
 }
 
 /**
- * The single error type every SDK operation rejects with.
+ * The error type for every failure of a call to Vox or its stream. A caller's own
+ * mistake, such as a bad endpoint, an empty ID or an invalid argument, is a
+ * native `TypeError` or `RangeError` instead.
  *
  * Inspect `detail.kind` to branch on the case. Messages never contain access
  * tokens. A `token_unavailable` error carries the token source's own failure in

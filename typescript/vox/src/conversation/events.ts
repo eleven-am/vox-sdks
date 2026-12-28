@@ -157,7 +157,8 @@ export interface ResponseCreatedEvent {
   readonly type: "response_created";
   readonly responseId: string;
   readonly generationId?: string;
-  readonly output?: ResponseOutput;
+  /** The output Vox will use, defaults filled in. */
+  readonly output: ResponseOutput;
   readonly supersedesGenerationId?: string;
 }
 

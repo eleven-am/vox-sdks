@@ -44,10 +44,17 @@ export interface BrowserConnection {
 const MAX_CLOSE_REASON_BYTES = 120;
 const GENERATED_OFFER_REQUIRES_GENERATION =
   "rtc.ice_candidate requires generation for a generated RTC negotiation";
-const HOOK_FAILED_REASON = "session_hook_failed";
+const SETUP_BUFFER_LIMIT = 256;
+const SETUP_BUFFER_OVERFLOW_REASON = "session_setup_buffer_overflow";
+
+interface HeldTraffic {
+  readonly events: RtcEvent[];
+  readonly messages: RawData[];
+}
 
 type Phase =
-  { readonly kind: "starting"; readonly setup: Promise<unknown> } | { readonly kind: "ready" };
+  | { readonly kind: "starting"; readonly setup: Promise<unknown>; readonly held: HeldTraffic }
+  | { readonly kind: "ready" };
 
 function closeReason(reason: string): string {
   const encoded = Buffer.from(reason, "utf8");
@@ -110,19 +117,22 @@ export class RelaySession {
    */
   async start(): Promise<void> {
     const setup = Promise.resolve().then(() => this.#runHook());
-    this.#phase = { kind: "starting", setup };
+    const held: HeldTraffic = { events: [], messages: [] };
+    this.#phase = { kind: "starting", setup, held };
     void this.#pump();
     this.#connection.socket.on("message", (raw) => void this.#onMessage(raw));
     const failure = await setup;
     this.#phase = { kind: "ready" };
     if (failure !== undefined) {
-      this.#send("gateway.error", { message: describeFailure(failure) });
-      await this.close(HOOK_FAILED_REASON, CloseCode.internalError);
+      const refusal = describeFailure(failure);
+      this.#send("gateway.error", { message: refusal });
+      await this.close(refusal, CloseCode.internalError);
       return;
     }
-    if (this.#closing === undefined) {
-      this.#send("gateway.ready", { session: this.#sessionPayload() });
-    }
+    if (this.#closing !== undefined) return;
+    this.#send("gateway.ready", { session: this.#sessionPayload() });
+    for (const event of held.events) this.#forward(event);
+    for (const raw of held.messages) void this.#onMessage(raw);
   }
 
   /**
@@ -155,7 +165,7 @@ export class RelaySession {
 
   async #pump(): Promise<void> {
     try {
-      for await (const event of this.#call.events()) this.#forward(event);
+      for await (const event of this.#call.events()) this.#receive(event);
       await this.close("control_stream_ended");
     } catch (failure) {
       this.#hooks.report(failure);
@@ -199,6 +209,19 @@ export class RelaySession {
     };
   }
 
+  #hold<Traffic>(queue: Traffic[], traffic: Traffic): void {
+    if (queue.length >= SETUP_BUFFER_LIMIT) {
+      void this.close(SETUP_BUFFER_OVERFLOW_REASON, CloseCode.internalError);
+      return;
+    }
+    queue.push(traffic);
+  }
+
+  #receive(event: RtcEvent): void {
+    if (this.#phase.kind === "starting") this.#hold(this.#phase.held.events, event);
+    else this.#forward(event);
+  }
+
   #forward(event: RtcEvent): void {
     try {
       const frame = toBrowserFrame(event, this.#bootstrap.sessionId);
@@ -214,6 +237,10 @@ export class RelaySession {
   }
 
   async #onMessage(raw: RawData): Promise<void> {
+    if (this.#phase.kind === "starting") {
+      this.#hold(this.#phase.held.messages, raw);
+      return;
+    }
     let requestId: string | undefined;
     try {
       const message = parseBrowserMessage(rawText(raw));

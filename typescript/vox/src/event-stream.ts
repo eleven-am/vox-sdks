@@ -1,6 +1,6 @@
 import { closedError, type VoxError } from "./errors.js";
 
-/** The most undelivered events a stream holds before it is considered stalled. */
+/** The most undelivered events a stream holds; the next one stalls the stream. */
 export const EVENT_BACKLOG_LIMIT = 4096;
 
 /** Stops an observation. */
@@ -32,14 +32,15 @@ interface PendingRead<Event> {
 
 /**
  * An ordered event stream with one consuming iterator and any number of
- * synchronous observers. Events are buffered until consumed. When
- * {@link EVENT_BACKLOG_LIMIT} events are waiting, the stream ends with a
- * `closed` failure and calls its stall handler.
+ * synchronous observers. Events are buffered until consumed. Up to
+ * {@link EVENT_BACKLOG_LIMIT} events may wait; an event arriving beyond that is
+ * refused and the stream ends with a `closed` failure and calls its stall
+ * handler. Concurrent reads are served in order.
  */
 export class EventStream<Event> implements AsyncIterable<Event>, Observable<Event> {
   readonly #buffer: Event[] = [];
   readonly #observers = new Set<EventObserver<Event>>();
-  #pendingRead: PendingRead<Event> | undefined;
+  readonly #pendingReads: PendingRead<Event>[] = [];
   #finished = false;
   #failure: VoxError | undefined;
   #iterated = false;
@@ -64,14 +65,16 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
   push(event: Event): void {
     if (this.#finished) return;
     for (const observer of [...this.#observers]) this.#notify(observer, event);
-    const read = this.#pendingRead;
-    if (read === undefined) {
-      this.#buffer.push(event);
-      if (this.#buffer.length >= EVENT_BACKLOG_LIMIT) this.#stall();
+    const read = this.#pendingReads.shift();
+    if (read !== undefined) {
+      read.resolve({ value: event, done: false });
       return;
     }
-    this.#pendingRead = undefined;
-    read.resolve({ value: event, done: false });
+    if (this.#buffer.length >= EVENT_BACKLOG_LIMIT) {
+      this.#stall();
+      return;
+    }
+    this.#buffer.push(event);
   }
 
   /**
@@ -86,11 +89,10 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
     this.#failure = failure;
     for (const observer of [...this.#observers]) observer.end(failure);
     this.#observers.clear();
-    const read = this.#pendingRead;
-    if (read === undefined) return;
-    this.#pendingRead = undefined;
-    if (failure) read.reject(failure);
-    else read.resolve({ value: undefined, done: true });
+    for (const read of this.#pendingReads.splice(0)) {
+      if (failure) read.reject(failure);
+      else read.resolve({ value: undefined, done: true });
+    }
   }
 
   /**
@@ -145,7 +147,7 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
         : Promise.resolve({ value: undefined, done: true });
     }
     return new Promise((resolve, reject) => {
-      this.#pendingRead = { resolve, reject };
+      this.#pendingReads.push({ resolve, reject });
     });
   }
 }

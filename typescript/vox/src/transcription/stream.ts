@@ -1,3 +1,4 @@
+import { pcmSampleRate } from "../sample-rate.js";
 import type { WaitOptions } from "../await-event.js";
 import type { DuplexCall } from "../duplex.js";
 import { rejectedError } from "../errors.js";
@@ -33,11 +34,12 @@ export class TranscriptionInput {
    *
    * @param pcm16 - Little-endian 16-bit mono PCM.
    * @param sampleRate - Overrides the configured rate (8000 to 48000 Hz) for this frame.
+   * @throws {RangeError} When `sampleRate` is not an integer from 8000 to 48000.
    * @throws {VoxError} `closed` when the stream has ended or finished.
    * @returns Resolves when the transport has accepted the frame.
    */
-  sendPcm(pcm16: Uint8Array, sampleRate?: number): Promise<void> {
-    return this.#call.write({ audio: { pcm16, sample_rate: sampleRate ?? 0 } });
+  async sendPcm(pcm16: Uint8Array, sampleRate?: number): Promise<void> {
+    await this.#call.write({ audio: { pcm16, sample_rate: pcmSampleRate(sampleRate) } });
   }
 
   /**

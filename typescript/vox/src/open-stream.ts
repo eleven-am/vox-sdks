@@ -26,61 +26,49 @@ export interface HandshakeSpec<Outgoing, Incoming, Event, Ready> {
 }
 
 /** An opened stream past its handshake. */
-export interface OpenedStream<Outgoing, Incoming, Event, Ready> {
+export interface OpenedStream<Outgoing, Incoming, Event> {
   readonly call: DuplexCall<Outgoing, Incoming>;
   readonly events: EventStream<Event>;
-  readonly ready: Ready;
-}
-
-interface Delivery<Outgoing, Incoming, Event> {
-  readonly decode: (message: Incoming) => Event | undefined;
-  readonly events: EventStream<Event>;
-  readonly live: { call?: DuplexCall<Outgoing, Incoming> };
-}
-
-function deliver<Outgoing, Incoming, Event>(
-  delivery: Delivery<Outgoing, Incoming, Event>,
-  message: Incoming,
-): void {
-  let event: Event | undefined;
-  try {
-    event = delivery.decode(message);
-  } catch (failure) {
-    delivery.events.finish(toVoxError(failure));
-    delivery.live.call?.cancel();
-    return;
-  }
-  if (event !== undefined) delivery.events.push(event);
 }
 
 /**
  * Opens a duplex call, sends its first message and waits for the handshake.
  * This is the one way every duplex stream opens.
  *
- * Every message is decoded into `events`, handshake messages too. A malformed
- * message ends `events` with a `protocol` failure and cancels the call. If the
- * handshake fails, the call is cancelled and the failure is thrown. When more
+ * Every message is decoded once, handshake messages too, and the event goes to
+ * `events`. A malformed message ends both `events` and the handshake with a
+ * `protocol` failure and cancels the call, so an opener still waiting fails with
+ * `protocol`. If the handshake fails, the call is cancelled and the failure is thrown. When more
  * than 4,096 events wait unconsumed, the call is cancelled and `events` ends
  * with `closed`.
  *
  * @param transport - The Vox channel.
  * @param spec - The method, first message, handshake and decoder.
- * @returns The call, its event stream and the ready value.
+ * @returns The call and its event stream.
  * @throws {VoxError} Any open or handshake failure, including `timeout`, `closed` and `rejected`.
  */
 export async function openWithHandshake<Outgoing, Incoming, Event, Ready>(
   transport: Transport,
   spec: HandshakeSpec<Outgoing, Incoming, Event, Ready>,
-): Promise<OpenedStream<Outgoing, Incoming, Event, Ready>> {
+): Promise<OpenedStream<Outgoing, Incoming, Event>> {
   const live: { call?: DuplexCall<Outgoing, Incoming> } = {};
   const events = new EventStream<Event>(() => live.call?.cancel());
   const handshake = new EventStream<Incoming>();
-  const delivery = { decode: spec.decode, events, live };
   let ready: Ready | undefined;
   live.call = await transport.duplex(spec.method, {
     message: (message) => {
+      let event: Event | undefined;
+      try {
+        event = spec.decode(message);
+      } catch (failure) {
+        const protocolFailure = toVoxError(failure);
+        handshake.finish(protocolFailure);
+        events.finish(protocolFailure);
+        live.call?.cancel();
+        return;
+      }
       if (ready === undefined) handshake.push(message);
-      deliver(delivery, message);
+      if (event !== undefined) events.push(event);
     },
     end: (failure) => {
       handshake.finish(failure);
@@ -97,7 +85,8 @@ export async function openWithHandshake<Outgoing, Incoming, Event, Ready>(
   );
   try {
     await live.call.write(spec.first);
-    return { call: live.call, events, ready: await wait.outcome() };
+    await wait.outcome();
+    return { call: live.call, events };
   } catch (failure) {
     wait.dispose();
     live.call.cancel();

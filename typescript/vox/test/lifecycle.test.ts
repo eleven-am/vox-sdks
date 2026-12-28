@@ -72,8 +72,15 @@ test("Client.close cancels open calls, ends their events and fails later calls w
   const conversation = await client.converse();
   client.close();
   const got: string[] = [];
-  for await (const event of conversation.events()) got.push(event.type);
-  expectEqual("events end cleanly", "Client.close()", got, ["session_created"]);
+  await expectVoxError(
+    "events after Client.close",
+    "Client.close()",
+    async () => {
+      for await (const event of conversation.events()) got.push(event.type);
+    },
+    { kind: "closed" },
+  );
+  expectEqual("events before the close", "Client.close()", got, ["session_created"]);
   await expectVoxError("append after close", "appendText", () => conversation.appendText("x"), {
     kind: "closed",
   });
@@ -127,9 +134,14 @@ test("a transcription stream can be cancelled without waiting for Vox", async ()
   });
   const session = await client.streamTranscription();
   session.cancel();
-  const got: unknown[] = [];
-  for await (const event of session.events()) got.push(event);
-  expectEqual("events after cancel", "cancel()", got, []);
+  await expectVoxError(
+    "events after cancel",
+    "cancel()",
+    async () => {
+      for await (const event of session.events()) expectEqual("no event", "cancel()", event, []);
+    },
+    { kind: "closed" },
+  );
   await expectVoxError(
     "send after cancel",
     "sendPcm",
@@ -162,4 +174,58 @@ test("draining a call Vox never ends cancels it after the timeout and resolves n
   expectEqual("end notifications", "drain(50) on a silent Vox", ends, [undefined]);
   await call.drain(50);
   transport.close();
+});
+
+test("a read already pending when the client closes gives closed", async () => {
+  const conversation = await client.converse();
+  const iterator = conversation.events()[Symbol.asyncIterator]();
+  await iterator.next();
+  const waiting = iterator.next();
+  client.close();
+  await expectVoxError("pending read after Client.close", "Client.close()", () => waiting, {
+    kind: "closed",
+  });
+});
+
+test("a read already pending when Vox ends the stream ends cleanly", async () => {
+  const conversation = await client.converse();
+  const iterator = conversation.events()[Symbol.asyncIterator]();
+  await iterator.next();
+  const waiting = iterator.next();
+  stream.end();
+  expectEqual("pending read at EOF", "stream.end()", (await waiting).done, true);
+});
+
+test("a read already pending when Vox fails the stream gives rpc", async () => {
+  const conversation = await client.converse();
+  const iterator = conversation.events()[Symbol.asyncIterator]();
+  await iterator.next();
+  const waiting = iterator.next();
+  stream.fail(14, "vox restarting");
+  await expectVoxError("pending read after failure", "status 14", () => waiting, {
+    kind: "rpc",
+    code: 14,
+  });
+});
+
+test("a pending read ends cleanly when the caller's own close() succeeds", async () => {
+  const conversation = await client.converse();
+  const iterator = conversation.events()[Symbol.asyncIterator]();
+  await iterator.next();
+  const waiting = iterator.next();
+  const closing = conversation.close();
+  await until("Vox saw the half-close", () => stream.halfClosed);
+  stream.end();
+  await closing;
+  expectEqual("pending read after close()", "close()", (await waiting).done, true);
+});
+
+test("a pending read after StreamingTranscription.cancel gives closed", async () => {
+  new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  const session = await client.streamTranscription();
+  const waiting = session.events()[Symbol.asyncIterator]().next();
+  session.cancel();
+  await expectVoxError("pending read after cancel", "cancel()", () => waiting, { kind: "closed" });
 });

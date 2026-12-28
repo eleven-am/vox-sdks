@@ -20,7 +20,7 @@ export interface ResponseAccepted {
   readonly kind: "accepted";
   readonly generationId: string;
   readonly responseId: string;
-  readonly output?: ResponseOutput;
+  readonly output: ResponseOutput;
 }
 
 /** Vox rejected the response start with a correlated error. */
@@ -47,8 +47,7 @@ function outcomeFor(
   event: ConversationEvent,
 ): ResponseStartOutcome | undefined {
   if (event.type === "response_created" && event.generationId === generationId) {
-    const accepted = { kind: "accepted", generationId, responseId: event.responseId } as const;
-    return event.output === undefined ? accepted : { ...accepted, output: event.output };
+    return { kind: "accepted", generationId, responseId: event.responseId, output: event.output };
   }
   if (event.type === "error" && event.generationId === generationId) {
     const { code, message, recoverable } = event;
@@ -64,6 +63,7 @@ function outcomeFor(
 export abstract class ConversationApi<Event extends { readonly type: string }> {
   readonly #stream: EventStream<Event>;
   readonly #ending: Drainable;
+  #closing: Promise<void> | undefined;
 
   /**
    * Wraps an opened call.
@@ -108,13 +108,16 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
   }
 
   /**
-   * Ends the call: half-closes it, waits up to 5 seconds for Vox to end the
-   * stream, then cancels it. Calling it again, or after the call ended, is safe.
+   * Ends the call: sends the farewell, half-closes and waits for Vox to end the
+   * stream, all within 5 seconds in total, then cancels it. Every call shares
+   * one close, so the farewell is sent once.
    *
+   * @param farewell - Sends the last message, if the call has one.
    * @returns Resolves when the stream has ended.
    */
-  protected endCall(): Promise<void> {
-    return this.#ending.drain(CLOSE_TIMEOUT_MS);
+  protected endCall(farewell?: () => Promise<void>): Promise<void> {
+    this.#closing ??= this.#ending.drain(CLOSE_TIMEOUT_MS, farewell);
+    return this.#closing;
   }
 
   /**

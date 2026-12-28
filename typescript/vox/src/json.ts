@@ -84,3 +84,19 @@ export function jsonToStruct(object: JsonObject): WireStruct {
   }
   return { fields };
 }
+
+/**
+ * Parses a JSON document that Vox sent.
+ *
+ * @param document - The document text.
+ * @param what - What the document is, for the error message.
+ * @returns The parsed value.
+ * @throws {VoxError} `protocol` when the text is not valid JSON.
+ */
+export function parseVoxJson(document: string, what: string): JsonValue {
+  try {
+    return JSON.parse(document) as JsonValue;
+  } catch {
+    throw protocolError(`${what} is not a valid JSON document`);
+  }
+}

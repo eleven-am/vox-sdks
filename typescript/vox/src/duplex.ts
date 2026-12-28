@@ -1,5 +1,5 @@
 import { status, type ClientDuplexStream, type ServiceError } from "@grpc/grpc-js";
-import { closedError, VoxError } from "./errors.js";
+import { closedError, isVoxError, VoxError } from "./errors.js";
 
 /**
  * Converts a gRPC failure into a VoxError.
@@ -19,28 +19,34 @@ export interface DuplexHandlers<Incoming> {
   end(failure: VoxError | undefined): void;
 }
 
-/** A call that can be half-closed and waited on until the server ends it. */
+/** A call that can be closed in order: a last message, a half-close, then a wait for the server. */
 export interface Drainable {
   /**
-   * Half-closes and waits for the server to end the call, cancelling it after `timeoutMs`.
+   * Sends an optional last message, half-closes and waits for the server to end
+   * the call. The whole operation, a stalled write included, is bounded by
+   * `timeoutMs`; then the call is abandoned and counts as ended cleanly.
    *
-   * @param timeoutMs - The longest to wait for the server before cancelling.
+   * @param timeoutMs - The longest the whole operation may take.
+   * @param farewell - Sends the last message; a `closed` failure from it is ignored.
    * @returns Resolves when the call has ended.
    */
-  drain(timeoutMs: number): Promise<void>;
+  drain(timeoutMs: number, farewell?: () => Promise<void>): Promise<void>;
 }
 
 /**
  * A bidirectional gRPC call with typed writes and one ordered end notification.
  *
- * Writes after the call ended or was half-closed reject with `closed`.
+ * Writes after the call ended or was half-closed reject with `closed`. The end
+ * notification reports the server's own end, or an abandon after the caller's
+ * orderly close, as clean; a cancel or an interruption reports `closed`; a
+ * failure status from the server reports `rpc`.
  */
 export class DuplexCall<Outgoing, Incoming> implements Drainable {
   readonly #stream: ClientDuplexStream<Outgoing, Incoming>;
   readonly #handlers: DuplexHandlers<Incoming>;
   readonly #settled: Promise<void>;
+  #markSettled: () => void = () => undefined;
   #endedState: "open" | "half_closed" | "ended" = "open";
-  #cancelled = false;
 
   /**
    * Starts listening to an opened stream.
@@ -52,12 +58,11 @@ export class DuplexCall<Outgoing, Incoming> implements Drainable {
     this.#stream = stream;
     this.#handlers = handlers;
     this.#settled = new Promise((resolve) => {
-      stream.on("data", (message: Incoming) => handlers.message(message));
-      stream.on("error", (failure: ServiceError) =>
-        this.#finish(this.#failureOf(failure), resolve),
-      );
-      stream.on("end", () => this.#finish(undefined, resolve));
+      this.#markSettled = resolve;
     });
+    stream.on("data", (message: Incoming) => handlers.message(message));
+    stream.on("error", (failure: ServiceError) => this.#finish(this.#failureOf(failure)));
+    stream.on("end", () => this.#finish(undefined));
   }
 
   /**
@@ -84,30 +89,44 @@ export class DuplexCall<Outgoing, Incoming> implements Drainable {
     this.#stream.end();
   }
 
-  async drain(timeoutMs: number): Promise<void> {
-    this.halfClose();
-    const timer = setTimeout(() => this.cancel(), timeoutMs);
-    await this.#settled;
-    clearTimeout(timer);
+  async drain(timeoutMs: number, farewell?: () => Promise<void>): Promise<void> {
+    const timer = setTimeout(() => this.#end(undefined), timeoutMs);
+    try {
+      if (farewell !== undefined) await Promise.race([this.#send(farewell), this.#settled]);
+      this.halfClose();
+      await this.#settled;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  /** Aborts the call. The end notification reports a clean end. */
+  /** Aborts the call. The end notification reports `closed`. */
   cancel(): void {
+    this.#end(closedError());
+  }
+
+  async #send(farewell: () => Promise<void>): Promise<void> {
+    try {
+      await farewell();
+    } catch (failure) {
+      if (!isVoxError(failure) || failure.kind !== "closed") throw failure;
+    }
+  }
+
+  #end(failure: VoxError | undefined): void {
     if (this.#endedState === "ended") return;
-    this.#cancelled = true;
-    this.#endedState = "half_closed";
+    this.#finish(failure);
     this.#stream.cancel();
   }
 
-  #failureOf(failure: ServiceError): VoxError | undefined {
-    if (this.#cancelled && failure.code === status.CANCELLED) return undefined;
-    return toRpcError(failure);
+  #failureOf(failure: ServiceError): VoxError {
+    return failure.code === status.CANCELLED ? closedError() : toRpcError(failure);
   }
 
-  #finish(failure: VoxError | undefined, resolve: () => void): void {
+  #finish(failure: VoxError | undefined): void {
     if (this.#endedState === "ended") return;
     this.#endedState = "ended";
     this.#handlers.end(failure);
-    resolve();
+    this.#markSettled();
   }
 }

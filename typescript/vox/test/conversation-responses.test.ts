@@ -83,7 +83,9 @@ test("startResponseAndWait resolves Accepted on response_created with the same g
   rig.serve((message, scripted) => {
     if (memberOf(message) !== "response_start") return;
     const start = message["response_start"] as { generation_id: string };
-    scripted.send({ response_created: { response_id: "r-other", generation_id: "someone-else" } });
+    scripted.send({
+      response_created: { response_id: "r-other", generation_id: "someone-else", output: {} },
+    });
     scripted.send({
       response_created: {
         response_id: "r1",
@@ -110,7 +112,7 @@ test("startResponseAndWait makes a UUID v4 generation ID when none is given and 
   rig.serve((message, scripted) => {
     if (memberOf(message) !== "response_start") return;
     sent = (message["response_start"] as { generation_id: string }).generation_id;
-    scripted.send({ response_created: { response_id: "r1", generation_id: sent } });
+    scripted.send({ response_created: { response_id: "r1", generation_id: sent, output: {} } });
   });
   const conversation = await rig.open();
   const outcome = await conversation.startResponseAndWait({});
@@ -174,6 +176,7 @@ test("supersedeResponseAndWait sets supersedes_generation_id", async () => {
         response_id: "r2",
         generation_id: start.generation_id,
         supersedes_generation_id: supersedes,
+        output: {},
       },
     });
   });
@@ -191,7 +194,7 @@ test("speakText starts, waits, sends one delta, commits and returns Accepted", a
     if (memberOf(message) === "response_start") {
       const start = message["response_start"] as { generation_id: string };
       scripted.send({
-        response_created: { response_id: "r1", generation_id: start.generation_id },
+        response_created: { response_id: "r1", generation_id: start.generation_id, output: {} },
       });
     }
   });
@@ -203,7 +206,7 @@ test("speakText starts, waits, sends one delta, commits and returns Accepted", a
     "speakText",
     [outcome, ...rig.stream.received.slice(1).map(memberOf)],
     [
-      { kind: "accepted", generationId: "g1", responseId: "r1" },
+      { kind: "accepted", generationId: "g1", responseId: "r1", output: { params: {} } },
       "response_start",
       "response_delta",
       "response_commit",
@@ -265,4 +268,38 @@ test("response helpers after the stream ended reject with closed and leave no un
     unhandled.stop();
   }
   expectEqual("unhandled rejections", "helpers after end", unhandled.seen.length, 0);
+});
+
+test("a response_created without effective output is a protocol error, not an Accepted", async () => {
+  rig.serve((message, scripted) => {
+    if (memberOf(message) !== "response_start") return;
+    const start = message["response_start"] as { generation_id: string };
+    scripted.send({ response_created: { response_id: "r1", generation_id: start.generation_id } });
+  });
+  const conversation = await rig.open();
+  await expectVoxError(
+    "missing output",
+    "response_created without output",
+    () => conversation.startResponseAndWait({ generationId: "g1" }, { timeoutMs: 1000 }),
+    { kind: "protocol" },
+  );
+});
+
+test("sendAudio rejects an out-of-range rate with a RangeError and sends nothing", async () => {
+  const received: string[] = [];
+  rig.serve((message) => void received.push(memberOf(message)));
+  const conversation = await rig.open();
+  await assert.rejects(
+    () => conversation.sendAudio(new Uint8Array(2), 96000),
+    RangeError,
+    "input: sampleRate 96000, want RangeError",
+  );
+  await conversation.sendAudio(new Uint8Array(2), 16000);
+  await until("valid frame reaches Vox", () => received.includes("audio_append"));
+  expectEqual(
+    "frames at Vox",
+    "one invalid then one valid",
+    received.filter((m) => m === "audio_append").length,
+    1,
+  );
 });

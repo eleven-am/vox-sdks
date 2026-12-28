@@ -1,5 +1,6 @@
 import { decodeConversationMessage } from "../conversation/decode.js";
 import { protocolError } from "../errors.js";
+import { parseVoxJson } from "../json.js";
 import type { WireIceCandidate, WireRtcServerMessage } from "../wire/conversation-messages.js";
 import { longToNumber, optionalField, presentString } from "../wire/fields.js";
 import type { IceCandidate, RtcEvent } from "./events.js";
@@ -58,8 +59,14 @@ const DECODERS: Decoders = {
     ...generation(p.generation),
   }),
   closed: (p) => ({ type: "closed", reason: p.reason }),
-  browser_event: (p) => ({ type: "browser_event", name: p.event, json: p.payload_json }),
-  event: (p) => ({ type: "wire", eventType: p.type, payloadJson: p.payload_json }),
+  browser_event: (p) => {
+    parseVoxJson(p.payload_json, "a browser event payload");
+    return { type: "browser_event", name: p.event, json: p.payload_json };
+  },
+  event: (p) => {
+    parseVoxJson(p.payload_json, `the payload of ${p.type}`);
+    return { type: "wire", eventType: p.type, payloadJson: p.payload_json };
+  },
 };
 
 /**

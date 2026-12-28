@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { Client } from "../src/index.js";
 import { jsonToStruct } from "../src/json.js";
@@ -150,4 +151,29 @@ test("streamTranscription fails with rejected, carrying Vox's message, when it c
     message: "unknown model nope",
     recoverable: false,
   });
+});
+
+test("sendPcm rejects a rate outside 8000 to 48000 Hz or a fraction with a RangeError", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  const session = await client.streamTranscription();
+  for (const rate of [7999, 48001, 16000.5, Number.NaN, 0]) {
+    await assert.rejects(
+      () => session.input.sendPcm(new Uint8Array(2), rate),
+      RangeError,
+      `input: sampleRate ${String(rate)}, want RangeError`,
+    );
+  }
+  await session.input.sendPcm(new Uint8Array(2), 8000);
+  await session.input.sendPcm(new Uint8Array(2));
+  await until("frames reach Vox", () => stream.received.length === 3);
+  expectEqual(
+    "frames sent",
+    "two valid rates after five invalid",
+    stream.received
+      .slice(1)
+      .map((message) => (message["audio"] as { sample_rate: number }).sample_rate),
+    [8000, 0],
+  );
 });

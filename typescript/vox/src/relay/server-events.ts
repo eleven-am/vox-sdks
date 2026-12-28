@@ -1,6 +1,5 @@
 import type { ConversationEvent } from "../conversation/events.js";
-import { protocolError } from "../errors.js";
-import type { JsonObject, JsonValue } from "../json.js";
+import { parseVoxJson, type JsonObject, type JsonValue } from "../json.js";
 import type { IceCandidate, RtcEvent } from "../rtc/events.js";
 import { encodeSpeechContext } from "../speech-context.js";
 import type { Word } from "../transcription/types.js";
@@ -42,14 +41,6 @@ function candidateObject(candidate: IceCandidate): JsonObject {
   };
 }
 
-function parseJson(document: string): JsonValue {
-  try {
-    return JSON.parse(document) as JsonValue;
-  } catch {
-    throw protocolError("Vox sent an invalid JSON document");
-  }
-}
-
 function asObject(value: JsonValue): JsonObject {
   const isObject = typeof value === "object" && value !== null && !Array.isArray(value);
   return isObject ? value : { payload: value };
@@ -68,15 +59,19 @@ type Encoders = {
 const CONVERSATION_ENCODERS: Encoders = {
   session_created: (e) =>
     frame("session.created", {
-      turn_profile: e.turnProfile,
-      turn_previews: e.turnPreviews,
-      stt_model: e.sttModel,
-      tts_model: e.ttsModel,
-      voice: e.voice,
-      language: e.language,
-      sample_rate: e.sampleRate,
-      vad_backend: e.vadBackend,
-      turn_detector: e.turnDetector,
+      session: {
+        stt_model: e.sttModel,
+        tts_model: e.ttsModel,
+        voice: e.voice,
+        language: e.language,
+        sample_rate: e.sampleRate,
+        output_sample_rate: e.sampleRate,
+        output_audio_format: "pcm16",
+        vad_backend: e.vadBackend,
+        turn_profile: e.turnProfile,
+        turn_detector: e.turnDetector,
+        turn_previews: e.turnPreviews,
+      },
     }),
   speech_started: (e) =>
     frame("input_audio_buffer.speech_started", { timestamp_ms: e.timestampMs }),
@@ -126,7 +121,7 @@ const CONVERSATION_ENCODERS: Encoders = {
   response_created: (e) =>
     frame("response.created", {
       ...ids(e),
-      output: e.output && compact({ ...e.output }),
+      output: compact({ ...e.output }),
       supersedes_generation_id: e.supersedesGenerationId,
     }),
   response_committed: (e) => frame("response.committed", ids(e)),
@@ -183,14 +178,21 @@ function encodeConversation(event: ConversationEvent): BrowserFrame | undefined 
 }
 
 /**
- * Translates a call event into the frame the browser client expects.
+ * Translates a call event into the frame the browser client expects. Every
+ * payload carries the `session_id`, as the frames Vox sends do.
  *
  * @param event - An event of the WebRTC call.
- * @param sessionId - The RTC session ID, added to `rtc.session.closed`.
+ * @param sessionId - The RTC session ID, added to every payload.
  * @returns The frame, or undefined for events with no browser meaning (PCM audio travels over WebRTC media).
  * @throws {VoxError} `protocol` when a wire event carries an invalid JSON document.
  */
 export function toBrowserFrame(event: RtcEvent, sessionId: string): BrowserFrame | undefined {
+  const unscoped = unscopedFrame(event);
+  if (unscoped === undefined) return undefined;
+  return { type: unscoped.type, payload: { ...unscoped.payload, session_id: sessionId } };
+}
+
+function unscopedFrame(event: RtcEvent): BrowserFrame | undefined {
   switch (event.type) {
     case "answer":
       return frame("rtc.answer", {
@@ -205,7 +207,10 @@ export function toBrowserFrame(event: RtcEvent, sessionId: string): BrowserFrame
     case "candidates_complete":
       return frame("rtc.ice_candidate", { candidate: null, generation: event.generation });
     case "browser_event":
-      return frame("browser.event", { event: event.name, payload: parseJson(event.json) });
+      return frame("browser.event", {
+        event: event.name,
+        payload: parseVoxJson(event.json, "a browser event payload"),
+      });
     case "signaling_error":
       return frame("rtc.signaling_error", {
         message: event.message,
@@ -215,9 +220,12 @@ export function toBrowserFrame(event: RtcEvent, sessionId: string): BrowserFrame
         generation: event.generation,
       });
     case "closed":
-      return frame("rtc.session.closed", { session_id: sessionId, reason: event.reason });
+      return frame("rtc.session.closed", { reason: event.reason });
     case "wire":
-      return { type: event.eventType, payload: asObject(parseJson(event.payloadJson)) };
+      return {
+        type: event.eventType,
+        payload: asObject(parseVoxJson(event.payloadJson, `the payload of ${event.eventType}`)),
+      };
     default:
       return encodeConversation(event);
   }

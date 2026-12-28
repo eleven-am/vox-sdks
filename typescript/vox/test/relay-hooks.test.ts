@@ -91,12 +91,7 @@ test("a throwing onSession sends gateway.error, closes the socket with 1011 and 
   await until("close reaches Vox", () => harness?.vox.halfClosed === true);
   harness.vox.end();
   const outcome = await browser.closed;
-  expectEqual(
-    "socket close",
-    "hook threw",
-    [outcome.code, closed],
-    [1011, ["session_hook_failed"]],
-  );
+  expectEqual("socket close", "hook threw", [outcome.code, closed], [1011, ["user not allowed"]]);
 });
 
 test("relay.close during a slow hook waits for the hook, closes with 1001 and settles after the close", async () => {
@@ -127,4 +122,74 @@ test("relay.close during a slow hook waits for the hook, closes with 1001 and se
   await closing;
   expectEqual("socket close", "deploy", await browser.closed, { code: 1001, reason: "deploy" });
   expectEqual("closed hook", "deploy", closed, ["deploy"]);
+});
+
+test("a delayed refusing hook sees no browser command and no session event before it accepts", async () => {
+  let refuse: () => void = () => undefined;
+  const gate = new Promise<void>((_resolve, reject) => {
+    refuse = () => reject(new Error("not allowed"));
+  });
+  let hookRunning = false;
+  harness = await startRelay({
+    onSession: () => {
+      hookRunning = true;
+      return gate;
+    },
+  });
+  const browser = await connect(harness);
+  await until("hook is running", () => hookRunning);
+  browser.send("rtc.offer", { offer: { type: "offer", sdp: "early" }, generation: 1 }, "early-1");
+  browser.send("rtc.close", { reason: "early" }, "early-2");
+  harness.vox.send({ conversation: { speech_started: { timestamp_ms: 1 } } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expectEqual("browser frames while pending", "hook pending", browser.frames, []);
+  expectEqual(
+    "commands at Vox while pending",
+    "offer and close sent early",
+    harness.vox.received.map(memberOf),
+    ["attach"],
+  );
+  refuse();
+  await until("close reaches Vox", () => harness?.vox.halfClosed === true);
+  harness.vox.end();
+  await browser.closed;
+  expectEqual(
+    "frames after refusal",
+    "refusing hook",
+    browser.frames.map((frame) => frame.type),
+    ["gateway.error"],
+  );
+  expectEqual(
+    "commands at Vox after refusal",
+    "refusing hook",
+    harness.vox.received.map(memberOf).filter((member) => member === "offer"),
+    [],
+  );
+});
+
+test("browser messages sent before the hook accepts run in order once it does", async () => {
+  let accept: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
+  let hookRunning = false;
+  harness = await startRelay({
+    onSession: () => {
+      hookRunning = true;
+      return gate;
+    },
+  });
+  const browser = await connect(harness);
+  await until("hook is running", () => hookRunning);
+  browser.send("rtc.offer", { offer: { type: "offer", sdp: "early" } }, "early-1");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expectEqual("not yet sent", "offer before accept", harness.vox.received.map(memberOf), [
+    "attach",
+  ]);
+  accept();
+  await until(
+    "offer sent",
+    () => harness?.vox.received.some((m) => memberOf(m) === "offer") === true,
+  );
+  expectEqual("ready first", "accepted hook", (await browser.next("ready")).type, "gateway.ready");
 });

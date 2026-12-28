@@ -79,3 +79,19 @@ test("a known member with an out-of-range 64-bit field ends the call with protoc
     { kind: "protocol" },
   );
 });
+
+test("a malformed message before session_created fails the opener with protocol", async () => {
+  new ScriptedStream(fake, "ConversationService.Converse", (message, scripted) => {
+    if (memberOf(message) === "session_update") {
+      scripted.send({ audio_suspend: { response_id: "r", candidate_id: "9007199254740993" } });
+    }
+  });
+  await expectVoxError(
+    "malformed first message",
+    "audio_suspend before created",
+    () => client.converse(),
+    {
+      kind: "protocol",
+    },
+  );
+});
