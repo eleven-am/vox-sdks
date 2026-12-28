@@ -1,5 +1,3 @@
-import { protocolError } from "./errors.js";
-
 /** A Vox endpoint resolved to a gRPC target and its transport security. */
 export interface ParsedEndpoint {
   /** The `host:port` gRPC target. */
@@ -21,21 +19,21 @@ function isLoopbackHost(hostname: string): boolean {
  *
  * @param endpoint - An `https://host[:port]` or `http://host[:port]` URL with no path.
  * @returns The gRPC target, security and loopback flag.
- * @throws {VoxError} `protocol` when the URL is malformed, uses another scheme or carries a path, query or credentials.
+ * @throws {TypeError} When the URL is malformed, uses another scheme or carries a path, query or credentials.
  */
 export function parseEndpoint(endpoint: string): ParsedEndpoint {
   let url: URL;
   try {
     url = new URL(endpoint);
   } catch {
-    throw protocolError("the endpoint is not a valid URL");
+    throw new TypeError("the endpoint is not a valid URL");
   }
   const defaultPort = DEFAULT_PORTS[url.protocol];
   if (defaultPort === undefined) {
-    throw protocolError("the endpoint must start with https:// or http://");
+    throw new TypeError("the endpoint must start with https:// or http://");
   }
   if (url.pathname !== "/" || url.search !== "" || url.username !== "" || url.password !== "") {
-    throw protocolError("the endpoint must be a bare scheme, host and optional port");
+    throw new TypeError("the endpoint must be a bare scheme, host and optional port");
   }
   const port = url.port === "" ? defaultPort : url.port;
   return {

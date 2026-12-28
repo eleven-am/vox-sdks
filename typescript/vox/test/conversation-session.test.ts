@@ -60,13 +60,18 @@ test("converse sends session_update first, waits for session_created and deliver
 
 test("converse times out with Timeout(session created) when Vox never answers", async () => {
   rig.stream = new ScriptedStream(rig.fake, "ConversationService.Converse");
-  await expectVoxError("silent Vox", "timeout 50ms", () => rig.client.converse({}, 50), {
-    kind: "timeout",
-    what: "session created",
-  });
+  await expectVoxError(
+    "silent Vox",
+    "timeout 50ms",
+    () => rig.client.converse({}, { timeoutMs: 50 }),
+    {
+      kind: "timeout",
+      what: "session created",
+    },
+  );
 });
 
-test("converse fails with protocol when Vox answers with an error event", async () => {
+test("converse fails with rejected, carrying Vox's code, message and recoverable flag", async () => {
   rig.stream = new ScriptedStream(
     rig.fake,
     "ConversationService.Converse",
@@ -77,7 +82,10 @@ test("converse fails with protocol when Vox answers with an error event", async 
     },
   );
   await expectVoxError("error before created", "session_update", () => rig.client.converse({}), {
-    kind: "protocol",
+    kind: "rejected",
+    code: "session_failed",
+    message: "no models",
+    recoverable: false,
   });
 });
 

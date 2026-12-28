@@ -47,18 +47,17 @@ export interface WireRtcClientMessage extends WireSharedCommand {
   attach?: { session_id: string };
   client_event?: { event: string; payload_json: string };
   offer?: { offer: { type: string; sdp: string }; restart: boolean; generation?: number };
-  candidate?: WireIceCandidate;
+  candidate?: WireIceCandidate & { generation?: number };
   candidates_complete?: { generation?: number };
   close?: { reason: string };
 }
 
-/** Decoded or encodable `RtcIceCandidate`. */
+/** Decoded or encodable `RtcIceCandidate`, without its generation, which differs by direction. */
 export interface WireIceCandidate {
   candidate: string;
   sdp_mid?: string;
   sdp_m_line_index?: number;
   username_fragment?: string;
-  generation?: string | number;
 }
 
 /** Decoded payloads of `ConverseServerMessage`, keyed by oneof member name. */
@@ -167,10 +166,10 @@ export interface WireRtcServerMessage {
   attached?: { session_id: string; provider: string };
   answer?: {
     session_id: string;
-    answer: { type: string; sdp: string };
+    answer: { type: string; sdp: string } | null;
     generation?: string;
   };
-  candidate?: WireIceCandidate;
+  candidate?: WireIceCandidate & { generation?: string };
   candidates_complete?: { generation?: string };
   conversation?: WireConverseServerMessage;
   error?: {

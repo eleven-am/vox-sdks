@@ -72,7 +72,7 @@ test("streamTranscription sends config first, waits for ready and maps every out
     },
   });
   stream.send({ error: { message: "decoder stalled" } });
-  const got = await collect(session.events, 5);
+  const got = await collect(session.events(), 5);
   expectEqual("events", "five outputs", got, [
     { type: "speech_started", ms: 100 },
     { type: "partial", text: "this is", startMs: 100, endMs: 600 },
@@ -98,7 +98,8 @@ test("input methods send PCM, Opus and encoded frames and finish sends EndOfStre
   stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
     if (memberOf(message) === "config") scripted.send({ ready: {} });
   });
-  const { input, events } = await client.streamTranscription();
+  const session = await client.streamTranscription();
+  const { input } = session;
   await input.sendPcm(new Uint8Array([1, 0]), 8000);
   await input.sendPcm(new Uint8Array([2, 0]));
   await input.sendOpus(new Uint8Array([3]), 48000, 2);
@@ -125,7 +126,7 @@ test("input methods send PCM, Opus and encoded frames and finish sends EndOfStre
     ["end_of_stream", [], undefined, undefined, undefined],
   ]);
   stream.end();
-  expectEqual("events after end", "stream.end()", await collect(events, 1), []);
+  expectEqual("events after end", "stream.end()", await collect(session.events(), 1), []);
   await expectVoxError("send after finish", "sendPcm", () => input.sendPcm(new Uint8Array(2)), {
     kind: "closed",
   });
@@ -133,18 +134,20 @@ test("input methods send PCM, Opus and encoded frames and finish sends EndOfStre
 
 test("streamTranscription times out with Timeout(stream ready) when Vox is silent", async () => {
   stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe");
-  const started = client.streamTranscription({}, 50);
+  const started = client.streamTranscription({}, { timeoutMs: 50 });
   await expectVoxError("silent Vox", "timeout 50ms", () => started, {
     kind: "timeout",
     what: "stream ready",
   });
 });
 
-test("streamTranscription refuses a first message that is not ready", async () => {
+test("streamTranscription fails with rejected, carrying Vox's message, when it cannot open", async () => {
   stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (_message, scripted) => {
-    scripted.send({ speech_started: { timestamp_ms: 1 } });
+    scripted.send({ error: { message: "unknown model nope" } });
   });
-  await expectVoxError("not ready", "speech_started first", () => client.streamTranscription(), {
-    kind: "protocol",
+  await expectVoxError("not ready", "error first", () => client.streamTranscription(), {
+    kind: "rejected",
+    message: "unknown model nope",
+    recoverable: false,
   });
 });

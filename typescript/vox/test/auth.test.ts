@@ -95,8 +95,8 @@ test("an open loopback Vox sends no authorization and invents no token", async (
 test("a non-loopback endpoint requires a token source", () => {
   assert.throws(
     () => new Client({ endpoint: "https://vox.example.test" }),
-    (failure: unknown) => isVoxError(failure) && failure.kind === "protocol",
-    "input: https://vox.example.test without token source, want protocol error",
+    (failure: unknown) => failure instanceof TypeError,
+    "input: https://vox.example.test without token source, want TypeError",
   );
 });
 

@@ -1,5 +1,13 @@
 import type { JsonObject } from "../json.js";
 import type { IceCandidate } from "../rtc/events.js";
+import { optionalField } from "../wire/fields.js";
+
+/** The WebSocket close codes the relay sends. */
+export const CloseCode = {
+  normal: 1000,
+  goingAway: 1001,
+  internalError: 1011,
+} as const;
 
 /** Optional details of a {@link RelayCommandError}. */
 export interface RelayCommandErrorOptions {
@@ -78,7 +86,7 @@ function envelope(text: string): { id: string; type: string; payload: Record<str
   return { id, type, payload };
 }
 
-function generationOf(payload: Record<string, unknown>, command: string): number | undefined {
+function parseGeneration(payload: Record<string, unknown>, command: string): number | undefined {
   if (!Object.hasOwn(payload, "generation")) return undefined;
   const value = payload["generation"];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
@@ -111,10 +119,6 @@ function candidateOf(value: unknown): IceCandidate | null {
   };
 }
 
-function withGeneration(generation: number | undefined): { generation?: number } {
-  return generation === undefined ? {} : { generation };
-}
-
 /**
  * Parses one text frame from the browser client.
  *
@@ -141,14 +145,14 @@ function typedMessage(id: string, type: string, payload: Record<string, unknown>
         id,
         sdp: offerSdp(payload["offer"]),
         restart: payload["restart"] === true,
-        ...withGeneration(generationOf(payload, type)),
+        ...optionalField("generation", parseGeneration(payload, type)),
       };
     case "rtc.ice_candidate":
       return {
         kind: "candidate",
         id,
         candidate: candidateOf(payload["candidate"]),
-        ...withGeneration(generationOf(payload, type)),
+        ...optionalField("generation", parseGeneration(payload, type)),
       };
     case "rtc.close":
       return {

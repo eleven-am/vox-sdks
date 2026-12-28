@@ -1,11 +1,20 @@
+import type { ErrorCode } from "./conversation/events.js";
+import { valueText } from "./known-value.js";
+
 /** Why a Vox operation failed. The `kind` field discriminates the cases. */
 export type VoxErrorDetail =
   | { readonly kind: "token_unavailable"; readonly cause: unknown }
   | { readonly kind: "invalid_token" }
   | { readonly kind: "rpc"; readonly code: number; readonly message: string }
-  | { readonly kind: "closed" }
-  | { readonly kind: "timeout"; readonly what: string }
-  | { readonly kind: "protocol"; readonly detail: string };
+  | { readonly kind: "closed"; readonly reason?: string }
+  | { readonly kind: "timeout"; readonly what: string; readonly generationId?: string }
+  | { readonly kind: "protocol"; readonly detail: string }
+  | {
+      readonly kind: "rejected";
+      readonly code: ErrorCode;
+      readonly message: string;
+      readonly recoverable: boolean;
+    };
 
 function describe(detail: VoxErrorDetail): string {
   switch (detail.kind) {
@@ -16,11 +25,15 @@ function describe(detail: VoxErrorDetail): string {
     case "rpc":
       return `rpc failed with gRPC status ${detail.code}: ${detail.message}`;
     case "closed":
-      return "the stream or session has ended";
+      return detail.reason === undefined
+        ? "the stream or session has ended"
+        : `the stream or session has ended: ${detail.reason}`;
     case "timeout":
       return `timed out waiting for ${detail.what}`;
     case "protocol":
       return `protocol violation: ${detail.detail}`;
+    case "rejected":
+      return `Vox refused the request (${valueText(detail.code)}): ${detail.message}`;
   }
 }
 
@@ -68,10 +81,11 @@ export function isVoxError(value: unknown): value is VoxError {
 /**
  * Builds the error for a stream or session that has ended.
  *
+ * @param reason - Why it ended, when that is more than a normal end.
  * @returns A `closed` VoxError.
  */
-export function closedError(): VoxError {
-  return new VoxError({ kind: "closed" });
+export function closedError(reason?: string): VoxError {
+  return new VoxError(reason === undefined ? { kind: "closed" } : { kind: "closed", reason });
 }
 
 /**
@@ -88,8 +102,37 @@ export function protocolError(detail: string): VoxError {
  * Builds the error for an expired wait.
  *
  * @param what - The thing that did not happen in time.
+ * @param generationId - The response generation the wait was for, so the caller can cancel it.
  * @returns A `timeout` VoxError.
  */
-export function timeoutError(what: string): VoxError {
-  return new VoxError({ kind: "timeout", what });
+export function timeoutError(what: string, generationId?: string): VoxError {
+  return new VoxError(
+    generationId === undefined
+      ? { kind: "timeout", what }
+      : { kind: "timeout", what, generationId },
+  );
+}
+
+/**
+ * Builds the error for a startup that Vox refused with an error message.
+ *
+ * @param code - Vox's error code.
+ * @param message - Vox's explanation.
+ * @param recoverable - Whether Vox says the caller can correct the request and retry.
+ * @returns A `rejected` VoxError.
+ */
+export function rejectedError(code: ErrorCode, message: string, recoverable: boolean): VoxError {
+  return new VoxError({ kind: "rejected", code, message, recoverable });
+}
+
+/**
+ * Turns anything thrown while decoding a Vox message into a VoxError.
+ *
+ * @param failure - A caught value.
+ * @returns The same VoxError, or a `protocol` error describing the malformed message.
+ */
+export function toVoxError(failure: unknown): VoxError {
+  if (failure instanceof VoxError) return failure;
+  const text = failure instanceof Error ? failure.message : String(failure);
+  return protocolError(`Vox sent a malformed message: ${text}`);
 }

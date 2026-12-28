@@ -28,7 +28,8 @@
     "format:check": "prettier --check .",
     "generate": "node scripts/generate-descriptor.mjs",
     "test": "tsx --test test/*.test.ts",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.7",

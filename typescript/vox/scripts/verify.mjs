@@ -1,8 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const buildDirectory = mkdtempSync(join(tmpdir(), "vox-verify-"));
 
 const STEPS = [
-  ["build", ["npm", "run", "build"]],
+  ["build", ["npx", "tsc", "-p", "tsconfig.build.json", "--outDir", buildDirectory]],
   ["tests", ["npm", "test"]],
   ["fake-server example", ["npx", "tsx", "examples/fake-check.ts"]],
 ];
@@ -23,7 +27,7 @@ for (const [name, [command, ...args]] of STEPS) {
     break;
   }
 }
-rmSync("dist", { recursive: true, force: true });
+rmSync(buildDirectory, { recursive: true, force: true });
 
 console.log("== not tested");
 for (const line of NOT_TESTED) console.log(`- ${line}`);

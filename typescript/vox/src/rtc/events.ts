@@ -77,15 +77,15 @@ export type RtcOnlyEvent =
 /** Every event of a WebRTC call: the conversation events plus the RTC-only ones. */
 export type RtcEvent = ConversationEvent | RtcOnlyEvent;
 
-const RTC_ONLY_TYPES: ReadonlySet<string> = new Set([
-  "answer",
-  "candidate",
-  "candidates_complete",
-  "browser_event",
-  "signaling_error",
-  "closed",
-  "wire",
-]);
+const RTC_ONLY_TYPES: Readonly<Record<RtcOnlyEvent["type"], true>> = {
+  answer: true,
+  candidate: true,
+  candidates_complete: true,
+  browser_event: true,
+  signaling_error: true,
+  closed: true,
+  wire: true,
+};
 
 /**
  * Tells conversation events from RTC-only ones.
@@ -94,5 +94,5 @@ const RTC_ONLY_TYPES: ReadonlySet<string> = new Set([
  * @returns True when the event is one of the shared conversation events.
  */
 export function isConversationEvent(event: RtcEvent): event is ConversationEvent {
-  return !RTC_ONLY_TYPES.has(event.type);
+  return !Object.hasOwn(RTC_ONLY_TYPES, event.type);
 }

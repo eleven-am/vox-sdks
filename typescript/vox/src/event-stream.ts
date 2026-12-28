@@ -1,4 +1,7 @@
-import type { VoxError } from "./errors.js";
+import { closedError, type VoxError } from "./errors.js";
+
+/** The most undelivered events a stream holds before it is considered stalled. */
+export const EVENT_BACKLOG_LIMIT = 4096;
 
 /** Stops an observation. */
 export type Unsubscribe = () => void;
@@ -29,7 +32,9 @@ interface PendingRead<Event> {
 
 /**
  * An ordered event stream with one consuming iterator and any number of
- * synchronous observers. Events are buffered until consumed.
+ * synchronous observers. Events are buffered until consumed. When
+ * {@link EVENT_BACKLOG_LIMIT} events are waiting, the stream ends with a
+ * `closed` failure and calls its stall handler.
  */
 export class EventStream<Event> implements AsyncIterable<Event>, Observable<Event> {
   readonly #buffer: Event[] = [];
@@ -38,18 +43,31 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
   #finished = false;
   #failure: VoxError | undefined;
   #iterated = false;
+  readonly #onStall: () => void;
+
+  /**
+   * Creates an empty stream.
+   *
+   * @param onStall - Called once when the backlog limit is reached, after the stream has finished.
+   */
+  constructor(onStall: () => void = () => undefined) {
+    this.#onStall = onStall;
+  }
 
   /**
    * Appends an event and notifies observers. Ignored after the stream finished.
+   * An observer that throws does not affect the stream: its exception is
+   * rethrown outside the delivery, as an uncaught exception.
    *
    * @param event - The event to deliver.
    */
   push(event: Event): void {
     if (this.#finished) return;
-    for (const observer of [...this.#observers]) observer.event(event);
+    for (const observer of [...this.#observers]) this.#notify(observer, event);
     const read = this.#pendingRead;
     if (read === undefined) {
       this.#buffer.push(event);
+      if (this.#buffer.length >= EVENT_BACKLOG_LIMIT) this.#stall();
       return;
     }
     this.#pendingRead = undefined;
@@ -95,12 +113,27 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
    * Starts the single consuming iteration.
    *
    * @returns An iterator over the buffered and future events.
-   * @throws {Error} When the stream was already iterated.
+   * @throws {TypeError} When the stream was already iterated.
    */
   [Symbol.asyncIterator](): AsyncIterator<Event> {
-    if (this.#iterated) throw new Error("an event stream can be iterated only once");
+    if (this.#iterated) throw new TypeError("an event stream can be iterated only once");
     this.#iterated = true;
     return { next: () => this.#next() };
+  }
+
+  #notify(observer: EventObserver<Event>, event: Event): void {
+    try {
+      observer.event(event);
+    } catch (failure) {
+      queueMicrotask(() => {
+        throw failure;
+      });
+    }
+  }
+
+  #stall(): void {
+    this.finish(closedError("event consumer stalled"));
+    this.#onStall();
   }
 
   #next(): Promise<IteratorResult<Event>> {

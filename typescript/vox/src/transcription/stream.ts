@@ -1,11 +1,14 @@
+import type { WaitOptions } from "../await-event.js";
 import type { DuplexCall } from "../duplex.js";
-import { protocolError } from "../errors.js";
+import { rejectedError } from "../errors.js";
 import type { EventStream } from "../event-stream.js";
 import { openWithHandshake } from "../open-stream.js";
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
-import { decodeOptionalSpeechContext, decodeSegment, decodeWord } from "../wire/fields.js";
-import type { WireStreamInput, WireStreamOutput } from "../wire/messages.js";
+import { decodeOptionalSpeechContext } from "../speech-context.js";
+import { optionalField, requiredPayload } from "../wire/fields.js";
+import type { WireStreamInput, WireStreamOutput, WireStreamTranscript } from "../wire/messages.js";
+import { decodeSegment, decodeWord } from "./decode.js";
 import type { StreamConfig, TranscriptionEvent } from "./types.js";
 
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
@@ -77,30 +80,62 @@ export class TranscriptionInput {
 }
 
 /** An opened live transcription: audio in, events out. */
-export interface StreamingTranscription {
+export class StreamingTranscription {
+  /** Where audio is sent. */
   readonly input: TranscriptionInput;
-  /** The ordered events; iterable once; ends when Vox ends the stream. */
-  readonly events: AsyncIterable<TranscriptionEvent>;
-}
+  readonly #call: StreamCall;
+  readonly #events: EventStream<TranscriptionEvent>;
 
-function decodeOutput(output: WireStreamOutput): TranscriptionEvent {
-  switch (output.msg) {
-    case "speech_started":
-      return { type: "speech_started", ms: output.speech_started?.timestamp_ms ?? 0 };
-    case "speech_stopped":
-      return { type: "speech_stopped", ms: output.speech_stopped?.timestamp_ms ?? 0 };
-    case "error":
-      return { type: "error", message: output.error?.message ?? "" };
-    case "transcript":
-      return decodeTranscript(output);
-    default:
-      throw protocolError("Vox sent an unexpected stream message");
+  /**
+   * Wraps an opened stream. Use {@link streamTranscription} to open one.
+   *
+   * @param call - The opened duplex call.
+   * @param events - The stream its messages are pushed into.
+   */
+  constructor(call: StreamCall, events: EventStream<TranscriptionEvent>) {
+    this.input = new TranscriptionInput(call);
+    this.#call = call;
+    this.#events = events;
+  }
+
+  /**
+   * The ordered events. It can be iterated once; it ends when Vox ends the
+   * stream. When 4,096 events wait unconsumed the stream ends with `closed`.
+   *
+   * @returns The event stream.
+   */
+  events(): AsyncIterable<TranscriptionEvent> {
+    return this.#events;
+  }
+
+  /** Abandons the stream without waiting for Vox; the events end. Safe to call again. */
+  cancel(): void {
+    this.#call.cancel();
   }
 }
 
-function decodeTranscript(output: WireStreamOutput): TranscriptionEvent {
-  const transcript = output.transcript;
-  if (transcript === undefined) throw protocolError("Vox sent an empty transcript message");
+function decodeOutput(output: WireStreamOutput): TranscriptionEvent | undefined {
+  switch (output.msg) {
+    case "speech_started":
+      return {
+        type: "speech_started",
+        ms: requiredPayload(output.speech_started, "speech_started").timestamp_ms,
+      };
+    case "speech_stopped":
+      return {
+        type: "speech_stopped",
+        ms: requiredPayload(output.speech_stopped, "speech_stopped").timestamp_ms,
+      };
+    case "error":
+      return { type: "error", message: requiredPayload(output.error, "error").message };
+    case "transcript":
+      return decodeTranscript(requiredPayload(output.transcript, "transcript"));
+    default:
+      return undefined;
+  }
+}
+
+function decodeTranscript(transcript: WireStreamTranscript): TranscriptionEvent {
   if (transcript.is_partial) {
     return {
       type: "partial",
@@ -109,7 +144,6 @@ function decodeTranscript(output: WireStreamOutput): TranscriptionEvent {
       endMs: transcript.end_ms,
     };
   }
-  const speechContext = decodeOptionalSpeechContext(transcript.speech_context);
   return {
     type: "final",
     text: transcript.text,
@@ -118,18 +152,18 @@ function decodeTranscript(output: WireStreamOutput): TranscriptionEvent {
     audioDurationMs: transcript.audio_duration_ms,
     processingDurationMs: transcript.processing_duration_ms,
     model: transcript.model,
-    ...(transcript.eou_probability === undefined
-      ? {}
-      : { eouProbability: transcript.eou_probability }),
+    ...optionalField("eouProbability", transcript.eou_probability),
     words: transcript.words.map(decodeWord),
     segments: transcript.segments.map(decodeSegment),
-    ...(speechContext === undefined ? {} : { speechContext }),
+    ...optionalField("speechContext", decodeOptionalSpeechContext(transcript.speech_context)),
   };
 }
 
-function acceptReady(output: WireStreamOutput): true {
+function acceptReady(output: WireStreamOutput): true | undefined {
   if (output.msg === "ready") return true;
-  throw protocolError("Vox sent something other than ready before the stream was configured");
+  if (output.msg !== "error") return undefined;
+  const { message } = requiredPayload(output.error, "error");
+  throw rejectedError({ unknown: "stream_open_failed" }, message, false);
 }
 
 /**
@@ -138,15 +172,15 @@ function acceptReady(output: WireStreamOutput): true {
  *
  * @param transport - The Vox channel.
  * @param config - Stream settings; omitted fields keep Vox's defaults.
- * @param timeoutMs - How long to wait for `ready`.
+ * @param options - `timeoutMs`: how long to wait for `ready` (default 10000).
  * @returns The input and the events.
  * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout` ("stream ready"),
- *   `closed` or `protocol`.
+ *   `closed`, or `rejected` when Vox cannot open the stream (for example an unknown model).
  */
 export async function streamTranscription(
   transport: Transport,
   config: StreamConfig,
-  timeoutMs: number = DEFAULT_READY_TIMEOUT_MS,
+  options: WaitOptions = {},
 ): Promise<StreamingTranscription> {
   const opened = await openWithHandshake(transport, {
     method: methods.streamTranscribe,
@@ -165,8 +199,7 @@ export async function streamTranscription(
     },
     accept: acceptReady,
     decode: decodeOutput,
-    wait: { timeoutMs, what: "stream ready" },
+    wait: { timeoutMs: options.timeoutMs ?? DEFAULT_READY_TIMEOUT_MS, what: "stream ready" },
   });
-  const events: EventStream<TranscriptionEvent> = opened.events;
-  return { input: new TranscriptionInput(opened.call), events };
+  return new StreamingTranscription(opened.call, opened.events);
 }

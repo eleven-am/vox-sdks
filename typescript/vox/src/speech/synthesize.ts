@@ -4,6 +4,7 @@ import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
 import { float32ToPcm16 } from "./pcm.js";
 import type { AudioChunk, SynthesizedAudio, SynthesizeOptions } from "./types.js";
+import { optionalField } from "../wire/fields.js";
 
 /**
  * Synthesizes speech with `SynthesisService.Synthesize`.
@@ -29,7 +30,7 @@ export async function* synthesize(
     voice: options.voice ?? "",
     speed: options.speed ?? 0,
     language: options.language ?? "",
-    ...(options.params === undefined ? {} : { params: jsonToStruct(options.params) }),
+    ...optionalField("params", options.params && jsonToStruct(options.params)),
   };
   for await (const chunk of transport.serverStream(methods.synthesize, request)) {
     yield {

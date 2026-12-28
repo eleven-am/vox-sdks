@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { awaitEvent } from "../await-event.js";
-import { protocolError } from "../errors.js";
-import type { Observable } from "../event-stream.js";
+import { awaitEvent, type WaitOptions } from "../await-event.js";
+import type { Drainable } from "../duplex.js";
+import type { EventObserver, EventStream, Observable, Unsubscribe } from "../event-stream.js";
 import type {
   ConversationCommand,
   ResponseOutputOptions,
@@ -11,6 +11,9 @@ import type {
 import type { ConversationEvent, ErrorCode, ResponseOutput } from "./events.js";
 
 const DEFAULT_START_TIMEOUT_MS = 10_000;
+
+/** How long closing a call waits for Vox to end the stream before cancelling it. */
+const CLOSE_TIMEOUT_MS = 5_000;
 
 /** Vox accepted the response start. */
 export interface ResponseAccepted {
@@ -33,11 +36,10 @@ export interface ResponseRejected {
 export type ResponseStartOutcome = ResponseAccepted | ResponseRejected;
 
 /** Options for {@link ConversationApi.speakText}. */
-export interface SpeakOptions {
+export interface SpeakOptions extends WaitOptions {
   readonly generationId?: string;
   readonly allowInterruptions?: boolean;
   readonly output?: ResponseOutputOptions;
-  readonly timeoutMs?: number;
 }
 
 function outcomeFor(
@@ -56,15 +58,64 @@ function outcomeFor(
 }
 
 /**
- * The conversation commands and response helpers shared by the PCM call and the
- * WebRTC call. Subclasses supply the transport.
+ * The conversation commands, events and response helpers shared by the PCM call
+ * and the WebRTC call. Subclasses supply the transport.
  */
-export abstract class ConversationApi {
+export abstract class ConversationApi<Event extends { readonly type: string }> {
+  readonly #stream: EventStream<Event>;
+  readonly #ending: Drainable;
+
+  /**
+   * Wraps an opened call.
+   *
+   * @param stream - The events of the call.
+   * @param ending - The call, for half-closing and waiting on it.
+   */
+  protected constructor(stream: EventStream<Event>, ending: Drainable) {
+    this.#stream = stream;
+    this.#ending = ending;
+  }
+
   /** Sends one command; rejects with `closed` once the call has ended. */
   protected abstract send(command: ConversationCommand): Promise<void>;
 
   /** The conversation events of this call, for correlating command answers. */
   protected abstract conversationEvents(): Observable<ConversationEvent>;
+
+  /**
+   * The ordered events of the call. It can be iterated once; it ends when the
+   * stream ends and rejects with the failure if the stream failed. Events
+   * buffer until consumed, and when 4,096 are waiting the call ends and the
+   * iteration rejects with `closed` ("event consumer stalled"), so a caller that
+   * uses only {@link ConversationApi.observe} must still drain this.
+   *
+   * @returns The event stream.
+   */
+  events(): AsyncIterable<Event> {
+    return this.#stream;
+  }
+
+  /**
+   * Observes events without consuming them, alongside {@link ConversationApi.events}.
+   * An observer must not throw; an exception it throws is rethrown as an uncaught
+   * exception and does not affect the call.
+   *
+   * @param observer - Receives each event synchronously and the end of the stream.
+   * @returns A function that stops the observation.
+   */
+  observe(observer: EventObserver<Event>): Unsubscribe {
+    return this.#stream.observe(observer);
+  }
+
+  /**
+   * Ends the call: half-closes it, waits up to 5 seconds for Vox to end the
+   * stream, then cancels it. Calling it again, or after the call ended, is safe.
+   *
+   * @returns Resolves when the stream has ended.
+   */
+  protected endCall(): Promise<void> {
+    return this.#ending.drain(CLOSE_TIMEOUT_MS);
+  }
 
   /**
    * Applies session settings.
@@ -129,18 +180,22 @@ export abstract class ConversationApi {
    * generation ID. A rejection is returned as a value, not thrown.
    *
    * @param start - The response to start; a UUID v4 generation ID is made when none is given.
-   * @param timeoutMs - How long to wait for the answer.
+   * @param options - `timeoutMs`: how long to wait for the answer (default 10000).
    * @returns Accepted with the response ID and effective output, or Rejected with Vox's error.
-   * @throws {VoxError} `timeout` ("response start") when neither event arrives in time; `closed` when the call ends first.
+   * @throws {VoxError} `timeout` ("response start", carrying `generationId` so the caller can
+   *   cancel it) when neither event arrives in time; `closed` when the call ends first.
+   * @throws {TypeError} When `start.generationId` is the empty string.
    */
   async startResponseAndWait(
     start: ResponseStart,
-    timeoutMs: number = DEFAULT_START_TIMEOUT_MS,
+    options: WaitOptions = {},
   ): Promise<ResponseStartOutcome> {
+    if (start.generationId === "") throw new TypeError("generationId must not be empty");
     const generationId = start.generationId ?? randomUUID();
     const wait = awaitEvent(this.conversationEvents(), (event) => outcomeFor(generationId, event), {
-      timeoutMs,
+      timeoutMs: options.timeoutMs ?? DEFAULT_START_TIMEOUT_MS,
       what: "response start",
+      generationId,
     });
     try {
       await this.startResponse({ ...start, generationId });
@@ -148,48 +203,43 @@ export abstract class ConversationApi {
       wait.dispose();
       throw failure;
     }
-    return wait.outcome;
+    return wait.outcome();
   }
 
   /**
    * Atomically replaces the active response with a new one, then waits as
-   * {@link startResponseAndWait} does.
+   * {@link ConversationApi.startResponseAndWait} does.
    *
    * @param oldGeneration - The exact active generation to supersede.
    * @param start - The replacement response.
-   * @param timeoutMs - How long to wait for the answer.
+   * @param options - As {@link ConversationApi.startResponseAndWait}.
    * @returns Accepted or Rejected.
-   * @throws {VoxError} `timeout` or `closed`, as {@link startResponseAndWait}.
+   * @throws {VoxError} `timeout` or `closed`, as {@link ConversationApi.startResponseAndWait}.
    */
   supersedeResponseAndWait(
     oldGeneration: string,
     start: ResponseStart,
-    timeoutMs: number = DEFAULT_START_TIMEOUT_MS,
+    options: WaitOptions = {},
   ): Promise<ResponseStartOutcome> {
-    return this.startResponseAndWait(
-      { ...start, supersedesGenerationId: oldGeneration },
-      timeoutMs,
-    );
+    return this.startResponseAndWait({ ...start, supersedesGenerationId: oldGeneration }, options);
   }
 
   /**
    * Speaks a complete text: starts a response, waits for acceptance, sends the
-   * text as one delta and commits.
+   * text as one delta and commits. A rejection is returned, never thrown.
    *
    * @param text - The text to speak.
    * @param options - Output selection, interruption policy, generation ID and wait timeout.
-   * @returns The generation ID of the response.
-   * @throws {VoxError} `protocol` when Vox rejects the start; `timeout` or `closed` as {@link startResponseAndWait}.
+   * @returns Accepted, after the delta and the commit were sent, or Rejected with Vox's error.
+   * @throws {VoxError} `timeout` or `closed`, as {@link ConversationApi.startResponseAndWait}.
    */
-  async speakText(text: string, options: SpeakOptions = {}): Promise<string> {
+  async speakText(text: string, options: SpeakOptions = {}): Promise<ResponseStartOutcome> {
     const { timeoutMs, ...start } = options;
-    const outcome = await this.startResponseAndWait(start, timeoutMs);
-    if (outcome.kind === "rejected") {
-      const code = typeof outcome.code === "string" ? outcome.code : outcome.code.unknown;
-      throw protocolError(`Vox rejected the response (${code}): ${outcome.message}`);
+    const outcome = await this.startResponseAndWait(start, { timeoutMs });
+    if (outcome.kind === "accepted") {
+      await this.appendText(text, outcome.generationId);
+      await this.commit(outcome.generationId);
     }
-    await this.appendText(text, outcome.generationId);
-    await this.commit(outcome.generationId);
-    return outcome.generationId;
+    return outcome;
   }
 }

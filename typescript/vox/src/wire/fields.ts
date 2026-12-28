@@ -1,9 +1,5 @@
-import type { UnknownValue } from "../conversation/events.js";
 import { protocolError } from "../errors.js";
 import { structToJson, type JsonObject, type WireStruct } from "../json.js";
-import { decodeSpeechContext, type SpeechContext } from "../speech-context.js";
-import type { Segment, Word } from "../transcription/types.js";
-import type { WireSegment, WireWord } from "./messages.js";
 
 /**
  * Reads a 64-bit integer field that the decoder delivers as a string.
@@ -32,53 +28,17 @@ export function presentString(value: string): string | undefined {
 }
 
 /**
- * Classifies a string against a fixed set, keeping unrecognised values.
+ * Builds an object carrying one field only when it has a value.
  *
- * @param known - The values this SDK version recognises.
- * @param value - The string Vox sent.
- * @returns The value when recognised, otherwise `{ unknown: value }`.
+ * @param name - The field name.
+ * @param value - The value, or undefined to omit the field.
+ * @returns `{ [name]: value }`, or an empty object.
  */
-export function knownOrUnknown<Known extends string>(
-  known: readonly Known[],
-  value: string,
-): Known | UnknownValue {
-  return (known as readonly string[]).includes(value) ? (value as Known) : { unknown: value };
-}
-
-/**
- * Decodes a word timestamp.
- *
- * @param word - The decoded wire word.
- * @returns The public word.
- */
-export function decodeWord(word: WireWord): Word {
-  const decoded = { word: word.word, startMs: word.start_ms, endMs: word.end_ms };
-  return word.confidence === undefined ? decoded : { ...decoded, confidence: word.confidence };
-}
-
-/**
- * Decodes a transcript segment.
- *
- * @param segment - The decoded wire segment.
- * @returns The public segment.
- */
-export function decodeSegment(segment: WireSegment): Segment {
-  return {
-    text: segment.text,
-    startMs: segment.start_ms,
-    endMs: segment.end_ms,
-    words: segment.words.map(decodeWord),
-  };
-}
-
-/**
- * Decodes an optional speech-context struct.
- *
- * @param struct - The decoded struct, or null when absent.
- * @returns The typed context, or undefined when absent or not schema version 2.
- */
-export function decodeOptionalSpeechContext(struct: WireStruct | null): SpeechContext | undefined {
-  return struct === null ? undefined : decodeSpeechContext(structToJson(struct));
+export function optionalField<Name extends string, Value>(
+  name: Name,
+  value: Value | undefined,
+): { [Key in Name]?: Value } {
+  return value === undefined ? {} : ({ [name]: value } as { [Key in Name]?: Value });
 }
 
 /**
@@ -92,11 +52,19 @@ export function decodeParams(struct: WireStruct | null | undefined): JsonObject 
 }
 
 /**
- * Renders a classified value as its wire string.
+ * Reads the payload of a oneof member that the message says is set.
  *
- * @param value - A known literal or an {@link UnknownValue}.
- * @returns The string Vox sent.
+ * @param payload - The member's decoded payload.
+ * @param member - The member name, for the error message.
+ * @returns The payload.
+ * @throws {VoxError} `protocol` when the payload is absent.
  */
-export function valueText(value: string | UnknownValue): string {
-  return typeof value === "string" ? value : value.unknown;
+export function requiredPayload<Payload>(
+  payload: Payload | null | undefined,
+  member: string,
+): Payload {
+  if (payload === undefined || payload === null) {
+    throw protocolError(`Vox set ${member} without a payload`);
+  }
+  return payload;
 }

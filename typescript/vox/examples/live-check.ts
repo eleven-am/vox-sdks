@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { env, exit } from "node:process";
-import { Client, isVoxError, type Conversation, type ConversationEvent } from "../src/index.js";
+import {
+  Client,
+  isVoxError,
+  type Conversation,
+  type ConversationEvent,
+  type TokenSource,
+} from "../src/index.js";
 import { isisTokenSource } from "./isis-token.js";
 import { wavFromPcm16 } from "./wav.js";
 
@@ -56,17 +62,29 @@ async function paced(conversation: Conversation, pieces: Uint8Array[]): Promise<
   }
 }
 
+function withDeadline<Value>(wait: Promise<Value>, what: string): Promise<Value> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`no ${what} within ${EVENT_TIMEOUT_MS} ms`)),
+      EVENT_TIMEOUT_MS,
+    );
+  });
+  return Promise.race([wait, expired]).finally(() => clearTimeout(timer));
+}
+
 async function nextOfType<Type extends ConversationEvent["type"]>(
   events: AsyncIterator<ConversationEvent>,
   type: Type,
 ): Promise<Extract<ConversationEvent, { type: Type }>> {
-  const deadline = Date.now() + EVENT_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const next = await events.next();
-    if (next.done) throw new Error(`stream ended before ${type}`);
-    if (next.value.type === type) return next.value as Extract<ConversationEvent, { type: Type }>;
-  }
-  throw new Error(`no ${type} within ${EVENT_TIMEOUT_MS} ms`);
+  const search = async (): Promise<Extract<ConversationEvent, { type: Type }>> => {
+    for (;;) {
+      const next = await events.next();
+      if (next.done) throw new Error(`stream ended before ${type}`);
+      if (next.value.type === type) return next.value as Extract<ConversationEvent, { type: Type }>;
+    }
+  };
+  return withDeadline(search(), type);
 }
 
 async function pcmCall(client: Client, audio: Synthesized): Promise<string> {
@@ -79,7 +97,8 @@ async function pcmCall(client: Client, audio: Synthesized): Promise<string> {
       frames(new Uint8Array(((audio.sampleRate * SILENCE_MS) / 1000) * 2), audio.sampleRate),
     );
     const done = await nextOfType(events, "transcript_done");
-    await conversation.speakText("Thanks, the check works.");
+    const spoken = await conversation.speakText("Thanks, the check works.");
+    if (spoken.kind === "rejected") throw new Error(`Vox rejected the reply: ${spoken.message}`);
     await nextOfType(events, "response_done");
     return `transcript "${done.transcript}"`;
   } finally {
@@ -88,10 +107,11 @@ async function pcmCall(client: Client, audio: Synthesized): Promise<string> {
 }
 
 async function streamCall(client: Client, audio: Synthesized): Promise<string> {
-  const { input, events } = await client.streamTranscription({ sampleRate: audio.sampleRate });
+  const stream = await client.streamTranscription({ sampleRate: audio.sampleRate });
+  const { input } = stream;
   for (const piece of frames(audio.pcm16, audio.sampleRate)) await input.sendPcm(piece);
   await input.finish();
-  for await (const event of events) {
+  for await (const event of stream.events()) {
     if (event.type === "final") return `final "${event.text}"`;
     if (event.type === "error") throw new Error(event.message);
   }
@@ -116,11 +136,18 @@ async function cloneVoice(client: Client, audio: Synthesized): Promise<string> {
   return `created and deleted ${created.voice.id}`;
 }
 
+function tokenSourceFromEnvironment(): TokenSource | undefined {
+  try {
+    return isisTokenSource(requireEnv("VOX_LIVE_CLIENT_ID"), requireEnv("VOX_LIVE_CLIENT_SECRET"));
+  } catch (failure) {
+    console.log(`FAIL configuration: ${describeFailure(failure)}`);
+    return undefined;
+  }
+}
+
 async function main(): Promise<void> {
-  const tokenSource = isisTokenSource(
-    requireEnv("VOX_LIVE_CLIENT_ID"),
-    requireEnv("VOX_LIVE_CLIENT_SECRET"),
-  );
+  const tokenSource = tokenSourceFromEnvironment();
+  if (tokenSource === undefined) exit(1);
   const client = new Client({ endpoint: ENDPOINT, tokenSource });
   const report = new Report();
   let audio: Synthesized | undefined;

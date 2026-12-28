@@ -19,12 +19,23 @@ export interface DuplexHandlers<Incoming> {
   end(failure: VoxError | undefined): void;
 }
 
+/** A call that can be half-closed and waited on until the server ends it. */
+export interface Drainable {
+  /**
+   * Half-closes and waits for the server to end the call, cancelling it after `timeoutMs`.
+   *
+   * @param timeoutMs - The longest to wait for the server before cancelling.
+   * @returns Resolves when the call has ended.
+   */
+  drain(timeoutMs: number): Promise<void>;
+}
+
 /**
  * A bidirectional gRPC call with typed writes and one ordered end notification.
  *
  * Writes after the call ended or was half-closed reject with `closed`.
  */
-export class DuplexCall<Outgoing, Incoming> {
+export class DuplexCall<Outgoing, Incoming> implements Drainable {
   readonly #stream: ClientDuplexStream<Outgoing, Incoming>;
   readonly #handlers: DuplexHandlers<Incoming>;
   readonly #settled: Promise<void>;
@@ -73,13 +84,6 @@ export class DuplexCall<Outgoing, Incoming> {
     this.#stream.end();
   }
 
-  /**
-   * Half-closes and waits for the server to end the call. If it has not ended
-   * after `timeoutMs`, the call is cancelled.
-   *
-   * @param timeoutMs - The longest to wait for the server before cancelling.
-   * @returns Resolves when the call has ended.
-   */
   async drain(timeoutMs: number): Promise<void> {
     this.halfClose();
     const timer = setTimeout(() => this.cancel(), timeoutMs);

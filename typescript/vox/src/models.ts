@@ -1,6 +1,7 @@
 import { methods } from "./rpc.js";
 import type { Transport } from "./transport.js";
 import { longToNumber } from "./wire/fields.js";
+import { optionalField } from "./wire/fields.js";
 
 /** Vox's health report. */
 export interface Health {
@@ -44,7 +45,7 @@ export async function health(transport: Transport): Promise<Health> {
   const response = await transport.unary(methods.health, {});
   return {
     status: response.status,
-    ...(response.detail === undefined ? {} : { detail: response.detail }),
+    ...optionalField("detail", response.detail),
   };
 }
 

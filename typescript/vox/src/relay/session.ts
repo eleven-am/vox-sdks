@@ -4,7 +4,9 @@ import type { JsonObject } from "../json.js";
 import type { RtcBootstrap } from "../rtc/bootstrap.js";
 import type { RtcCall } from "../rtc/call.js";
 import type { RtcEvent } from "../rtc/events.js";
+import { optionalField } from "../wire/fields.js";
 import {
+  CloseCode,
   encodeFrame,
   parseBrowserMessage,
   RelayCommandError,
@@ -14,22 +16,20 @@ import {
 } from "./browser-protocol.js";
 import { toBrowserFrame } from "./server-events.js";
 
-/** What a relay hook is told about a browser session. */
-export interface RelaySessionContext {
-  /** The HTTP upgrade request the browser connected with; authenticate the user from it. */
+/** What a relay hook is told about a browser session that has ended. */
+export interface RelayClosedContext {
+  /** The HTTP upgrade request the browser connected with. */
   readonly request: IncomingMessage;
-  /** The attached control stream. Configure the conversation and drive responses with it. */
+  /** The control stream, already closed. */
   readonly call: RtcCall;
-}
-
-/** A {@link RelaySessionContext} with the reason the session ended. */
-export interface RelayClosedContext extends RelaySessionContext {
+  /** Why the session ended. */
   readonly reason: string;
 }
 
 /** The hooks a session reports to; supplied by the relay. */
 export interface RelaySessionHooks {
-  readonly onSessionCreated?: ((context: RelaySessionContext) => void | Promise<void>) | undefined;
+  readonly onSession?:
+    ((request: IncomingMessage, call: RtcCall) => void | Promise<void>) | undefined;
   readonly onSessionClosed?: ((context: RelayClosedContext) => void | Promise<void>) | undefined;
   readonly report: (error: unknown) => void;
   readonly released: (session: RelaySession) => void;
@@ -44,6 +44,10 @@ export interface BrowserConnection {
 const MAX_CLOSE_REASON_BYTES = 120;
 const GENERATED_OFFER_REQUIRES_GENERATION =
   "rtc.ice_candidate requires generation for a generated RTC negotiation";
+const HOOK_FAILED_REASON = "session_hook_failed";
+
+type Phase =
+  { readonly kind: "starting"; readonly setup: Promise<unknown> } | { readonly kind: "ready" };
 
 function closeReason(reason: string): string {
   const encoded = Buffer.from(reason, "utf8");
@@ -64,18 +68,17 @@ function describeFailure(failure: unknown): string {
 /**
  * One browser's session: creates nothing itself, but relays between the
  * browser's WebSocket (the unchanged `@eleven-am/vox-rtc-client` protocol) and
- * the attached Vox control stream.
+ * the attached Vox control stream. It consumes the call's `events()`, so the
+ * application observes the call with `call.observe` instead.
  */
 export class RelaySession {
   readonly #connection: BrowserConnection;
   readonly #call: RtcCall;
   readonly #bootstrap: RtcBootstrap;
   readonly #hooks: RelaySessionHooks;
-  #stopObserving: (() => void) | undefined;
+  #phase: Phase = { kind: "ready" };
   #pendingOfferId: string | undefined;
   #generatedOffer = false;
-  #setupPending = false;
-  #deferredReason: string | undefined;
   #closing: Promise<void> | undefined;
 
   /**
@@ -99,65 +102,79 @@ export class RelaySession {
   }
 
   /**
-   * Starts relaying, runs the creation hook and tells the browser it is ready.
-   * A close requested meanwhile runs after the hook returns.
+   * Starts relaying, runs the session hook (or sends Vox's default
+   * `session_update` when there is none) and tells the browser it is ready. A
+   * close requested meanwhile runs after the hook returns.
    *
    * @returns Resolves when the session is ready or has been closed.
    */
   async start(): Promise<void> {
-    this.#setupPending = true;
-    this.#stopObserving = this.#call.observe({
-      event: (event) => this.#forward(event),
-      end: (failure) => {
-        const reason = failure ? "control_stream_failed" : "control_stream_ended";
-        void this.close(reason);
-      },
-    });
+    const setup = Promise.resolve().then(() => this.#runHook());
+    this.#phase = { kind: "starting", setup };
+    void this.#pump();
     this.#connection.socket.on("message", (raw) => void this.#onMessage(raw));
-    try {
-      await this.#hooks.onSessionCreated?.(this.#context());
-    } catch (failure) {
-      this.#setupPending = false;
-      this.#deferredReason = undefined;
+    const failure = await setup;
+    this.#phase = { kind: "ready" };
+    if (failure !== undefined) {
       this.#send("gateway.error", { message: describeFailure(failure) });
-      await this.close("session_created_hook_failed", 1011);
+      await this.close(HOOK_FAILED_REASON, CloseCode.internalError);
       return;
     }
-    this.#setupPending = false;
-    if (this.#deferredReason !== undefined) {
-      await this.close(this.#deferredReason);
-      return;
+    if (this.#closing === undefined) {
+      this.#send("gateway.ready", { session: this.#sessionPayload() });
     }
-    this.#send("gateway.ready", { session: this.#sessionPayload() });
   }
 
   /**
    * Ends the session once: closes the Vox call, runs the closed hook and closes
    * the browser socket. Repeated calls return the same promise. A close
-   * requested while the creation hook runs is deferred until it returns.
+   * requested while the session hook runs waits for the hook to return and then
+   * runs, so the promise settles only once the session is closed.
    *
    * @param reason - Why the session ends.
    * @param socketCode - The WebSocket close code for the browser.
    * @returns Resolves when the session is closed. Never rejects.
    */
-  close(reason: string, socketCode = 1000): Promise<void> {
-    if (this.#setupPending) {
-      this.#deferredReason ??= reason;
-      return Promise.resolve();
-    }
-    this.#closing ??= this.#runClose(reason, socketCode);
+  close(reason: string, socketCode: number = CloseCode.normal): Promise<void> {
+    if (this.#closing !== undefined) return this.#closing;
+    const afterSetup = this.#phase.kind === "starting" ? this.#phase.setup : Promise.resolve();
+    this.#closing = afterSetup.then(() => this.#runClose(reason, socketCode));
     return this.#closing;
   }
 
+  async #runHook(): Promise<unknown> {
+    const { request } = this.#connection;
+    try {
+      if (this.#hooks.onSession === undefined) await this.#call.configure({});
+      else await this.#hooks.onSession(request, this.#call);
+      return undefined;
+    } catch (failure) {
+      return failure ?? new Error("the session hook failed");
+    }
+  }
+
+  async #pump(): Promise<void> {
+    try {
+      for await (const event of this.#call.events()) this.#forward(event);
+      await this.close("control_stream_ended");
+    } catch (failure) {
+      this.#hooks.report(failure);
+      await this.close("control_stream_failed");
+    }
+  }
+
   async #runClose(reason: string, socketCode: number): Promise<void> {
-    this.#stopObserving?.();
     try {
       await this.#call.close(reason);
     } catch (failure) {
       this.#hooks.report(failure);
     }
     try {
-      await this.#hooks.onSessionClosed?.({ ...this.#context(), reason });
+      await this.#hooks.onSessionClosed?.({
+        request: this.#connection.request,
+        call: this.#call,
+        reason,
+      });
     } catch (failure) {
       this.#hooks.report(failure);
     }
@@ -168,10 +185,6 @@ export class RelaySession {
     this.#hooks.released(this);
   }
 
-  #context(): RelaySessionContext {
-    return { request: this.#connection.request, call: this.#call };
-  }
-
   #sessionPayload(): JsonObject {
     const { sessionId, expiresAt, attachTtlSeconds, iceServers } = this.#bootstrap;
     return {
@@ -180,8 +193,8 @@ export class RelaySession {
       attachTtlSeconds,
       iceServers: iceServers.map((server) => ({
         urls: [...server.urls],
-        ...(server.username === undefined ? {} : { username: server.username }),
-        ...(server.credential === undefined ? {} : { credential: server.credential }),
+        ...optionalField("username", server.username),
+        ...optionalField("credential", server.credential),
       })),
     };
   }

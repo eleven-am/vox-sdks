@@ -20,7 +20,7 @@ test("endpoints resolve to a gRPC target, TLS flag and loopback flag", () => {
     expectEqual("parseEndpoint", endpoint, parseEndpoint(endpoint), want);
 });
 
-test("malformed endpoints are rejected with protocol errors", () => {
+test("malformed endpoints are rejected with a TypeError", () => {
   for (const endpoint of [
     "vox.example.test",
     "ftp://vox.example.test",
@@ -29,12 +29,12 @@ test("malformed endpoints are rejected with protocol errors", () => {
     "https://vox.example.test?x=1",
     "",
   ]) {
-    let kind = "no error";
+    let name = "no error";
     try {
       parseEndpoint(endpoint);
     } catch (failure) {
-      kind = (failure as { kind?: string }).kind ?? String(failure);
+      name = failure instanceof Error ? failure.name : String(failure);
     }
-    expectEqual("parseEndpoint error", endpoint, kind, "protocol");
+    expectEqual("parseEndpoint error", endpoint, name, "TypeError");
   }
 });

@@ -1,7 +1,9 @@
 import { protocolError } from "../errors.js";
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
-import { decodeOptionalSpeechContext, decodeSegment } from "../wire/fields.js";
+import { decodeOptionalSpeechContext } from "../speech-context.js";
+import { optionalField } from "../wire/fields.js";
+import { decodeSegment } from "./decode.js";
 import type { TranscribeOptions, Transcript } from "./types.js";
 
 const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
@@ -42,6 +44,6 @@ export async function transcribe(
     durationMs: wire.duration_ms,
     processingMs: wire.processing_ms,
     segments: wire.segments.map(decodeSegment),
-    ...(speechContext === undefined ? {} : { speechContext }),
+    ...optionalField("speechContext", speechContext),
   };
 }

@@ -2,18 +2,13 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import type { Client } from "../client.js";
-import {
-  RelaySession,
-  type RelayClosedContext,
-  type RelaySessionContext,
-  type RelaySessionHooks,
-} from "./session.js";
+import { CloseCode } from "./browser-protocol.js";
+import { RelaySession, type RelayClosedContext, type RelaySessionHooks } from "./session.js";
+import type { RtcCall } from "../rtc/call.js";
 
 const DEFAULT_RELAY_PATH = "/api/vox/rtc";
 
 const DEFAULT_KEEP_ALIVE_MS = 30_000;
-const SETUP_FAILED_CODE = 1011;
-const SERVICE_RESTART_CODE = 1001;
 
 /** Configures a browser relay. */
 export interface RelayOptions {
@@ -25,11 +20,13 @@ export interface RelayOptions {
   readonly browserEvents?: boolean;
   /**
    * Called once the control stream is attached and before the browser is told
-   * the session is ready. Authenticate the user from `context.request`, then
-   * configure the conversation and drive responses with `context.call`. If it
-   * throws, the browser gets `gateway.error` and the session is closed.
+   * the session is ready. Authenticate the user from `request` and refuse by
+   * throwing: the browser then gets `gateway.error` and the session is closed.
+   * Otherwise configure the conversation and drive responses with `call`. When
+   * no hook is set, the relay sends a `session_update` with Vox's defaults first.
+   * The relay consumes `call.events()`; watch the call with `call.observe`.
    */
-  readonly onSessionCreated?: (context: RelaySessionContext) => void | Promise<void>;
+  readonly onSession?: (request: IncomingMessage, call: RtcCall) => void | Promise<void>;
   /** Called once when a session ends, with the reason. */
   readonly onSessionClosed?: (context: RelayClosedContext) => void | Promise<void>;
   /** Receives failures that have no other caller, such as a setup failure or a hook that threw. It must not throw. */
@@ -100,7 +97,7 @@ function startKeepAlive(socket: WebSocket, intervalMs: number): () => void {
 function validatedInterval(value: number | undefined): number {
   if (value === undefined) return DEFAULT_KEEP_ALIVE_MS;
   if (!Number.isFinite(value) || value <= 0) {
-    throw new Error("keepAliveIntervalMs must be a positive finite number");
+    throw new RangeError("keepAliveIntervalMs must be a positive finite number");
   }
   return value;
 }
@@ -153,12 +150,9 @@ class NodeRelay implements Relay {
 
   async #closeAll(reason: string): Promise<void> {
     await Promise.all(
-      [...this.#active].map((session) => session.close(reason, SERVICE_RESTART_CODE)),
+      [...this.#active].map((session) => session.close(reason, CloseCode.goingAway)),
     );
     await Promise.allSettled([...this.#opening]);
-    await Promise.all(
-      [...this.#active].map((session) => session.close(reason, SERVICE_RESTART_CODE)),
-    );
   }
 
   async #open(browser: WebSocket, request: IncomingMessage): Promise<void> {
@@ -178,7 +172,7 @@ class NodeRelay implements Relay {
       live.session = new RelaySession({ socket: browser, request }, call, bootstrap, this.#hooks());
     } catch (failure) {
       this.#report(failure);
-      browser.close(SETUP_FAILED_CODE, "RTC relay setup failed");
+      browser.close(CloseCode.internalError, "RTC relay setup failed");
       return;
     }
     const { session } = live;
@@ -186,12 +180,12 @@ class NodeRelay implements Relay {
     const terminal =
       this.#shutdownReason ?? (live.browserClosed ? "browser_disconnected" : undefined);
     if (terminal === undefined) await session.start();
-    else await session.close(terminal, SERVICE_RESTART_CODE);
+    else await session.close(terminal, CloseCode.goingAway);
   }
 
   #hooks(): RelaySessionHooks {
     return {
-      onSessionCreated: this.#options.onSessionCreated,
+      onSession: this.#options.onSession,
       onSessionClosed: this.#options.onSessionClosed,
       report: (failure) => this.#report(failure),
       released: (session) => this.#active.delete(session),
@@ -213,7 +207,7 @@ class NodeRelay implements Relay {
  *
  * @param options - The Vox client, path and hooks.
  * @returns The relay.
- * @throws {Error} When `keepAliveIntervalMs` is not a positive finite number.
+ * @throws {RangeError} When `keepAliveIntervalMs` is not a positive finite number.
  */
 export function createRelay(options: RelayOptions): Relay {
   return new NodeRelay(options);

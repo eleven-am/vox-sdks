@@ -4,7 +4,7 @@ import type { JsonObject, JsonValue } from "../json.js";
 import type { IceCandidate, RtcEvent } from "../rtc/events.js";
 import { encodeSpeechContext } from "../speech-context.js";
 import type { Word } from "../transcription/types.js";
-import { valueText } from "../wire/fields.js";
+import { valueText } from "../known-value.js";
 
 /** One frame for the browser client: an event type and its JSON payload. */
 export interface BrowserFrame {

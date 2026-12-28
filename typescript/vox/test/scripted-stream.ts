@@ -7,6 +7,7 @@ export class ScriptedStream {
   readonly received: WireMessage[] = [];
   #call: ServerDuplexStream<WireMessage, unknown> | undefined;
   #halfClosed = false;
+  #cancelled = false;
 
   constructor(
     fake: FakeVox,
@@ -19,6 +20,9 @@ export class ScriptedStream {
         this.received.push(message);
         onMessage(message, this);
       });
+      call.on("cancelled", () => {
+        this.#cancelled = true;
+      });
       call.on("end", () => {
         this.#halfClosed = true;
         call.end();
@@ -28,6 +32,10 @@ export class ScriptedStream {
 
   get halfClosed(): boolean {
     return this.#halfClosed;
+  }
+
+  get cancelled(): boolean {
+    return this.#cancelled;
   }
 
   send(message: object): void {

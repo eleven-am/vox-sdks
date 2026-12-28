@@ -1,4 +1,5 @@
 import type { TokenSource } from "./auth.js";
+import type { WaitOptions } from "./await-event.js";
 import { converse, type Conversation } from "./conversation/converse.js";
 import type { SessionConfig } from "./conversation/commands.js";
 import {
@@ -46,6 +47,11 @@ export interface ClientOptions {
    * environment variables.
    */
   readonly tokenSource?: TokenSource;
+  /**
+   * The deadline of every unary RPC, in milliseconds. Defaults to 120000; raise
+   * it for transcribing long recordings.
+   */
+  readonly requestTimeoutMs?: number;
 }
 
 /**
@@ -59,7 +65,8 @@ export class Client {
    * Creates a client. The channel connects lazily.
    *
    * @param options - The endpoint and token source.
-   * @throws {VoxError} `protocol` when the endpoint is malformed, or lacks a token source and is not loopback.
+   * @throws {TypeError} When the endpoint is malformed, or lacks a token source and is not loopback.
+   * @throws {RangeError} When `requestTimeoutMs` is not a positive finite number.
    */
   constructor(options: ClientOptions) {
     this.#transport = new Transport(options);
@@ -81,15 +88,16 @@ export class Client {
    * Opens a live transcription stream and waits for Vox to be ready.
    *
    * @param config - Stream settings.
-   * @param timeoutMs - How long to wait for `ready` (default 10000).
-   * @returns The input and the events.
-   * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout`, `closed` or `protocol`.
+   * @param options - `timeoutMs`: how long to wait for `ready` (default 10000).
+   * @returns The input, the events and a way to cancel.
+   * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout`, `closed` or
+   *   `rejected` when Vox cannot open the stream.
    */
   streamTranscription(
     config: StreamConfig = {},
-    timeoutMs?: number,
+    options?: WaitOptions,
   ): Promise<StreamingTranscription> {
-    return streamTranscription(this.#transport, config, timeoutMs);
+    return streamTranscription(this.#transport, config, options);
   }
 
   /**
@@ -190,12 +198,13 @@ export class Client {
    * Starts a PCM voice conversation and waits for `session_created`.
    *
    * @param config - Session settings.
-   * @param timeoutMs - How long to wait for `session_created` (default 5000).
+   * @param options - `timeoutMs`: how long to wait for `session_created` (default 5000).
    * @returns The conversation handle.
-   * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout`, `closed` or `protocol`.
+   * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout`, `closed`, or
+   *   `rejected` when Vox refuses the session settings (for example an unknown model).
    */
-  converse(config: SessionConfig = {}, timeoutMs?: number): Promise<Conversation> {
-    return converse(this.#transport, config, timeoutMs);
+  converse(config: SessionConfig = {}, options?: WaitOptions): Promise<Conversation> {
+    return converse(this.#transport, config, options);
   }
 
   /**
@@ -213,15 +222,18 @@ export class Client {
    * Attaches this caller's control stream to a session it created.
    *
    * @param sessionId - The session ID from {@link Client.createRtcSession}.
-   * @param timeoutMs - How long to wait for `attached` (default 10000).
+   * @param options - `timeoutMs`: how long to wait for `attached` (default 10000).
    * @returns The call handle.
-   * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout`, `closed` or `protocol`.
+   * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout`, `closed` or `rejected`.
    */
-  attachRtc(sessionId: string, timeoutMs?: number): Promise<RtcCall> {
-    return attachRtc(this.#transport, sessionId, timeoutMs);
+  attachRtc(sessionId: string, options?: WaitOptions): Promise<RtcCall> {
+    return attachRtc(this.#transport, sessionId, options);
   }
 
-  /** Closes the channel. Calls still open are cancelled. */
+  /**
+   * Cancels every open call, including conversations, RTC calls and streams, and
+   * closes the channel. Their events end, and every later call fails with `closed`.
+   */
   close(): void {
     this.#transport.close();
   }

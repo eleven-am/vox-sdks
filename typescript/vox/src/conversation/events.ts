@@ -1,54 +1,72 @@
 import type { JsonObject } from "../json.js";
+import type { UnknownValue } from "../known-value.js";
 import type { SpeechContext } from "../speech-context.js";
 import type { Word } from "../transcription/types.js";
 
-/** A value Vox sent that this SDK version does not know. */
-export interface UnknownValue {
-  readonly unknown: string;
-}
-
 /** The turn states Vox reports. */
-export type KnownTurnState =
-  "idle" | "listening" | "thinking" | "speaking" | "paused" | "interrupted";
+export const KNOWN_TURN_STATES = [
+  "idle",
+  "listening",
+  "thinking",
+  "speaking",
+  "paused",
+  "interrupted",
+] as const;
+
+/** One turn state this SDK version knows. */
+export type KnownTurnState = (typeof KNOWN_TURN_STATES)[number];
 
 /** A turn state; {@link UnknownValue} when Vox adds a state. */
 export type TurnState = KnownTurnState | UnknownValue;
 
 /** The stable error codes of conversation-events.md. */
-export type KnownErrorCode =
-  | "response_rejected_turn_state"
-  | "response_rejected_user_speech"
-  | "response_stale_generation"
-  | "response_already_active"
-  | "response_failed"
-  | "command_invalid"
-  | "command_failed"
-  | "session_failed";
+export const KNOWN_ERROR_CODES = [
+  "response_rejected_turn_state",
+  "response_rejected_user_speech",
+  "response_stale_generation",
+  "response_already_active",
+  "response_failed",
+  "command_invalid",
+  "command_failed",
+  "session_failed",
+] as const;
+
+/** One error code this SDK version knows. */
+export type KnownErrorCode = (typeof KNOWN_ERROR_CODES)[number];
 
 /** An error code; {@link UnknownValue} when Vox adds a code or sends none. */
 export type ErrorCode = KnownErrorCode | UnknownValue;
 
-/** The semantic end-of-utterance verdict. */
-export type EouDecision = "complete" | "incomplete" | UnknownValue;
+/** The semantic end-of-utterance verdicts. */
+export const KNOWN_EOU_DECISIONS = ["complete", "incomplete"] as const;
+
+/** The semantic end-of-utterance verdict; {@link UnknownValue} when Vox adds one. */
+export type EouDecision = (typeof KNOWN_EOU_DECISIONS)[number] | UnknownValue;
 
 /** What Vox does with the verdict. */
-export type EouAction = "commit" | "wait" | UnknownValue;
+export const KNOWN_EOU_ACTIONS = ["commit", "wait"] as const;
+
+/** What Vox does with the verdict; {@link UnknownValue} when Vox adds an action. */
+export type EouAction = (typeof KNOWN_EOU_ACTIONS)[number] | UnknownValue;
 
 /** How much of a cancelled response was proven spoken. */
-export type PartialStatus =
-  | "not_needed"
-  | "matched"
-  | "partial_omitted"
-  | "resolver_failed"
-  | "playout_unavailable"
-  | UnknownValue;
+export const KNOWN_PARTIAL_STATUSES = [
+  "not_needed",
+  "matched",
+  "partial_omitted",
+  "resolver_failed",
+  "playout_unavailable",
+] as const;
+
+/** How much of a cancelled response was proven spoken; {@link UnknownValue} when Vox adds one. */
+export type PartialStatus = (typeof KNOWN_PARTIAL_STATUSES)[number] | UnknownValue;
 
 /** The effective output Vox resolved for a response. */
 export interface ResponseOutput {
-  readonly model: string;
+  readonly model?: string;
   readonly voice?: string;
-  readonly language: string;
-  readonly speed: number;
+  readonly language?: string;
+  readonly speed?: number;
   readonly params: JsonObject;
 }
 

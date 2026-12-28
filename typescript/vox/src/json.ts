@@ -1,3 +1,5 @@
+import { protocolError } from "./errors.js";
+
 /** Any value representable in JSON. */
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
 
@@ -22,20 +24,27 @@ export interface WireStruct {
   fields?: Record<string, WireValue>;
 }
 
+function requiredMember<Member>(member: Member | undefined, name: string): Member {
+  if (member === undefined) throw protocolError(`a protobuf Value is missing its ${name}`);
+  return member;
+}
+
 function valueToJson(value: WireValue): JsonValue {
   switch (value.kind) {
-    case "numberValue":
-      return value.numberValue ?? 0;
-    case "stringValue":
-      return value.stringValue ?? "";
-    case "boolValue":
-      return value.boolValue ?? false;
-    case "structValue":
-      return value.structValue ? structToJson(value.structValue) : {};
-    case "listValue":
-      return (value.listValue?.values ?? []).map(valueToJson);
-    default:
+    case "nullValue":
       return null;
+    case "numberValue":
+      return requiredMember(value.numberValue, "number_value");
+    case "stringValue":
+      return requiredMember(value.stringValue, "string_value");
+    case "boolValue":
+      return requiredMember(value.boolValue, "bool_value");
+    case "structValue":
+      return structToJson(requiredMember(value.structValue, "struct_value") ?? {});
+    case "listValue":
+      return (requiredMember(value.listValue, "list_value")?.values ?? []).map(valueToJson);
+    default:
+      throw protocolError("a protobuf Value has no kind set");
   }
 }
 

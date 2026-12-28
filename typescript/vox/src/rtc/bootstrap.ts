@@ -1,6 +1,6 @@
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
-import { presentString } from "../wire/fields.js";
+import { optionalField, presentString } from "../wire/fields.js";
 
 /** A STUN or TURN server the browser should use. */
 export interface IceServer {
@@ -44,8 +44,8 @@ export async function createRtcSession(
     attachTtlSeconds: wire.attach_ttl_seconds,
     iceServers: wire.ice_servers.map((server) => ({
       urls: server.urls,
-      ...(presentString(server.username) === undefined ? {} : { username: server.username }),
-      ...(presentString(server.credential) === undefined ? {} : { credential: server.credential }),
+      ...optionalField("username", presentString(server.username)),
+      ...optionalField("credential", presentString(server.credential)),
     })),
   };
 }

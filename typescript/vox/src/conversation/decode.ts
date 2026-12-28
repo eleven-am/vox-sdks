@@ -1,77 +1,43 @@
-import { protocolError } from "../errors.js";
-import {
-  decodeOptionalSpeechContext,
-  decodeParams,
-  decodeWord,
-  knownOrUnknown,
-  longToNumber,
-  presentString,
-} from "../wire/fields.js";
+import { knownOrUnknown } from "../known-value.js";
+import { decodeOptionalSpeechContext } from "../speech-context.js";
+import { decodeWord } from "../transcription/decode.js";
+import { decodeParams, longToNumber, optionalField, presentString } from "../wire/fields.js";
 import type {
   WireConverseServerMessage,
   WireResponseOutput,
   WireServerKey,
   WireServerPayloads,
 } from "../wire/conversation-messages.js";
-import type {
-  ConversationEvent,
-  ErrorCode,
-  KnownErrorCode,
-  KnownTurnState,
-  PartialStatus,
-  ResponseOutput,
-  TurnState,
+import {
+  KNOWN_EOU_ACTIONS,
+  KNOWN_EOU_DECISIONS,
+  KNOWN_ERROR_CODES,
+  KNOWN_PARTIAL_STATUSES,
+  KNOWN_TURN_STATES,
+  type ConversationEvent,
+  type ErrorCode,
+  type ResponseOutput,
 } from "./events.js";
 
-const TURN_STATES: readonly KnownTurnState[] = [
-  "idle",
-  "listening",
-  "thinking",
-  "speaking",
-  "paused",
-  "interrupted",
-];
-
-const ERROR_CODES: readonly KnownErrorCode[] = [
-  "response_rejected_turn_state",
-  "response_rejected_user_speech",
-  "response_stale_generation",
-  "response_already_active",
-  "response_failed",
-  "command_invalid",
-  "command_failed",
-  "session_failed",
-];
-
-const PARTIAL_STATUSES = [
-  "not_needed",
-  "matched",
-  "partial_omitted",
-  "resolver_failed",
-  "playout_unavailable",
-] as const;
-
-function turnState(state: string): TurnState {
-  return knownOrUnknown(TURN_STATES, state);
-}
-
-function errorCode(code: string): ErrorCode {
-  return knownOrUnknown(ERROR_CODES, code);
-}
-
-function partialStatus(status: string): PartialStatus {
-  return knownOrUnknown(PARTIAL_STATUSES, status);
+/**
+ * Classifies an error code string from Vox.
+ *
+ * @param code - The wire code.
+ * @returns The known code, or `{ unknown: code }` when this SDK version does not know it.
+ */
+export function errorCodeOf(code: string): ErrorCode {
+  return knownOrUnknown(KNOWN_ERROR_CODES, code);
 }
 
 function responseOutput(output: WireResponseOutput | null): ResponseOutput | undefined {
   if (output === null) return undefined;
-  const decoded = {
-    model: output.model ?? "",
-    language: output.language ?? "",
-    speed: output.speed ?? 0,
+  return {
+    ...optionalField("model", output.model),
+    ...optionalField("voice", output.voice),
+    ...optionalField("language", output.language),
+    ...optionalField("speed", output.speed),
     params: decodeParams(output.params),
   };
-  return output.voice === undefined ? decoded : { ...decoded, voice: output.voice };
 }
 
 type Decoders = {
@@ -105,10 +71,13 @@ const DECODERS: Decoders = {
     language: p.language,
     startMs: p.start_ms,
     endMs: p.end_ms,
-    ...(p.eou_probability === undefined ? {} : { eouProbability: p.eou_probability }),
+    ...optionalField("eouProbability", p.eou_probability),
     words: p.words.map(decodeWord),
     ...optionalField("speechContext", decodeOptionalSpeechContext(p.speech_context)),
-    ...(p.preview_id === undefined ? {} : { previewId: longToNumber(p.preview_id, "preview_id") }),
+    ...optionalField(
+      "previewId",
+      p.preview_id === undefined ? undefined : longToNumber(p.preview_id, "preview_id"),
+    ),
   }),
   turn_preview: (p) => ({
     type: "turn_preview",
@@ -125,8 +94,8 @@ const DECODERS: Decoders = {
     type: "turn_eou_predicted",
     probability: p.probability,
     threshold: p.threshold,
-    decision: knownOrUnknown(["complete", "incomplete"], p.decision),
-    action: knownOrUnknown(["commit", "wait"], p.action),
+    decision: knownOrUnknown(KNOWN_EOU_DECISIONS, p.decision),
+    action: knownOrUnknown(KNOWN_EOU_ACTIONS, p.action),
     delayMs: p.delay_ms,
     turnDetector: p.turn_detector,
     startMs: p.start_ms,
@@ -134,8 +103,8 @@ const DECODERS: Decoders = {
   }),
   state_changed: (p) => ({
     type: "state_changed",
-    state: turnState(p.state),
-    previousState: turnState(p.previous_state),
+    state: knownOrUnknown(KNOWN_TURN_STATES, p.state),
+    previousState: knownOrUnknown(KNOWN_TURN_STATES, p.previous_state),
   }),
   response_created: (p) => ({
     type: "response_created",
@@ -202,7 +171,7 @@ const DECODERS: Decoders = {
     responseId: p.response_id,
     ...optionalField("generationId", presentString(p.generation_id)),
     spokenText: p.spoken_text,
-    partialStatus: partialStatus(p.partial_status),
+    partialStatus: knownOrUnknown(KNOWN_PARTIAL_STATUSES, p.partial_status),
     playedAudioMs: p.played_audio_ms,
   }),
   response_done: (p) => ({
@@ -212,32 +181,26 @@ const DECODERS: Decoders = {
   }),
   error: (p) => ({
     type: "error",
-    code: errorCode(p.code),
+    code: errorCodeOf(p.code),
     message: p.message,
     recoverable: p.recoverable,
     ...optionalField("generationId", presentString(p.generation_id)),
   }),
 };
 
-function optionalField<Name extends string, Value>(
-  name: Name,
-  value: Value | undefined,
-): { [Key in Name]?: Value } {
-  return value === undefined ? {} : ({ [name]: value } as { [Key in Name]?: Value });
-}
-
 /**
  * Decodes one `ConverseServerMessage` into its typed event.
  *
  * @param message - The decoded wire message.
- * @returns The event.
- * @throws {VoxError} `protocol` when no known member is set.
+ * @returns The event, or undefined when the message has no member this SDK version knows,
+ *   which a newer Vox may send; it is skipped.
+ * @throws {VoxError} `protocol` when a known member is malformed.
  */
-export function decodeConversationMessage(message: WireConverseServerMessage): ConversationEvent {
+export function decodeConversationMessage(
+  message: WireConverseServerMessage,
+): ConversationEvent | undefined {
   const key = message.msg;
-  if (key === undefined || !(key in DECODERS)) {
-    throw protocolError("Vox sent a conversation message with no recognised member");
-  }
+  if (key === undefined || !(key in DECODERS)) return undefined;
   const decode = DECODERS[key] as (payload: unknown) => ConversationEvent;
   return decode(message[key]);
 }

@@ -1,15 +1,12 @@
 import { ConversationApi } from "../conversation/api.js";
+import { errorCodeOf } from "../conversation/decode.js";
 import type { ConversationCommand } from "../conversation/commands.js";
 import { encodeCommand } from "../conversation/encode.js";
 import type { ConversationEvent } from "../conversation/events.js";
 import type { DuplexCall } from "../duplex.js";
-import { isVoxError, protocolError } from "../errors.js";
-import {
-  EventStream,
-  type EventObserver,
-  type Observable,
-  type Unsubscribe,
-} from "../event-stream.js";
+import type { WaitOptions } from "../await-event.js";
+import { isVoxError, protocolError, rejectedError } from "../errors.js";
+import type { EventStream, Observable } from "../event-stream.js";
 import { openWithHandshake } from "../open-stream.js";
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
@@ -18,9 +15,6 @@ import { decodeRtcMessage } from "./decode.js";
 import { isConversationEvent, type IceCandidate, type RtcEvent } from "./events.js";
 
 const DEFAULT_ATTACH_TIMEOUT_MS = 10_000;
-
-/** How long `close()` waits for the server to drain before cancelling the call. */
-const DRAIN_TIMEOUT_MS = 10_000;
 
 type ControlCall = DuplexCall<WireRtcClientMessage, WireRtcServerMessage>;
 
@@ -41,45 +35,22 @@ export interface OfferOptions {
  * not fake a reconnect: the call ends with the stream. `response_done` means
  * Vox sent the last packet, not that the device played it.
  */
-export class RtcCall extends ConversationApi {
+export class RtcCall extends ConversationApi<RtcEvent> {
   /** The RTC session this call controls. */
   readonly sessionId: string;
   readonly #call: ControlCall;
-  readonly #stream: EventStream<RtcEvent>;
 
   /**
    * Wraps an attached call. Use {@link attachRtc} to open one.
    *
    * @param call - The attached duplex call.
-   * @param stream - The stream its messages are pushed into.
+   * @param events - The stream its messages are pushed into.
    * @param sessionId - The session the call is attached to.
    */
-  constructor(call: ControlCall, stream: EventStream<RtcEvent>, sessionId: string) {
-    super();
+  constructor(call: ControlCall, events: EventStream<RtcEvent>, sessionId: string) {
+    super(events, call);
     this.#call = call;
-    this.#stream = stream;
     this.sessionId = sessionId;
-  }
-
-  /**
-   * The ordered events of the call. It can be iterated once and ends, or
-   * rejects with the failure, when the stream ends. Events buffer until
-   * consumed, so the caller must consume them.
-   *
-   * @returns The event stream.
-   */
-  events(): AsyncIterable<RtcEvent> {
-    return this.#stream;
-  }
-
-  /**
-   * Observes events without consuming them, alongside {@link events}.
-   *
-   * @param observer - Receives each event synchronously and the end of the stream.
-   * @returns A function that stops the observation.
-   */
-  observe(observer: EventObserver<RtcEvent>): Unsubscribe {
-    return this.#stream.observe(observer);
   }
 
   /**
@@ -144,9 +115,9 @@ export class RtcCall extends ConversationApi {
   }
 
   /**
-   * Asks Vox to close the session, half-closes the stream and waits for Vox to
-   * drain and end it. If Vox has not ended it after a bounded wait, the call is
-   * cancelled. Closing a call that has already ended resolves quietly.
+   * Asks Vox to close the session, half-closes the stream and waits up to 5
+   * seconds for Vox to end it, then cancels the call. Closing a call that has
+   * already ended resolves quietly, and closing twice is safe.
    *
    * @param reason - Why the call is closing.
    * @returns Resolves when the stream has ended.
@@ -157,7 +128,7 @@ export class RtcCall extends ConversationApi {
     } catch (failure) {
       if (!isVoxError(failure) || failure.kind !== "closed") throw failure;
     }
-    await this.#call.drain(DRAIN_TIMEOUT_MS);
+    await this.endCall();
   }
 
   protected send(command: ConversationCommand): Promise<void> {
@@ -167,7 +138,7 @@ export class RtcCall extends ConversationApi {
   protected conversationEvents(): Observable<ConversationEvent> {
     return {
       observe: (observer) =>
-        this.#stream.observe({
+        this.observe({
           event: (event) => {
             if (isConversationEvent(event)) observer.event(event);
           },
@@ -177,15 +148,14 @@ export class RtcCall extends ConversationApi {
   }
 }
 
-function acceptAttached(message: WireRtcServerMessage, sessionId: string): true {
-  if (message.msg === "error") {
-    const refusal = message.error;
-    throw protocolError(
-      `Vox refused the attach (${refusal?.code ?? ""}): ${refusal?.message ?? ""}`,
-    );
+function acceptAttached(message: WireRtcServerMessage, sessionId: string): true | undefined {
+  if (message.msg === "error" && message.error !== undefined) {
+    const { code, message: text, recoverable } = message.error;
+    throw rejectedError(errorCodeOf(code), text, recoverable);
   }
-  if (message.msg !== "attached" || message.attached?.session_id !== sessionId) {
-    throw protocolError("Vox sent something other than attached for the requested session");
+  if (message.msg !== "attached") return undefined;
+  if (message.attached?.session_id !== sessionId) {
+    throw protocolError("Vox attached a session other than the requested one");
   }
   return true;
 }
@@ -196,22 +166,22 @@ function acceptAttached(message: WireRtcServerMessage, sessionId: string): true 
  *
  * @param transport - The Vox channel.
  * @param sessionId - The session created by this caller.
- * @param timeoutMs - How long to wait for `attached`.
+ * @param options - `timeoutMs`: how long to wait for `attached` (default 10000).
  * @returns The call handle.
  * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc` (for example when the caller
- *   did not create the session), `timeout` ("rtc attach"), `closed` or `protocol`.
+ *   did not create the session), `timeout` ("rtc attach"), `closed`, `rejected` or `protocol`.
  */
 export async function attachRtc(
   transport: Transport,
   sessionId: string,
-  timeoutMs: number = DEFAULT_ATTACH_TIMEOUT_MS,
+  options: WaitOptions = {},
 ): Promise<RtcCall> {
   const opened = await openWithHandshake(transport, {
     method: methods.rtcControl,
     first: { attach: { session_id: sessionId } },
     accept: (message) => acceptAttached(message, sessionId),
     decode: decodeRtcMessage,
-    wait: { timeoutMs, what: "rtc attach" },
+    wait: { timeoutMs: options.timeoutMs ?? DEFAULT_ATTACH_TIMEOUT_MS, what: "rtc attach" },
   });
   return new RtcCall(opened.call, opened.events, sessionId);
 }

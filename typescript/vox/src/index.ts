@@ -15,7 +15,6 @@ export type {
   SpeechContextTrack,
 } from "./speech-context.js";
 export type {
-  ConversationCommand,
   ResponseOutputOptions,
   ResponseStart,
   SessionConfig,
@@ -26,13 +25,15 @@ export type {
   ResponseStartOutcome,
   SpeakOptions,
 } from "./conversation/api.js";
-export type * from "./conversation/events.js";
+export * from "./conversation/events.js";
+export type { UnknownValue } from "./known-value.js";
+export type { WaitOptions } from "./await-event.js";
 export { Conversation } from "./conversation/converse.js";
 export type { CreateRtcSessionOptions, IceServer, RtcBootstrap } from "./rtc/bootstrap.js";
 export { RtcCall, type OfferOptions } from "./rtc/call.js";
 export type * from "./rtc/events.js";
 export type * from "./speech/types.js";
-export { TranscriptionInput, type StreamingTranscription } from "./transcription/stream.js";
+export { StreamingTranscription, TranscriptionInput } from "./transcription/stream.js";
 export type * from "./transcription/types.js";
 export { createRelay, type Relay, type RelayOptions } from "./relay/relay.js";
-export type { RelayClosedContext, RelaySessionContext } from "./relay/session.js";
+export type { RelayClosedContext } from "./relay/session.js";

@@ -5,6 +5,7 @@ import type {
   WireSharedCommand,
 } from "../wire/conversation-messages.js";
 import type { ConversationCommand, ResponseOutputOptions, SessionConfig } from "./commands.js";
+import { optionalField } from "../wire/fields.js";
 
 function sessionUpdate(config: SessionConfig): WireSessionUpdate {
   return {
@@ -22,11 +23,11 @@ function sessionUpdate(config: SessionConfig): WireSessionUpdate {
 
 function responseOutput(output: ResponseOutputOptions): WireResponseOutput {
   return {
-    ...(output.model === undefined ? {} : { model: output.model }),
-    ...(output.voice === undefined ? {} : { voice: output.voice }),
-    ...(output.language === undefined ? {} : { language: output.language }),
-    ...(output.speed === undefined ? {} : { speed: output.speed }),
-    ...(output.params === undefined ? {} : { params: jsonToStruct(output.params) }),
+    ...optionalField("model", output.model),
+    ...optionalField("voice", output.voice),
+    ...optionalField("language", output.language),
+    ...optionalField("speed", output.speed),
+    ...optionalField("params", output.params && jsonToStruct(output.params)),
   };
 }
 
@@ -45,11 +46,9 @@ export function encodeCommand(command: ConversationCommand): WireSharedCommand {
       const { start } = command;
       return {
         response_start: {
-          ...(start.allowInterruptions === undefined
-            ? {}
-            : { allow_interruptions: start.allowInterruptions }),
+          ...optionalField("allow_interruptions", start.allowInterruptions),
           generation_id: start.generationId ?? "",
-          ...(start.output === undefined ? {} : { output: responseOutput(start.output) }),
+          ...optionalField("output", start.output && responseOutput(start.output)),
           supersedes_generation_id: start.supersedesGenerationId ?? "",
         },
       };

@@ -125,3 +125,18 @@ export async function connect(harness: RelayHarness): Promise<BrowserSocket> {
   await browser.open();
   return browser;
 }
+
+export function answerOffers(
+  message: WireMessage,
+  scripted: { send(message: object): void },
+): void {
+  if (memberOf(message) !== "offer") return;
+  const { generation } = message["offer"] as { generation?: string };
+  scripted.send({
+    answer: {
+      session_id: "rtc_1",
+      answer: { type: "answer", sdp: "answer-sdp" },
+      ...(generation ? { generation } : {}),
+    },
+  });
+}

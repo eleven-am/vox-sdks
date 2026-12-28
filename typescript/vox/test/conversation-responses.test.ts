@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import { jsonToStruct } from "../src/json.js";
 import { expectEqual, expectVoxError } from "./expect.js";
 import { ConversationRig } from "./conversation-rig.js";
+import { recordUnhandledRejections } from "./process-events.js";
 import { memberOf, until } from "./scripted-stream.js";
 
 const rig = new ConversationRig();
@@ -92,7 +93,10 @@ test("startResponseAndWait resolves Accepted on response_created with the same g
     });
   });
   const conversation = await rig.open();
-  const outcome = await conversation.startResponseAndWait({ generationId: "g1" }, 1000);
+  const outcome = await conversation.startResponseAndWait(
+    { generationId: "g1" },
+    { timeoutMs: 1000 },
+  );
   expectEqual("accepted", "g1", outcome, {
     kind: "accepted",
     generationId: "g1",
@@ -132,7 +136,10 @@ test("startResponseAndWait resolves Rejected on a correlated error event", async
     }
   });
   const conversation = await rig.open();
-  const outcome = await conversation.startResponseAndWait({ generationId: "g1" }, 1000);
+  const outcome = await conversation.startResponseAndWait(
+    { generationId: "g1" },
+    { timeoutMs: 1000 },
+  );
   expectEqual("rejected", "g1", outcome, {
     kind: "rejected",
     generationId: "g1",
@@ -148,7 +155,7 @@ test("startResponseAndWait times out with Timeout(response start)", async () => 
   await expectVoxError(
     "no answer",
     "timeout 50ms",
-    () => conversation.startResponseAndWait({ generationId: "g1" }, 50),
+    () => conversation.startResponseAndWait({ generationId: "g1" }, { timeoutMs: 50 }),
     { kind: "timeout", what: "response start" },
   );
 });
@@ -174,12 +181,12 @@ test("supersedeResponseAndWait sets supersedes_generation_id", async () => {
   const outcome = await conversation.supersedeResponseAndWait(
     "g-old",
     { generationId: "g-new" },
-    1000,
+    { timeoutMs: 1000 },
   );
   expectEqual("supersede", "g-old -> g-new", [supersedes, outcome.kind], ["g-old", "accepted"]);
 });
 
-test("speakText starts, waits, sends one delta, commits and returns the generation ID", async () => {
+test("speakText starts, waits, sends one delta, commits and returns Accepted", async () => {
   rig.serve((message, scripted) => {
     if (memberOf(message) === "response_start") {
       const start = message["response_start"] as { generation_id: string };
@@ -189,17 +196,22 @@ test("speakText starts, waits, sends one delta, commits and returns the generati
     }
   });
   const conversation = await rig.open();
-  const generation = await conversation.speakText("Hello there.", { generationId: "g1" });
+  const outcome = await conversation.speakText("Hello there.", { generationId: "g1" });
   await until("delta and commit", () => rig.stream.received.length >= 4);
   expectEqual(
     "sequence",
     "speakText",
-    [generation, ...rig.stream.received.slice(1).map(memberOf)],
-    ["g1", "response_start", "response_delta", "response_commit"],
+    [outcome, ...rig.stream.received.slice(1).map(memberOf)],
+    [
+      { kind: "accepted", generationId: "g1", responseId: "r1" },
+      "response_start",
+      "response_delta",
+      "response_commit",
+    ],
   );
 });
 
-test("speakText fails with protocol when Vox rejects the start", async () => {
+test("speakText returns Rejected without sending text when Vox rejects the start", async () => {
   rig.serve((message, scripted) => {
     if (memberOf(message) === "response_start") {
       scripted.send({
@@ -213,10 +225,44 @@ test("speakText fails with protocol when Vox rejects the start", async () => {
     }
   });
   const conversation = await rig.open();
-  await expectVoxError(
-    "rejected speak",
-    "g1",
-    () => conversation.speakText("Hi", { generationId: "g1" }),
-    { kind: "protocol" },
-  );
+  const outcome = await conversation.speakText("Hi", { generationId: "g1" });
+  expectEqual("rejected speak", "g1", outcome, {
+    kind: "rejected",
+    generationId: "g1",
+    code: "response_rejected_user_speech",
+    message: "user is talking",
+    recoverable: true,
+  });
+  expectEqual("no text sent", "rejected start", rig.stream.received.map(memberOf), [
+    "session_update",
+    "response_start",
+  ]);
+});
+
+test("response helpers after the stream ended reject with closed and leave no unhandled rejection", async () => {
+  rig.serve();
+  const conversation = await rig.open();
+  rig.stream.end();
+  for await (const event of conversation.events()) assert.ok(event);
+  const unhandled = recordUnhandledRejections();
+  try {
+    await expectVoxError(
+      "startResponseAndWait after end",
+      "stream ended",
+      () => conversation.startResponseAndWait({}, { timeoutMs: 1000 }),
+      { kind: "closed" },
+    );
+    await expectVoxError(
+      "speakText after end",
+      "stream ended",
+      () => conversation.speakText("hi"),
+      {
+        kind: "closed",
+      },
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    unhandled.stop();
+  }
+  expectEqual("unhandled rejections", "helpers after end", unhandled.seen.length, 0);
 });

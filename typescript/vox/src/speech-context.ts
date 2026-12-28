@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue } from "./json.js";
+import { structToJson, type JsonObject, type JsonValue, type WireStruct } from "./json.js";
 
 /** A labelled time span of a transcript. */
 export interface SpeechContextSpan {
@@ -63,9 +63,10 @@ function decodeSpan(value: JsonValue): SpeechContextSpan | undefined {
   if (!isObject(value)) return undefined;
   const { label, start_ms: startMs, end_ms: endMs } = value;
   if (typeof label !== "string" || label === "") return undefined;
+  if (typeof startMs !== "number" || typeof endMs !== "number") return undefined;
   if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs)) return undefined;
-  if ((startMs as number) < 0 || (endMs as number) <= (startMs as number)) return undefined;
-  return { label, startMs: startMs as number, endMs: endMs as number };
+  if (startMs < 0 || endMs <= startMs) return undefined;
+  return { label, startMs, endMs };
 }
 
 function decodeSoundSpan(value: JsonValue): SpeechContextSoundSpan | undefined {
@@ -174,4 +175,14 @@ export function encodeSpeechContext(context: SpeechContext): JsonObject {
   if ("sounds" in context) document["sounds"] = context.sounds.map(encodeSoundSpan);
   if ("unavailable" in context) document["unavailable"] = [...context.unavailable];
   return document;
+}
+
+/**
+ * Decodes an optional speech-context struct from the wire.
+ *
+ * @param struct - The decoded struct, or null when absent.
+ * @returns The typed context, or undefined when absent or not schema version 2.
+ */
+export function decodeOptionalSpeechContext(struct: WireStruct | null): SpeechContext | undefined {
+  return struct === null ? undefined : decodeSpeechContext(structToJson(struct));
 }

@@ -95,10 +95,15 @@ test("attachRtc fails with rpc when Vox refuses a caller that did not create the
 
 test("attachRtc times out with Timeout(rtc attach)", async () => {
   stream = new ScriptedStream(fake, "RtcService.Control");
-  await expectVoxError("silent Vox", "timeout 50ms", () => client.attachRtc("rtc_1", 50), {
-    kind: "timeout",
-    what: "rtc attach",
-  });
+  await expectVoxError(
+    "silent Vox",
+    "timeout 50ms",
+    () => client.attachRtc("rtc_1", { timeoutMs: 50 }),
+    {
+      kind: "timeout",
+      what: "rtc attach",
+    },
+  );
 });
 
 test("attachRtc fails with protocol for another session or a non-attached reply", async () => {
@@ -271,7 +276,7 @@ test("the shared response helpers work on the RTC call", async () => {
     });
   });
   const call = await attached();
-  const outcome = await call.startResponseAndWait({ generationId: "g1" }, 1000);
+  const outcome = await call.startResponseAndWait({ generationId: "g1" }, { timeoutMs: 1000 });
   expectEqual("accepted over RTC", "g1", outcome, {
     kind: "accepted",
     generationId: "g1",
