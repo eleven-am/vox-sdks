@@ -27,7 +27,7 @@ defmodule VoxTypecheck do
     libs =
       Enum.map(
         [:erts, :kernel, :stdlib, :elixir, :crypto, :public_key],
-        &:code.lib_dir(&1, :ebin)
+        &:filename.join(:code.lib_dir(&1), ~c"ebin")
       )
 
     :dialyzer.run(
