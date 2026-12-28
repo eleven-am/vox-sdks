@@ -182,14 +182,15 @@ impl synthesis_service_server::SynthesisService for FakeVox {
             "{}|{}|{}|{}|{}",
             call.input, call.model, call.voice, call.speed, params
         );
+        self.log.record_control(format!("synthesize:{tag}"));
         let chunks = vec![
             Ok(AudioChunk {
-                audio: tag.into_bytes(),
+                audio: floats(&[0.5, -0.5, 2.0]),
                 sample_rate: 24_000,
                 is_final: false,
             }),
             Ok(AudioChunk {
-                audio: vec![1, 2],
+                audio: floats(&[0.0]),
                 sample_rate: 24_000,
                 is_final: true,
             }),
@@ -289,4 +290,11 @@ impl rtc_service_server::RtcService for FakeVox {
         self.log.note("Control", &request);
         super::streams::control(self.log.clone(), request.into_inner())
     }
+}
+
+fn floats(samples: &[f32]) -> Vec<u8> {
+    samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect()
 }

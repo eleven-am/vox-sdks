@@ -26,7 +26,7 @@ pub struct SynthesizeOptions {
     pub params: Option<JsonObject>,
 }
 
-/// One piece of synthesized audio.
+/// One piece of synthesized audio, converted from Vox's float32 samples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioChunk {
     /// 16-bit little-endian mono PCM.
@@ -98,12 +98,83 @@ fn synthesize_request(text: &str, options: SynthesizeOptions) -> proto::Synthesi
     }
 }
 
+const BYTES_PER_FLOAT_SAMPLE: usize = 4;
+const PCM16_SCALE: f32 = 32767.0;
+
+fn float32_to_pcm16(audio: &[u8]) -> Result<Vec<u8>> {
+    if !audio.len().is_multiple_of(BYTES_PER_FLOAT_SAMPLE) {
+        return Err(Error::Protocol(format!(
+            "audio chunk of {} bytes is not a whole number of float32 samples",
+            audio.len()
+        )));
+    }
+    let (samples, _) = audio.as_chunks::<BYTES_PER_FLOAT_SAMPLE>();
+    Ok(samples
+        .iter()
+        .flat_map(|bytes| {
+            let sample = f32::from_le_bytes(*bytes);
+            ((sample.clamp(-1.0, 1.0) * PCM16_SCALE).round() as i16).to_le_bytes()
+        })
+        .collect())
+}
+
 fn chunk_from(chunk: proto::AudioChunk) -> Result<AudioChunk> {
     let sample_rate = u32::try_from(chunk.sample_rate)
         .map_err(|_| Error::Protocol(format!("negative sample rate {}", chunk.sample_rate)))?;
     Ok(AudioChunk {
-        pcm16: chunk.audio,
+        pcm16: float32_to_pcm16(&chunk.audio)?,
         sample_rate,
         is_final: chunk.is_final,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floats(samples: &[f32]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect()
+    }
+
+    fn samples(pcm16: &[u8]) -> Vec<i16> {
+        pcm16
+            .chunks(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect()
+    }
+
+    #[test]
+    fn samples_are_clamped_to_the_pcm16_range() {
+        let pcm = float32_to_pcm16(&floats(&[2.0, -2.0, 1.0, -1.0, 0.0])).unwrap();
+        assert_eq!(
+            samples(&pcm),
+            [32767, -32767, 32767, -32767, 0],
+            "input [2,-2,1,-1,0]"
+        );
+    }
+
+    #[test]
+    fn samples_round_half_away_from_zero() {
+        let half = 0.5 / PCM16_SCALE;
+        let pcm = float32_to_pcm16(&floats(&[half, -half, 0.25])).unwrap();
+        assert_eq!(
+            samples(&pcm),
+            [1, -1, 8192],
+            "input [0.5/32767, -0.5/32767, 0.25]"
+        );
+    }
+
+    #[test]
+    fn lengths_that_are_not_whole_samples_are_protocol_errors() {
+        for length in [1, 2, 3, 5] {
+            let error = float32_to_pcm16(&vec![0; length]).unwrap_err();
+            assert!(
+                matches!(error, Error::Protocol(_)),
+                "input {length} bytes: got {error:?}"
+            );
+        }
+    }
 }

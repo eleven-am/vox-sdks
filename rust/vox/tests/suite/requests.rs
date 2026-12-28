@@ -161,7 +161,17 @@ async fn synthesize_streams_chunks_and_synthesize_all_joins_them() {
         (chunks[0].as_ref().unwrap().is_final, last.is_final)
     );
     let audio = client.synthesize_all("hello", options).await.unwrap();
-    let want = b"hello|kokoro|af_heart|1.5|2\x01\x02".to_vec();
+    assert!(
+        vox.log
+            .control()
+            .contains(&"synthesize:hello|kokoro|af_heart|1.5|2".to_owned()),
+        "input: hello with every option; got Vox log {:?}",
+        vox.log.control()
+    );
+    let want: Vec<u8> = [16384i16, -16384, 32767, 0]
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
     assert_eq!(
         (audio.pcm16, audio.sample_rate),
         (want, 24_000),
