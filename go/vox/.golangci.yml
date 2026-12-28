@@ -1,0 +1,29 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - govet
+    - unused
+    - ineffassign
+    - gocognit
+    - funlen
+    - nestif
+    - revive
+  settings:
+    gocognit:
+      min-complexity: 15
+    funlen:
+      lines: 100
+      statements: -1
+    nestif:
+      min-complexity: 4
+    revive:
+      rules:
+        - name: exported
+        - name: argument-limit
+          arguments: [4]
+  exclusions:
+    generated: strict
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0

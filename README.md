@@ -1,13 +1,13 @@
 # Vox RTC SDKs
 
 SDKs for applications that create and control Vox-hosted WebRTC conversations.
-The Python SDK also supports Vox transcription and synthesis
+The Python and Go SDKs also support Vox transcription and synthesis
 APIs.
 
 ## Transport
 
-The TypeScript, Go, and Rust server SDKs create an RTC session over HTTP
-and control it over PondSocket. The Elixir server SDK uses Vox's native gRPC RTC
+The TypeScript and Rust server SDKs create an RTC session over HTTP
+and control it over PondSocket. The Python, Go and Elixir SDKs use Vox's native gRPC RTC
 service instead. Browser applications open one same-origin WebSocket to the
 application gateway; the application keeps Vox credentials and its internal
 Vox endpoint on the server.
@@ -21,7 +21,7 @@ WebRTC ICE path. The application server never relays PCM.
 - `typescript/vox-rtc-client`: browser media and same-origin gateway signaling
 - `typescript/vox-rtc-server`: PondSocket control and the application gateway
 - `python/vox`: gRPC transcription, speech, conversations and an ASGI gateway
-- `go/rtcserver`: PondSocket control
+- `go/vox`: gRPC transcription, speech, conversations and an HTTP gateway
 - `rust/rtcserver`: PondSocket control and an Axum gateway
 - `elixir/vox_rtc_server`: native gRPC control and a Plug/WebSock gateway
 
@@ -51,7 +51,7 @@ request (for example to enforce an Origin allowlist) or ignore it.
 
 Each package is versioned independently.
 
-- Go module tags use the module prefix, for example `go/rtcserver/v0.1.7`.
+- Go module tags use the module prefix, for example `go/vox/v0.1.0`.
 - TypeScript tags use `typescript/vox-rtc-client/vX.Y.Z` and
   `typescript/vox-rtc-server/vX.Y.Z`.
 - Python and Rust versions live in their package manifests.
