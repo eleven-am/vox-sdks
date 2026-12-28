@@ -21,6 +21,7 @@ import (
 type scenario struct {
 	transcribe      func(grpc.ServerStream) error
 	unknownBefore   int
+	zeroRate        bool
 	openingCount    int
 	endAfterOpening bool
 	rejectConfig    bool
@@ -163,6 +164,9 @@ func (f scenario) fakeCall(s grpc.ServerStream) error {
 		if err := s.SendMsg(new(pb.ConverseServerMessage)); err != nil {
 			return err
 		}
+	}
+	if f.zeroRate {
+		return s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: new(pb.ConversationSessionCreated)}})
 	}
 	if f.rejectConfig {
 		return s.SendMsg(rejectStart(""))

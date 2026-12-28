@@ -22,3 +22,8 @@ func TestSessionAudioLimits(t *testing.T) {
 	must(t, call.SendAudio(make([]byte, 6400), 0))
 	must(t, call.SendAudio(make([]byte, 2), 16000))
 }
+
+func TestOpeningRequiresNegotiatedRate(t *testing.T) {
+	_, err := scenario{zeroRate: true}.client(t).Converse(t.Context(), SessionConfig{})
+	wantKind(t, "zero sample rate in SessionCreated", err, Protocol)
+}

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"io"
 	"sync"
-
+	"sync/atomic"
 	"time"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
@@ -67,6 +67,8 @@ type Call struct {
 	*sender
 	configSlot chan struct{}
 	update     *configuration
+	applied    recognitionSettings
+	sampleRate atomic.Uint32
 	commands   commands
 	terminal   error
 	done       chan struct{}

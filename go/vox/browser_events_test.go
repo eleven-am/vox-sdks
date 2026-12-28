@@ -102,3 +102,19 @@ func TestRelayHoldsOfferDuringHook(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayDoesNotAnnounceEndedCall(t *testing.T) {
+	server := httptest.NewServer(Gateway{Client: fixture(t), OnSession: func(_ *http.Request, call *RTCCall) error {
+		return call.Close("expired")
+	}})
+	defer server.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	must(t, err)
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	var got envelope
+	must(t, c.ReadJSON(&got))
+	if got.Type != "gateway.error" {
+		t.Fatalf("call ended in hook: got %s want gateway.error", got.Type)
+	}
+}

@@ -78,10 +78,21 @@ func bootstrap(b *pb.RtcSessionBootstrap) any {
 }
 
 func (g Gateway) configure(req *http.Request, call *RTCCall) error {
+	var err error
 	if g.OnSession != nil {
-		return g.OnSession(req, call)
+		err = g.OnSession(req, call)
+	} else {
+		err = call.Configure(SessionConfig{})
 	}
-	return call.Configure(SessionConfig{})
+	if err != nil {
+		return err
+	}
+	select {
+	case <-call.done:
+		return call.ended()
+	default:
+		return nil
+	}
 }
 
 func closeBrowser(socket *websocket.Conn, reason string) {

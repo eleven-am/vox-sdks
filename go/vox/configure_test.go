@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"google.golang.org/grpc"
-	"time"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
 )
@@ -46,14 +46,14 @@ func TestConfigureSerializesUntilAnswer(t *testing.T) {
 		if stream.writes != 1 || len(replies) != 0 {
 			t.Fatalf("two updates before acknowledgement: got %d writes and %d replies, want 1 and 0", stream.writes, len(replies))
 		}
-		first := new(SessionCreated)
+		first := &SessionCreated{ConversationSessionCreated: new(pb.ConversationSessionCreated)}
 		call.snapshotConfig(first)
 		call.resolve(first)
 		synctest.Wait()
 		if stream.writes != 2 || len(replies) != 1 {
 			t.Fatalf("first acknowledgement: got %d writes and %d replies, want 2 and 1", stream.writes, len(replies))
 		}
-		second := new(SessionCreated)
+		second := &SessionCreated{ConversationSessionCreated: new(pb.ConversationSessionCreated)}
 		call.snapshotConfig(second)
 		call.resolve(second)
 		must(t, <-replies)
@@ -76,5 +76,26 @@ func TestGenerationErrorLeavesConfigurationPending(t *testing.T) {
 	var got Rejected
 	if !errors.As(<-update.answer, &got) || got.Code != CommandInvalid {
 		t.Fatalf("unscoped error: got %v want command_invalid", got)
+	}
+}
+
+func TestUnrelatedErrorsDuringConfigure(t *testing.T) {
+	for _, event := range []Event{&ConversationError{GenerationID: "expired"}, &SignalingError{new(pb.RtcSignalingError)}} {
+		update := &configuration{settings: recognitionSettings{speechContext: true}, answer: make(chan error, 1)}
+		call := &Call{update: update}
+		call.resolve(event)
+		if len(update.answer) != 0 {
+			t.Errorf("%T during update: got premature answer, want pending", event)
+			continue
+		}
+		created := &SessionCreated{ConversationSessionCreated: new(pb.ConversationSessionCreated)}
+		call.snapshotConfig(created)
+		call.resolve(created)
+		must(t, <-update.answer)
+		repeated := &SessionCreated{ConversationSessionCreated: new(pb.ConversationSessionCreated)}
+		call.snapshotConfig(repeated)
+		if !created.recognition.speechContext || repeated.recognition != created.recognition {
+			t.Errorf("%T before success: got flags %+v then %+v, want speech context both times", event, created.recognition, repeated.recognition)
+		}
 	}
 }

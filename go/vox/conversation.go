@@ -35,7 +35,6 @@ func (conversationCommands) cancelResponse(v *pb.ConversationResponseCancel) pro
 // The caller plays samples and must honor AudioSuspend, AudioResume and AudioClear.
 type Conversation struct {
 	*receiver[ConversationEvent]
-	sampleRate uint32
 }
 
 // Converse waits up to five seconds for SessionCreated or returns Timeout.
@@ -57,32 +56,30 @@ func (c *Client) ConverseWithTimeout(ctx context.Context, o SessionConfig, limit
 		if err := s.stream.RecvMsg(m); err != nil {
 			return nil, err
 		}
-		event := decodeConverseServerMessage(m)
-		if created, ok := event.(*SessionCreated); ok {
-			created.recognition = recognitionFrom(o)
-		}
-		return event, nil
+		return decodeConverseServerMessage(m), nil
 	})
-	var rate uint32
+	a.applied = recognitionFrom(o)
 	err = a.begin(a.commands.update(o.message()), limit, func(e ConversationEvent) bool {
 		created, ok := e.(*SessionCreated)
-		if ok {
-			rate = created.SampleRate
+		if ok && created.SampleRate != 0 && validateRate(created.SampleRate) == nil {
+			created.recognition = a.applied
+			a.sampleRate.Store(created.SampleRate)
 		}
-		return ok
+		return a.sampleRate.Load() != 0
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &Conversation{a, rate}, nil
+	return &Conversation{a}, nil
 }
 
 // SendAudio appends up to 200 ms of complete mono PCM16 samples. A zero rate uses the configured rate.
 func (a *Conversation) SendAudio(data []byte, rate uint32) error {
-	if rate != 0 && rate != a.sampleRate {
+	sessionRate := a.sampleRate.Load()
+	if rate != 0 && rate != sessionRate {
 		return errors.New("PCM rate must match the session")
 	}
-	if len(data) == 0 || len(data)%2 != 0 || len(data) > int(a.sampleRate)*2/5 {
+	if len(data) == 0 || len(data)%2 != 0 || len(data) > int(sessionRate)*2/5 {
 		return errors.New("expected a complete PCM16 packet of at most 200 ms")
 	}
 	v := &pb.ConversationAudioAppend{Pcm16: data, SampleRate: rate}

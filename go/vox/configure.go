@@ -15,7 +15,8 @@ type configuration struct {
 }
 
 // Configure serializes session updates and waits for SessionCreated or a Rejected error.
-// The original event is also delivered on Events. Cancel the call context to stop waiting.
+// The original event is also delivered on Events. There is no independent update timeout.
+// Canceling the call context stops the wait and ends the call.
 func (a *Call) Configure(o SessionConfig) error {
 	if err := validateRate(o.SampleRate); err != nil {
 		return err
@@ -68,7 +69,11 @@ func (a *Call) snapshotConfig(e Event) {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
 	if a.update != nil {
-		created.recognition = a.update.settings
+		a.applied = a.update.settings
+	}
+	created.recognition = a.applied
+	if created.SampleRate != 0 {
+		a.sampleRate.Store(created.SampleRate)
 	}
 }
 
@@ -82,13 +87,11 @@ func (a *Call) resolve(e Event) {
 		a.answerStart(v.GenerationId, Accepted{v.GenerationId, v.ResponseId, v.Output})
 	case *ConversationError:
 		a.reject(Rejected(*v))
-	case *SignalingError:
-		a.reject(Rejected{Code: ErrorCode(v.Code), Message: v.Message, Recoverable: v.Recoverable, GenerationID: v.GenerationId})
 	}
 }
 
 func (a *Call) reject(err Rejected) {
-	if a.pending[err.GenerationID] != nil {
+	if err.GenerationID != "" {
 		a.answerStart(err.GenerationID, err)
 		return
 	}
