@@ -31,6 +31,7 @@ def _ice(c):
 class _Relay:
     def __init__(self, call, send, on_event):
         self.on_event = on_event
+        self.notifications: asyncio.Queue = asyncio.Queue(maxsize=128)
         self.call = call
         self.send = send
         self.pending: dict[int | None, str] = {}
@@ -100,7 +101,10 @@ class _Relay:
     async def outbound(self):
         async for event in self.call.events():
             if self.on_event:
-                await self.on_event(self.call, event)
+                try:
+                    self.notifications.put_nowait(event)
+                except asyncio.QueueFull:
+                    raise VoxError("application callback stalled") from None
             if isinstance(event, Error):
                 await _emit(self.send, "error", asdict(event))
             elif isinstance(event, p.RtcWireEvent):
@@ -143,11 +147,20 @@ class _Relay:
             data["generation"] = generation
         await _emit(self.send, kind, data, identity)
 
+    async def notify(self):
+        try:
+            while True:
+                await self.on_event(self.call, await self.notifications.get())
+        except Exception:
+            raise VoxError("application callback failed") from None
+
     async def run(self, receive):
         tasks = [
             asyncio.create_task(self.inbound(receive)),
             asyncio.create_task(self.outbound()),
         ]
+        if self.on_event:
+            tasks.append(asyncio.create_task(self.notify()))
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -159,7 +172,12 @@ class _Relay:
 
 
 class Gateway:
-    """Mount behind application authentication at the browser signaling endpoint."""
+    """Mount behind application authentication at the browser signaling endpoint.
+
+    Async on_event(call, event) receives ordered notifications independently of
+    signaling. Use call for commands only. The gateway owns its event iterator.
+    A failing or stalled callback closes the session.
+    """
 
     def __init__(self, client: Client, on_event=None):
         self._on_event = on_event
