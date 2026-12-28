@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Exercise the deployed Vox service using credentials supplied by the operator."""
+
+import asyncio
+
+
+import base64
+import http.client
+import io
+import json
+import os
+import urllib.parse
+import uuid
+import wave
+from eleven_vox import TokenUnavailable, Rejected, Rpc, CommandRejected, Timeout
+from eleven_vox import Client, SessionConfig, StreamConfig, TranscriptDone, Final
+from eleven_vox.vox_pb2 import ConversationResponseDone
+
+ORIGIN = "https://vox.horus.maix.ovh"
+_FRAME_MS = 20
+_SAMPLE_BYTES = 2
+
+
+def fetch():
+    """Exchange confidential client credentials over HTTPS."""
+    pair = ":".join(
+        urllib.parse.quote_plus(os.environ["VOX_LIVE_CLIENT_" + name])
+        for name in ("ID", "SECRET")
+    )
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(pair.encode()).decode(),
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    body = urllib.parse.urlencode(
+        {"grant_type": "client_credentials", "resource": ORIGIN}
+    )
+    conn = http.client.HTTPSConnection("isis.maix.ovh", timeout=10)
+    try:
+        conn.request("POST", "/oauth2/token", body, headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise PermissionError
+        return json.load(response)["access_token"]
+    finally:
+        conn.close()
+
+
+async def token():
+    """Fetch a token without blocking the event loop."""
+    return await asyncio.to_thread(fetch)
+
+
+def wav(pcm, rate):
+    """Wrap mono samples for file RPCs."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as stream:
+        stream.setparams((1, 2, rate, 0, "NONE", ""))
+        stream.writeframes(pcm)
+    return buf.getvalue()
+
+
+def frames(data, rate):
+    """Split PCM at twenty millisecond intervals."""
+    width = rate * _FRAME_MS * _SAMPLE_BYTES // 1000
+    for i in range(0, len(data), width):
+        yield data[i : i + width]
+
+
+async def until(events, kind, generation=None):
+    """Wait for a specific event and optional generation."""
+    async for event in events:
+        if isinstance(event, kind) and (
+            generation is None or event.generation_id == generation
+        ):
+            return
+    raise EOFError
+
+
+class Checks:
+    """Reuse the synthesized recording across speech checks."""
+
+    def __init__(self, client):
+        self.client = client
+        self.pcm = b""
+        self.rate = 0
+        self.wav = b""
+
+    async def health(self):
+        """Exercise the health step against Vox."""
+        await self.client.health()
+
+    async def models(self):
+        """Exercise the models step against Vox."""
+        await self.client.list_models()
+
+    async def synthesize(self):
+        """Exercise the synthesize step against Vox."""
+        self.pcm, self.rate = await self.client.synthesize_all(
+            "This is a Vox SDK check."
+        )
+        if not self.pcm:
+            raise EOFError
+        self.wav = wav(self.pcm, self.rate)
+
+    async def transcribe(self):
+        """Exercise the transcribe step against Vox."""
+        result = await self.client.transcribe(self.wav, format_hint="wav")
+        if "check" not in result.text.lower():
+            raise ValueError
+
+    async def stream(self):
+        """Exercise the stream step against Vox."""
+        writer, events = await self.client.stream_transcription(
+            StreamConfig(sample_rate=self.rate)
+        )
+        for frame in frames(self.pcm, self.rate):
+            await writer.send_pcm(frame, self.rate)
+        await writer.finish()
+        await until(events, Final)
+        await events.aclose()
+
+    async def converse(self):
+        """Exercise the converse step against Vox."""
+        call = await self.client.converse(SessionConfig(sample_rate=self.rate))
+        events = call.events()
+        try:
+            for frame in frames(self.pcm + bytes(3 * self.rate), self.rate):
+                await call.send_audio(frame, self.rate)
+                await asyncio.sleep(_FRAME_MS / 1000)
+            await until(events, TranscriptDone)
+            generation = await call.speak_text("Check complete.")
+            if isinstance(generation, Rejected):
+                raise CommandRejected(generation.code, generation.message)
+            await until(events, ConversationResponseDone, generation.generation_id)
+        finally:
+            async with asyncio.timeout(5):
+                await call.close()
+
+    async def rtc(self):
+        """Exercise the rtc step against Vox."""
+        bootstrap = await self.client.create_rtc_session()
+        call = await self.client.attach_rtc(bootstrap.session_id)
+        await call.close("check complete")
+
+    async def voices(self):
+        """Exercise the voices step against Vox."""
+        await self.client.list_voices()
+
+    async def admin(self):
+        """Exercise the admin step against Vox."""
+        created = await self.client.create_voice(
+            f"sdk-check-{uuid.uuid4()}", self.wav, format_hint="wav"
+        )
+        result = await self.client.delete_voice(created.voice.id)
+        if not result.deleted:
+            raise RuntimeError
+
+
+def _reason(exc):
+    if isinstance(exc, Rpc):
+        return exc.code.name
+    if isinstance(exc, CommandRejected):
+        return "Vox rejected the command: " + exc.code.name
+    reasons = {
+        ValueError: "unexpected transcription or value",
+        TokenUnavailable: "check ISIS credentials and availability",
+        EOFError: "missing audio or expected event",
+        TimeoutError: "step timed out",
+        Timeout: "event timed out",
+        RuntimeError: "operation failed",
+        LookupError: "synthesis prerequisite failed",
+    }
+    return reasons.get(type(exc), type(exc).__name__)
+
+
+async def main():
+    """Run authorized steps and report only safe diagnostics."""
+    failed = False
+    async with Client(ORIGIN, token) as client:
+        c = Checks(client)
+        steps = [
+            c.health,
+            c.models,
+            c.synthesize,
+            c.transcribe,
+            c.stream,
+            c.converse,
+            c.rtc,
+            c.voices,
+        ]
+        if os.getenv("VOX_LIVE_ADMIN") == "1":
+            steps.append(c.admin)
+        for step in steps:
+            try:
+                async with asyncio.timeout(60):
+                    if (
+                        step in (c.transcribe, c.stream, c.converse, c.admin)
+                        and not c.wav
+                    ):
+                        raise LookupError
+                    await step()
+                print(step.__name__, "PASS", flush=True)
+            except Exception as exc:
+                failed = True
+                print(step.__name__, "FAIL", _reason(exc), flush=True)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

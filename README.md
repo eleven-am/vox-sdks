@@ -1,12 +1,12 @@
 # Vox RTC SDKs
 
 SDKs for applications that create and control Vox-hosted WebRTC conversations.
-They are intentionally separate from Vox's ordinary transcription and synthesis
+The Python SDK also supports Vox transcription and synthesis
 APIs.
 
 ## Transport
 
-The TypeScript, Python, Go, and Rust server SDKs create an RTC session over HTTP
+The TypeScript, Go, and Rust server SDKs create an RTC session over HTTP
 and control it over PondSocket. The Elixir server SDK uses Vox's native gRPC RTC
 service instead. Browser applications open one same-origin WebSocket to the
 application gateway; the application keeps Vox credentials and its internal
@@ -20,7 +20,7 @@ WebRTC ICE path. The application server never relays PCM.
 
 - `typescript/vox-rtc-client`: browser media and same-origin gateway signaling
 - `typescript/vox-rtc-server`: PondSocket control and the application gateway
-- `python/vox-rtc-server`: PondSocket control and an ASGI gateway
+- `python/vox`: gRPC transcription, speech, conversations and an ASGI gateway
 - `go/rtcserver`: PondSocket control
 - `rust/rtcserver`: PondSocket control and an Axum gateway
 - `elixir/vox_rtc_server`: native gRPC control and a Plug/WebSock gateway
