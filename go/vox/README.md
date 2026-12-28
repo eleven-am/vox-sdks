@@ -39,3 +39,10 @@ SpeakText returns Accepted or Rejected with a generation ID.
 The authorized operator sets VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET and
 runs go run ./examples/live_check. VOX_LIVE_ADMIN=1 also creates and removes
 a test voice.
+
+Audio and transcription Recv return io.EOF on clean completion. An interruption
+or a subsequent read returns Closed. A non-OK server status remains an RPC error.
+
+Give OnSession a deadline. Browser reads start after setup, so a browser
+disconnect alone cannot interrupt a pending hook. An upstream end closes
+the relay immediately and cancels the hook context.

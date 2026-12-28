@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eleven-am/vox-sdks/go/vox/pb"
 	"github.com/gorilla/websocket"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -56,5 +57,50 @@ func checkBlockedHook(t *testing.T, end error, want string) {
 	case <-returned:
 	case <-time.After(time.Until(deadline)):
 		t.Errorf("control %v: handler still running, want return before hook release", end)
+	}
+}
+
+func TestExpiredOnAttach(t *testing.T) {
+	srv := httptest.NewServer(Gateway{Client: scenario{expireOnAttach: true}.client(t)})
+	defer srv.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	must(t, err)
+	defer c.Close()
+	must(t, c.SetReadDeadline(time.Now().Add(time.Second)))
+	var got envelope
+	must(t, c.ReadJSON(&got))
+	if got.Type != "gateway.error" || got.Data.(map[string]any)["message"] != "expired" {
+		t.Fatalf("attach then immediate expiry: got %v want gateway.error expired", got)
+	}
+}
+
+func TestNoHookAfterExpiry(t *testing.T) {
+	c := scenario{expireOnAttach: true}.client(t)
+	call, err := c.AttachRTC(t.Context(), "owner")
+	must(t, err)
+	<-call.done
+	invoked := make(chan struct{})
+	g := Gateway{OnSession: func(*http.Request, *RTCCall) error { close(invoked); return nil }}
+	result := make(chan error, 1)
+	g.runHook(httptest.NewRequest(http.MethodGet, "/", nil), call, result)
+	select {
+	case <-invoked:
+		t.Error("expired before hook dispatch: hook invoked, want skipped")
+	default:
+	}
+	if got := <-result; got != SessionRefusal("expired") {
+		t.Errorf("expired before hook dispatch: got %v want expired", got)
+	}
+}
+
+func TestClosedBeforePumpCleanup(t *testing.T) {
+	received, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	s := &sender{cancel: func() { close(received); <-release }}
+	a := newReceiver(s, rtcCommands{}, func() (Event, error) { return &RTCClosed{&pb.RtcControlClosed{Reason: "expired"}}, nil })
+	go a.pump()
+	<-received
+	if got := setupResult(&RTCCall{a}, nil); got != SessionRefusal("expired") {
+		t.Errorf("Closed received before cleanup: got %v want expired", got)
 	}
 }

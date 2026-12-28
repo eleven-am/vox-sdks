@@ -198,12 +198,13 @@ func (Partial) transcriptionEvent() {}
 func (Final) transcriptionEvent() {}
 
 // Recv yields speech boundaries, Partial, Final or an in-stream error message.
+// Normal completion returns io.EOF once. Later reads return Closed.
 func (e *TranscriptionEvents) Recv() (TranscriptionEvent, error) {
 	var m pb.StreamOutput
 	for m.Msg == nil {
 		if err := e.stream.RecvMsg(&m); err != nil {
 			e.cancel()
-			return nil, rpcError(err)
+			return nil, receiveError(err)
 		}
 	}
 	switch v := m.Msg.(type) {

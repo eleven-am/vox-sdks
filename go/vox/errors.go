@@ -50,8 +50,15 @@ func rpcError(err error) error {
 		return err
 	}
 	if err == io.EOF {
-		return &Error{Kind: Closed, Message: "stream ended", cause: io.EOF}
+		return failure(Closed, "stream ended")
 	}
 	code := status.Code(err)
 	return &Error{Kind: RPC, Code: code, Message: status.Convert(err).Message()}
+}
+
+func receiveError(err error) error {
+	if err == io.EOF {
+		return io.EOF
+	}
+	return rpcError(err)
 }

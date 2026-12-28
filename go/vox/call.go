@@ -65,19 +65,19 @@ type commands interface {
 // Call shares generation-aware commands across PCM and RTC.
 type Call struct {
 	*sender
-	configSlot chan struct{}
-	update     *configuration
-	applied    recognitionSettings
-	sampleRate atomic.Uint32
-	commands   commands
-	terminal   error
-	endReason  string
-	done       chan struct{}
-	closeOnce  sync.Once
-	closeDone  chan struct{}
-	closeErr   error
-	pendingMu  sync.Mutex
-	pending    map[string]chan StartResult
+	configSlot    chan struct{}
+	update        *configuration
+	applied       recognitionSettings
+	sampleRate    atomic.Uint32
+	commands      commands
+	terminal      error
+	receivedClose atomic.Pointer[string]
+	done          chan struct{}
+	closeOnce     sync.Once
+	closeDone     chan struct{}
+	closeErr      error
+	pendingMu     sync.Mutex
+	pending       map[string]chan StartResult
 }
 
 const eventLimit = 4096
@@ -151,6 +151,11 @@ func (a *receiver[T]) pump() {
 			a.terminal = invalid.err
 			return
 		}
+		closed, ending := Event(e).(*RTCClosed)
+		if ending {
+			reason := closed.Reason
+			a.receivedClose.Store(&reason)
+		}
 		a.snapshotConfig(e)
 		select {
 		case a.events <- e:
@@ -159,8 +164,7 @@ func (a *receiver[T]) pump() {
 			a.terminal = failure(Closed, "event consumer stalled")
 			return
 		}
-		if closed, ok := Event(e).(*RTCClosed); ok {
-			a.endReason = closed.Reason
+		if ending {
 			return
 		}
 	}

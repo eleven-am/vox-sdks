@@ -42,18 +42,19 @@ func pcm16(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// AudioStream yields ordered samples until Closed. Cancel the call context to stop early.
+// AudioStream yields ordered samples until io.EOF. Cancel the call context to stop early.
 type AudioStream struct {
 	s      grpc.ClientStream
 	cancel context.CancelFunc
 }
 
 // Recv converts one float32 frame to PCM16.
+// Normal completion returns io.EOF once. Later reads return Closed.
 func (a *AudioStream) Recv() (*AudioChunk, error) {
 	var r pb.AudioChunk
 	if err := a.s.RecvMsg(&r); err != nil {
 		a.cancel()
-		return nil, rpcError(err)
+		return nil, receiveError(err)
 	}
 	data, err := pcm16(r.Audio)
 	if err != nil {
@@ -61,11 +62,6 @@ func (a *AudioStream) Recv() (*AudioChunk, error) {
 		return nil, err
 	}
 	return &AudioChunk{data, r.SampleRate, r.IsFinal}, nil
-}
-
-func completed(err error) bool {
-	e, ok := err.(*Error)
-	return ok && e.Kind == Closed && e.cause == io.EOF
 }
 
 // Synthesize streams a single text request.
@@ -107,10 +103,10 @@ func (c *Client) SynthesizeAll(ctx context.Context, text string, o SpeechOptions
 	var rate int32
 	for {
 		chunk, err := stream.Recv()
-		if completed(err) && rate > 0 {
+		if err == io.EOF && rate > 0 {
 			return Audio{data, rate}, nil
 		}
-		if completed(err) {
+		if err == io.EOF {
 			return Audio{}, failure(Protocol, "missing audio")
 		}
 		if err != nil {
