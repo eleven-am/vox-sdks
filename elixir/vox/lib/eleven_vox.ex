@@ -78,6 +78,8 @@ defmodule ElevenVox do
            }) do
       {:ok, Event.transcript(r)}
     end
+  rescue
+    e in ElevenVox.Error -> {:error, e}
   end
 
   @doc "Stream signed little-endian PCM16 chunks or a typed failure."
@@ -93,7 +95,7 @@ defmodule ElevenVox do
            Client.open(client, fn ch, args ->
              Vox.SynthesisService.Stub.synthesize(ch, msg, args)
            end) do
-      {:ok, Stream.map(items, &chunk/1)}
+      {:ok, ElevenVox.Response.stream(items, Client.connection(client), &chunk/1)}
     end
   end
 

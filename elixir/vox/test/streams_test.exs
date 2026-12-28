@@ -30,10 +30,10 @@ defmodule ElevenVox.StreamsTest do
   end
 
   setup do
-    {_, url} = V.Fake.start(self())
+    {server, url} = V.Fake.start(self())
     {:ok, c} = V.connect(url, fn -> "service" end)
     on_exit(fn -> V.close(c) end)
-    %{client: c}
+    %{client: c, server: server}
   end
 
   test "config, PCM, Opus, encoded and finish retain the request fields", %{client: c} do
@@ -83,5 +83,20 @@ defmodule ElevenVox.StreamsTest do
   test "startup refusal keeps the server code", %{client: c} do
     assert {:error, %{kind: :rejected, code: :command_invalid, recoverable: true}} =
              V.converse(c, voice: "bad")
+  end
+
+  test "queued updates wait for the preceding answer beyond the command timeout", %{
+    client: client,
+    server: server
+  } do
+    {:ok, call} = V.attach_rtc(client, "room")
+    first = Task.async(fn -> V.configure(call, voice: "hold") end)
+    assert_receive {:request, "Control", %{msg: {:session_update, %{voice: "hold"}}}}, 1000
+    second = Task.async(fn -> V.configure(call, voice: "second") end)
+    assert Task.yield(second, 5100) == nil
+    send(server, :answer)
+    assert :ok = Task.await(first)
+    assert :ok = Task.await(second)
+    assert :ok = V.close(call)
   end
 end

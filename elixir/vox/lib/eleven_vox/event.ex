@@ -45,6 +45,9 @@ defmodule ElevenVox.Event do
     end
   end
 
+  def decode(%{msg: {:answer, %{answer: nil}}}),
+    do: raise(Error, kind: :protocol, message: "missing SDP answer")
+
   def decode(%{msg: pair}), do: pair
 
   @doc "Project transcript data without legacy annotations or protobuf internals."

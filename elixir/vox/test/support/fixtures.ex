@@ -14,15 +14,7 @@ defmodule ElevenVox.Fixtures do
          fn m -> done(%Vox.DeleteVoiceResponse{id: m.id, deleted: true}) end},
       "Transcribe" =>
         {Vox.TranscribeRequest, fn m -> done(%Vox.TranscribeResponse{text: m.audio}) end},
-      "Synthesize" =>
-        {Vox.SynthesizeRequest,
-         fn _ ->
-           done(%Vox.AudioChunk{
-             audio: <<0.5::float-little-32>>,
-             sample_rate: 24000,
-             is_final: true
-           })
-         end},
+      "Synthesize" => {Vox.SynthesizeRequest, &synthesize/1},
       "CreateSession" =>
         {Vox.RtcCreateSessionRequest,
          fn _ -> done(%Vox.RtcSessionBootstrap{session_id: "room"}) end},
@@ -31,6 +23,18 @@ defmodule ElevenVox.Fixtures do
       "Control" => {Vox.RtcControlClientMessage, &control/1}
     }
   end
+
+  defp synthesize(%{input: "missing-message"}), do: {[], 7}
+  defp synthesize(%{input: "stall"}), do: {[], :hold}
+  defp synthesize(%{input: "disconnect"}), do: {[], :drop}
+
+  defp synthesize(%{input: "malformed"}),
+    do:
+      {[%Vox.AudioChunk{audio: <<1>>}, %Vox.AudioChunk{audio: <<0::32>>, sample_rate: 24000}],
+       :done}
+
+  defp synthesize(_),
+    do: done(%Vox.AudioChunk{audio: <<0.5::float-little-32>>, sample_rate: 24000, is_final: true})
 
   defp done(value), do: {[value], :done}
 
@@ -41,6 +45,12 @@ defmodule ElevenVox.Fixtures do
     do: {[%Vox.StreamOutput{msg: {:transcript, %Vox.StreamTranscriptResult{text: "hi"}}}], :open}
 
   defp transcribe(_), do: {[], :open}
+
+  defp converse(%{msg: {:session_update, %{voice: "hold"}}}) do
+    receive do
+      :answer -> converse(%{msg: {:session_update, %{voice: ""}}})
+    end
+  end
 
   defp converse(%{msg: {:session_update, %{voice: "bad"}}}), do: rejected("")
 
@@ -78,6 +88,11 @@ defmodule ElevenVox.Fixtures do
     {[%Vox.ConverseServerMessage{msg: {:error, e}}], :open}
   end
 
+  defp control(%{msg: {:session_update, %{voice: "expire"}}}),
+    do:
+      {[%Vox.RtcControlServerMessage{msg: {:closed, %Vox.RtcControlClosed{reason: "expired"}}}],
+       :hold}
+
   defp control(%{msg: {:attach, m}}),
     do: rtc(:attached, %Vox.RtcSessionAttached{session_id: m.session_id})
 
@@ -90,6 +105,11 @@ defmodule ElevenVox.Fixtures do
 
   defp control(%{msg: {:candidate, m}}), do: rtc(:candidate, m)
   defp control(%{msg: {:candidates_complete, m}}), do: rtc(:candidates_complete, m)
+
+  defp control(%{msg: {:close, %{reason: "trailers"}}}),
+    do:
+      {[%Vox.RtcControlServerMessage{msg: {:closed, %Vox.RtcControlClosed{reason: "expired"}}}],
+       14}
 
   defp control(%{msg: {:close, m}}),
     do:

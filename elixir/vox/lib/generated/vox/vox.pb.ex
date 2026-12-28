@@ -1,4 +1,5 @@
 # Generated from proto/vox.proto. Do not edit.
+# vox.proto SHA-256 d788b39151c8c82ee8cacfc4351685134975c96ec06d4958433d76d0c8a59623
 defmodule Vox.HealthRequest do
   @moduledoc false
 

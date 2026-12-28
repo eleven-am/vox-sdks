@@ -8,12 +8,15 @@ defmodule ElevenVox.Gateway.Setup do
 
     with :ok <- Session.subscribe(pid, tag) do
       task = Task.async(fn -> invoke(hook, request, call) end)
-      await_hook(task, call, tag)
+      await_hook(task, tag)
     end
   end
 
   def run(_, call) do
-    with :ok <- ElevenVox.configure(call, []), do: Session.admit(call)
+    case ElevenVox.configure(call, []) do
+      {:error, %ElevenVox.Error{kind: :closed}} -> Session.admit(call)
+      result -> result
+    end
   end
 
   defp invoke(hook, request, call) do
@@ -22,11 +25,11 @@ defmodule ElevenVox.Gateway.Setup do
     _, _ -> :refused
   end
 
-  defp await_hook(%Task{ref: ref} = task, call, tag) do
+  defp await_hook(%Task{ref: ref} = task, tag) do
     receive do
       {^ref, outcome} ->
         Process.demonitor(ref, [:flush])
-        with :ok <- outcome, do: Session.admit(call)
+        outcome
 
       {^tag, reason} ->
         Task.shutdown(task, :brutal_kill)

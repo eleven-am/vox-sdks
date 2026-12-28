@@ -4,6 +4,7 @@ defmodule ElevenVox.SpeechContextSpan do
   @enforce_keys [:label, :start_ms, :end_ms]
   defstruct [:label, :start_ms, :end_ms]
 
+  @typedoc "Recognized metadata for an interval of transcribed audio."
   @type t :: %__MODULE__{
           label: String.t(),
           start_ms: non_neg_integer(),
@@ -17,6 +18,7 @@ defmodule ElevenVox.SpeechContextSoundSpan do
   @enforce_keys [:label, :start_ms, :end_ms, :score]
   defstruct [:label, :start_ms, :end_ms, :score]
 
+  @typedoc "Recognized metadata for an interval of transcribed audio."
   @type t :: %__MODULE__{
           label: String.t(),
           start_ms: non_neg_integer(),
@@ -33,8 +35,11 @@ defmodule ElevenVox.SpeechContext do
   @enforce_keys [:schema_version, :status]
   defstruct [:schema_version, :status, :emotions, :vocal, :sounds, :unavailable]
 
+  @typedoc "Completeness reported by the recognition engine."
   @type status :: :complete | :partial | :failed
+  @typedoc "Independent speech-context analysis track."
   @type track :: :speaker | :sounds
+  @typedoc "Recognized metadata for an interval of transcribed audio."
   @type t :: %__MODULE__{
           schema_version: 2,
           status: status(),

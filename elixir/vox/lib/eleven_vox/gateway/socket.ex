@@ -16,7 +16,10 @@ defmodule ElevenVox.Gateway.Socket do
   end
 
   defp start(opts, bootstrap, call) do
-    case V.Gateway.Setup.run(opts, call) do
+    ready = Wire.ready(bootstrap)
+    result = with :ok <- V.Gateway.Setup.run(opts, call), do: V.Session.admit(call)
+
+    case result do
       {:ended, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
         {:stop, :normal, {1000, reason}, %{}}
 
@@ -37,7 +40,7 @@ defmodule ElevenVox.Gateway.Socket do
           on_event: opts[:on_event]
         }
 
-        {:push, Wire.ready(bootstrap), state}
+        {:push, ready, state}
 
       {:error, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
         V.close(call, reason)
@@ -133,7 +136,7 @@ defmodule ElevenVox.Gateway.Socket do
        when is_binary(sdp) and sdp != "" do
     restart = Map.get(d, "restart", false)
 
-    with true <- is_boolean(restart),
+    with true <- is_boolean(restart) and String.trim(sdp) != "",
          false <- Map.has_key?(s.pending, g),
          :ok <- V.send_offer(s.call, sdp, restart, g) do
       {:ok, %{s | pending: Map.put(s.pending, g, id), generated: not is_nil(g)}}

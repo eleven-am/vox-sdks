@@ -2,8 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 trap 'echo "Not tested: live Vox, ISIS, TLS, physical audio and browser WebRTC media."' EXIT
+digest=$(sha256sum ../../proto/vox.proto | cut -d " " -f1)
+grep -Fxq "# vox.proto SHA-256 $digest" lib/generated/vox/vox.pb.ex || { echo "Vox bindings are stale. Run ./generate.sh."; exit 1; }
 mix format --check-formatted
-mix compile --warnings-as-errors
+mix compile --force --warnings-as-errors
+mix xref graph --format cycles --fail-above 0
 mix run tools/profile.exs
 mix test --warnings-as-errors
 mix hex.build

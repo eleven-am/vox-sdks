@@ -1,66 +1,52 @@
 defmodule ElevenVox.Configuration do
   @moduledoc false
   alias ElevenVox.Error
+  defstruct [:active, queue: :queue.new(), applied: %{}]
 
-  @doc "Keep one uncorrelated update on the wire and retain the other callers in order."
-  def request(%{update: nil} = s, from, msg, write), do: send_update(s, from, msg, write)
-  def request(s, from, msg, _), do: %{s | updates: :queue.in({from, msg}, s.updates)}
+  @doc "Keep the settings omitted from Vox's first acknowledgement."
+  def new(first), do: %__MODULE__{applied: flags(first)}
 
-  defp send_update(s, from, msg, write) do
-    case write.(s.stream, msg) do
-      {:ok, stream} ->
-        %{s | stream: stream, update: {from, flags(msg)}}
-
-      failure ->
-        GenServer.reply(from, failure)
-        send(self(), failure)
-        s
-    end
-  end
-
-  @doc "Extract the settings omitted from Vox's session acknowledgement."
-  def flags(%{msg: {:session_update, m}}),
+  defp flags(%{msg: {:session_update, m}}),
     do: Map.take(m, [:speech_context, :include_word_timestamps])
 
-  def flags(_), do: %{}
+  defp flags(_), do: %{}
 
-  @doc "Project the settings at acknowledgement time, before any subsequent update."
-  def applied(s, m, flags) do
-    data = Map.merge(Map.from_struct(m), flags) |> Map.delete(:__unknown_fields__)
-    {%{s | rate: m.sample_rate, initial_flags: flags}, {:session_created, data}}
-  end
+  @doc "Queue an update without changing the last accepted settings."
+  def request(s, from, msg), do: %{s | queue: :queue.in({from, msg}, s.queue)}
 
-  @doc "Keep response generation errors separate from unscoped configuration refusals."
-  def observe(%{update: {from, flags}} = s, {:session_created, m}, write) do
-    {next, event} = applied(s, m, flags)
-    GenServer.reply(from, :ok)
-    {advance(next, write), event}
-  end
-
-  def observe(%{update: {from, _}} = s, {:error, %{generation_id: id} = m} = event, write)
-      when id in [nil, ""] do
-    GenServer.reply(from, {:error, struct(Error, Map.put(m, :kind, :rejected))})
-    {advance(s, write), event}
-  end
-
-  def observe(s, {:session_created, m}, _), do: applied(s, m, s.initial_flags)
-
-  def observe(s, event, _), do: {s, event}
-
-  defp advance(s, write) do
-    case :queue.out(s.updates) do
-      {:empty, _} ->
-        %{s | update: nil}
-
-      {{:value, {from, msg}}, rest} ->
-        send_update(%{s | updates: rest, update: nil}, from, msg, write)
+  @doc "Release the oldest update only when its predecessor has been answered."
+  def take(%{active: nil} = s) do
+    case :queue.out(s.queue) do
+      {:empty, _} -> :empty
+      {{:value, {from, msg}}, rest} -> {msg, %{s | active: {from, flags(msg)}, queue: rest}}
     end
   end
+
+  def take(_), do: :empty
+
+  @doc "Resolve only session acknowledgements and unscoped configuration refusals."
+  def observe(%{active: {from, flags}} = s, {:session_created, _} = event) do
+    GenServer.reply(from, :ok)
+    observe(%{s | active: nil, applied: flags}, event)
+  end
+
+  def observe(%{active: {from, _}} = s, {:error, %{generation_id: id} = m} = event)
+      when id in [nil, ""] do
+    GenServer.reply(from, {:error, struct(Error, Map.put(m, :kind, :rejected))})
+    {%{s | active: nil}, event}
+  end
+
+  def observe(s, {:session_created, m}) do
+    data = Map.merge(Map.from_struct(m), s.applied) |> Map.delete(:__unknown_fields__)
+    {s, {:session_created, data}}
+  end
+
+  def observe(s, event), do: {s, event}
 
   @doc "Settle all waiting callers on stream termination."
   def finish(s, reason) do
-    if s.update, do: GenServer.reply(elem(s.update, 0), reason)
-    for {from, _} <- :queue.to_list(s.updates), do: GenServer.reply(from, reason)
-    %{s | update: nil, updates: :queue.new()}
+    if s.active, do: GenServer.reply(elem(s.active, 0), reason)
+    for {from, _} <- :queue.to_list(s.queue), do: GenServer.reply(from, reason)
+    %__MODULE__{applied: s.applied}
   end
 end

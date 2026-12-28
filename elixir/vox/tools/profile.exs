@@ -74,7 +74,8 @@ defmodule Profile do
         String.starts_with?(inspect(module), "ElevenVox") do
       {:docs_v1, _, _, _, _, _, entries} = Code.fetch_docs(module)
 
-      for {{:function, name, arity}, _, _, :none, _} <- entries do
+      for {{kind, name, arity}, _, _, :none, _} <- entries,
+          kind in [:function, :type, :callback] do
         raise "missing documentation on #{inspect(module)}.#{name}/#{arity}"
       end
     end

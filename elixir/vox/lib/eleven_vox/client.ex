@@ -50,30 +50,42 @@ defmodule ElevenVox.Client do
       cred: GRPC.Credential.new(ssl: [verify: :verify_peer, cacerts: :public_key.cacerts_get()])
     ]
 
+  @doc "Return the process that owns the shared Mint connection."
+  def connection(%__MODULE__{channel: %{adapter_payload: %{conn_pid: pid}}}), do: pid
+
   @doc "Close the shared channel, interrupting active calls."
   def close(%__MODULE__{channel: ch}) do
     case GRPC.Stub.disconnect(ch) do
       {:ok, _} -> :ok
       {:error, e} -> Error.rpc(e, nil)
     end
+  catch
+    :exit, {why, _} when why in [:noproc, :normal] -> :ok
   end
 
   @doc "Start an authorized unary RPC, translating transport failures."
   def request(client, method, message) do
     with {:ok, token} <- resolve(client.source) do
-      method.(client.channel, message, options(token)) |> result(token)
+      case method.(client.channel, message, options(token)) do
+        {:ok, _} = ok -> ok
+        {:error, e} -> Error.rpc(e, token)
+      end
     end
+  catch
+    :exit, _ -> Error.fail(:closed, "channel closed")
   end
 
   @doc "Authorize and open a server or bidirectional stream."
   def open(client, method) do
     with {:ok, token} <- resolve(client.source) do
       case method.(client.channel, Keyword.put(options(token), :timeout, :infinity)) do
-        {:error, e} -> Error.rpc(e, token)
+        {:error, e} -> result({:error, e}, token)
         {:ok, items} -> {:ok, Stream.map(items, &result(&1, token))}
         %GRPC.Client.Stream{} = stream -> {:ok, stream, token}
       end
     end
+  catch
+    :exit, _ -> Error.fail(:closed, "channel closed")
   end
 
   defp options(nil), do: []
@@ -81,7 +93,8 @@ defmodule ElevenVox.Client do
 
   @doc "Translate one gRPC response, redacting sensitive diagnostics."
   def result({:ok, _} = ok, _), do: ok
-  def result({:error, e}, token), do: Error.rpc(e, token)
+  def result({:error, %{status: _} = e}, token), do: Error.rpc(e, token)
+  def result({:error, _}, _), do: Error.fail(:closed, "stream interrupted")
 
   defp resolve(nil), do: {:ok, nil}
 

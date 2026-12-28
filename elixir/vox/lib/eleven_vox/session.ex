@@ -1,7 +1,7 @@
 defmodule ElevenVox.Session do
   @moduledoc "Single-reader stream retaining up to 4096 unconsumed events."
   use GenServer
-  alias ElevenVox.{Client, Configuration, Error, Reader}
+  alias ElevenVox.{Arguments, Client, Configuration, Error, Reader}
   @limit 4096
   @close_timeout 5000
   @derive {Inspect, only: [:phase]}
@@ -16,9 +16,8 @@ defmodule ElevenVox.Session do
     :subscriber,
     :reason,
     :rate,
-    :initial_flags,
-    :update,
-    updates: :queue.new(),
+    :connection,
+    config: %Configuration{},
     phase: :opening,
     pending: %{},
     queue: :queue.new(),
@@ -27,6 +26,8 @@ defmodule ElevenVox.Session do
 
   @doc "Open a bidirectional RPC and wait for its required acknowledgement."
   def open(client, method, first, opts) do
+    Arguments.timeout!(opts[:timeout])
+    Arguments.check!(first)
     {:ok, pid} = GenServer.start(__MODULE__, self())
     call(pid, {:open, client, method, first, opts}, opts[:timeout], :opening)
   end
@@ -39,20 +40,27 @@ defmodule ElevenVox.Session do
 
   @doc "Send a typed command or report that the call has ended."
   def command(pid, msg) do
-    case call(pid, {:write, msg}) do
+    Arguments.check!(msg)
+    timeout = if match?(%{msg: {:session_update, _}}, msg), do: :infinity, else: 5000
+
+    case call(pid, {:write, msg}, timeout) do
       {:invalid, detail} -> raise ArgumentError, detail
       result -> result
     end
   end
 
   @doc "Register the generation before writing the proposal."
-  def start(pid, msg, id, timeout), do: call(pid, {:start, msg, id, timeout}, :infinity)
+  def start(pid, msg, id, timeout) do
+    Arguments.check!(msg)
+    Arguments.timeout!(timeout)
+    call(pid, {:start, msg, id, timeout}, :infinity)
+  end
+
   @doc "Return the single ordered enumerable including acknowledgements."
   def events(pid) do
     Stream.unfold(pid, fn p ->
       case call(p, :next, :infinity) do
         :end -> nil
-        {:error, %Error{kind: :closed, message: "call ended"}} -> nil
         {:error, %Error{} = error} -> raise error
         event -> {event, p}
       end
@@ -97,7 +105,8 @@ defmodule ElevenVox.Session do
            reader: reader,
            opening: from,
            expected: opts[:expected],
-           initial_flags: Configuration.flags(first)
+           config: Configuration.new(first),
+           connection: Process.monitor(Client.connection(client))
        }}
     else
       {:error, _} = failure -> {:stop, :normal, failure, s}
@@ -107,6 +116,7 @@ defmodule ElevenVox.Session do
   def handle_call({:subscribe, tag}, {who, _}, %{phase: :open} = s),
     do: {:reply, :ok, %{s | subscriber: {who, tag}}}
 
+  def handle_call({:subscribe, _}, _, s), do: {:reply, {:ended, s.reason}, s}
   def handle_call(:admit, _, %{phase: :open} = s), do: {:reply, :ok, %{s | subscriber: nil}}
   def handle_call(:admit, _, s), do: {:reply, {:ended, s.reason}, s}
   def handle_call(:next, from, s), do: next(from, s)
@@ -118,20 +128,19 @@ defmodule ElevenVox.Session do
   def handle_call(_, _, %{phase: :ended} = s), do: {:reply, closed(), s}
   def handle_call({:event, e}, _, %{phase: :opening} = s), do: opened(s, e)
 
-  def handle_call({:event, e}, _, s) do
-    {s, e} = Configuration.observe(s, e, &write/2)
-    state = s |> resolve(e) |> enqueue(e)
+  def handle_call({:event, _}, _, %{phase: :draining} = s), do: {:reply, :ok, s}
 
-    case e do
-      {:closed, %{reason: reason}} -> {:reply, :ok, finish(%{state | reason: reason}, nil)}
-      _ -> {:reply, :ok, state}
-    end
+  def handle_call({:event, e}, _, s) do
+    {state, event} = observe(s, e)
+    state = state |> resolve(event) |> enqueue(event)
+    {:reply, :ok, advance(state)}
   end
 
+  def handle_call(_, _, %{phase: :draining} = s), do: {:reply, closed(), s}
   def handle_call(_, _, %{phase: :closing} = s), do: {:reply, closed(), s}
 
   def handle_call({:close, last}, from, s) do
-    s = Configuration.finish(s, closed())
+    s = %{s | config: Configuration.finish(s.config, closed())}
 
     case write(s.stream, last) do
       {:ok, stream} ->
@@ -144,7 +153,7 @@ defmodule ElevenVox.Session do
   end
 
   def handle_call({:write, %{msg: {:session_update, _}} = msg}, from, s) do
-    {:noreply, Configuration.request(s, from, msg, &write/2)}
+    {:noreply, advance(%{s | config: Configuration.request(s.config, from, msg)})}
   end
 
   def handle_call({:write, %{msg: {:audio_append, %{pcm16: data, sample_rate: rate}}}}, _, s)
@@ -165,6 +174,40 @@ defmodule ElevenVox.Session do
       {:reply, {:invalid, "generation already pending"}, s}
     else
       start_response(s, msg, id, {from, timeout})
+    end
+  end
+
+  defp observe(s, {:closed, %{reason: reason}} = event) do
+    notify_end(s.subscriber, reason)
+    config = Configuration.finish(s.config, closed())
+    {%{s | reason: reason, subscriber: nil, phase: :draining, config: config}, event}
+  end
+
+  defp observe(s, event) do
+    {config, decoded} = Configuration.observe(s.config, event)
+
+    rate =
+      case decoded do
+        {:session_created, m} -> m.sample_rate
+        _ -> s.rate
+      end
+
+    {%{s | config: config, rate: rate}, decoded}
+  end
+
+  defp advance(%{phase: :open} = s) do
+    case Configuration.take(s.config) do
+      :empty -> s
+      {msg, config} -> dispatch(%{s | config: config}, msg)
+    end
+  end
+
+  defp advance(s), do: s
+
+  defp dispatch(s, msg) do
+    case write(s.stream, msg) do
+      {:ok, stream} -> %{s | stream: stream}
+      failure -> finish(s, failure)
     end
   end
 
@@ -201,16 +244,13 @@ defmodule ElevenVox.Session do
   defp opened(s, {kind, _} = event) do
     if kind == s.expected do
       GenServer.reply(s.opening, {:ok, self()})
-      {s, event} = opening_event(s, event)
+      {s, event} = observe(s, event)
       state = %{s | phase: :open, opening: nil}
       {:reply, :ok, if(kind == :ready, do: state, else: enqueue(state, event))}
     else
       {:stop, :normal, :ok, finish(s, Error.fail(:protocol, "unexpected first event"))}
     end
   end
-
-  defp opening_event(s, {:session_created, m}), do: Configuration.applied(s, m, s.initial_flags)
-  defp opening_event(s, e), do: {s, e}
 
   defp next(from, s) do
     case :queue.out(s.queue) do
@@ -265,6 +305,11 @@ defmodule ElevenVox.Session do
   end
 
   def handle_info({:DOWN, ref, _, _, _}, %{owner: ref} = s), do: handle_cast(:cancel, s)
+
+  def handle_info({:DOWN, ref, _, _, _}, %{connection: ref} = s) do
+    {:noreply, finish(s, Error.fail(:closed, "channel closed"))}
+  end
+
   def handle_info({:DOWN, _, _, _, :normal}, s), do: {:noreply, finish(s, nil)}
   def handle_info({:DOWN, _, _, _, _}, s), do: {:noreply, finish(s, closed())}
   def handle_info({:error, _} = failure, s), do: {:noreply, finish(s, failure)}
@@ -272,18 +317,15 @@ defmodule ElevenVox.Session do
   @impl true
   def handle_cast(:cancel, s) do
     cancel(s)
-    {:stop, :normal, finish(%{s | reader: nil}, nil)}
+    {:stop, :normal, finish(%{s | reader: nil}, Error.fail(:closed, "stream interrupted"))}
   end
 
   defp finish(%{phase: :ended} = s, _), do: s
 
   defp finish(s, failure) do
-    if s.subscriber do
-      {who, tag} = s.subscriber
-      send(who, {tag, s.reason})
-    end
-
-    s = Configuration.finish(s, failure || closed())
+    notify_end(s.subscriber, s.reason)
+    if s.connection, do: Process.demonitor(s.connection, [:flush])
+    s = %{s | config: Configuration.finish(s.config, failure || closed())}
     if s.opening, do: GenServer.reply(s.opening, failure || closed())
     if s.waiting, do: GenServer.reply(s.waiting, failure || :end)
     Enum.each(s.closers, &GenServer.reply(&1, :ok))
@@ -299,6 +341,8 @@ defmodule ElevenVox.Session do
       s
       | phase: :ended,
         terminal: failure,
+        subscriber: nil,
+        connection: nil,
         pending: %{},
         stream: nil,
         reader: nil,
@@ -308,12 +352,10 @@ defmodule ElevenVox.Session do
     }
   end
 
-  defp interrupted?(%{reader: {pid, _}, phase: phase}, failure) do
-    Process.alive?(pid) and
-      (phase == :opening or match?({:error, %Error{kind: :protocol}}, failure) or
-         match?({:error, %Error{message: "event consumer stalled"}}, failure))
-  end
+  defp notify_end(nil, _), do: :ok
+  defp notify_end({who, tag}, reason), do: send(who, {tag, reason})
 
+  defp interrupted?(%{reader: {pid, _}}, failure), do: failure != nil and Process.alive?(pid)
   defp interrupted?(_, _), do: false
 
   defp cancel(%{reader: {pid, _}, stream: stream}) do

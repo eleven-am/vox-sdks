@@ -6,7 +6,7 @@ defmodule ElevenVox.Reader do
   def run(owner, stream, token) do
     case GRPC.Stub.recv(stream, timeout: :infinity) do
       {:ok, items} -> Enum.each(items, &forward(owner, &1, token))
-      {:error, e} -> send(owner, Error.rpc(e, token))
+      {:error, e} -> send(owner, Client.result({:error, e}, token))
     end
   rescue
     e in Error -> send(owner, {:error, e})

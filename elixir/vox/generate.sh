@@ -10,7 +10,9 @@ chmod +x _build/protoc-gen-elixir
 python -m grpc_tools.protoc -I../../proto --plugin=protoc-gen-elixir=_build/protoc-gen-elixir --elixir_out=plugins=grpc:lib/generated ../../proto/vox.proto
 python - <<'PYTHON'
 from pathlib import Path
+from hashlib import sha256
+digest = sha256(Path("../../proto/vox.proto").read_bytes()).hexdigest()
 source = Path("lib/generated/vox/vox.pb.ex")
-source.write_text("# Generated from proto/vox.proto. Do not edit.\n" + source.read_text())
+source.write_text(f"# Generated from proto/vox.proto. Do not edit.\n# vox.proto SHA-256 {digest}\n" + source.read_text())
 PYTHON
 mix format lib/generated/vox/vox.pb.ex

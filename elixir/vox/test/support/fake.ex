@@ -46,12 +46,21 @@ defmodule ElevenVox.Fake do
   defp handle(socket, {0, flags, id, data}, state) do
     path = state.paths[id]
     status = request(socket, id, {path, data}, state.owner)
-    if status == :done or (flags &&& 1) == 1, do: headers(socket, id, 5, [{"grpc-status", "0"}])
+
+    cond do
+      status == :drop -> :gen_tcp.close(socket)
+      status == :hold -> :ok
+      is_integer(status) -> headers(socket, id, 5, [{"grpc-status", to_string(status)}])
+      status == :done or (flags &&& 1) == 1 -> headers(socket, id, 5, [{"grpc-status", "0"}])
+      true -> :ok
+    end
+
     state
   end
 
   defp handle(_, _, state), do: state
 
+  defp request(_, _, {"Synthesize", <<>>}, _), do: :hold
   defp request(_, _, {_, <<>>}, _), do: :done
 
   defp request(socket, id, {path, <<0, n::32, body::binary-size(n)>>}, owner) do

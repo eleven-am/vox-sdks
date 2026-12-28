@@ -7,15 +7,7 @@ defmodule ElevenVox.Gateway do
 
   @impl true
   def call(%Plug.Conn{request_path: path} = conn, %{path: path} = opts) do
-    request = %{
-      method: conn.method,
-      path: path,
-      headers: conn.req_headers,
-      remote_ip: conn.remote_ip,
-      query_string: conn.query_string
-    }
-
-    WebSockAdapter.upgrade(conn, ElevenVox.Gateway.Socket, Map.put(opts, :request, request),
+    WebSockAdapter.upgrade(conn, ElevenVox.Gateway.Socket, Map.put(opts, :request, conn),
       timeout: :infinity,
       max_frame_size: 262_144
     )

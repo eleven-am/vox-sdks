@@ -6,12 +6,13 @@ defmodule ElevenVox.GatewayTest do
     {_, url} = ElevenVox.Fake.start(self())
     {:ok, client} = ElevenVox.connect(url, fn -> "service" end)
     on_exit(fn -> ElevenVox.close(client) end)
-    %{client: client, request: %{path: "/talk"}}
+    %{client: client, request: Plug.Conn.assign(Plug.Test.conn(:get, "/talk"), :owner, :test)}
   end
 
   test "configure before ready, correlate SDP, signal ICE and close", opts do
     hook = fn req, call ->
-      assert req.path == "/talk"
+      assert req.request_path == "/talk"
+      assert req.assigns.owner == :test
       ElevenVox.configure(call, language: "fr")
     end
 
@@ -71,6 +72,14 @@ defmodule ElevenVox.GatewayTest do
 
     assert {:ok, {:stop, :normal, {1000, "expired"}, _}} =
              Task.yield(task, 1500) || Task.shutdown(task, :brutal_kill)
+  end
+
+  test "typed close interrupts hook without waiting for trailers", opts do
+    hook = fn _, call -> ElevenVox.configure(call, voice: "expire") end
+    task = Task.async(fn -> Socket.init(Map.put(opts, :on_session, hook)) end)
+
+    assert {:ok, {:stop, :normal, {1000, "expired"}, _}} =
+             Task.yield(task, 1000) || Task.shutdown(task, :brutal_kill)
   end
 
   defp command(s, type, data) do
