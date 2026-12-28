@@ -8,7 +8,16 @@ use tokio_tungstenite::tungstenite::Message;
 
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
+struct Ended {
+    kinds: Vec<String>,
+    reason: String,
+}
+
 async fn frame_types_until_close(socket: &mut super::gateway::Socket) -> Vec<String> {
+    ended(socket).await.kinds
+}
+
+async fn ended(socket: &mut super::gateway::Socket) -> Ended {
     let mut kinds = Vec::new();
     loop {
         let next = tokio::time::timeout(CLOSE_WAIT, socket.next())
@@ -19,7 +28,18 @@ async fn frame_types_until_close(socket: &mut super::gateway::Socket) -> Vec<Str
                 let frame: Value = serde_json::from_str(text.as_str()).unwrap();
                 kinds.push(frame["type"].as_str().unwrap_or_default().to_owned());
             }
-            Some(Ok(Message::Close(_))) | None => return kinds,
+            Some(Ok(Message::Close(frame))) => {
+                let reason = frame
+                    .map(|frame| frame.reason.to_string())
+                    .unwrap_or_default();
+                return Ended { kinds, reason };
+            }
+            None => {
+                return Ended {
+                    kinds,
+                    reason: String::new(),
+                };
+            }
             Some(Ok(_)) => {}
             Some(Err(error)) => panic!("socket failed with {error:?}, want a close"),
         }
@@ -155,4 +175,62 @@ async fn no_ready_follows_a_closed_event_even_before_the_stream_ends() {
         kinds.is_empty(),
         "input: the session expired during setup and the hook returned at once; got frames {kinds:?}, want none"
     );
+}
+
+#[tokio::test]
+async fn the_default_path_reports_the_closed_reason_and_never_sends_ready() {
+    let vox = start().await;
+    let options = GatewayOptions {
+        session: eleven_vox::RtcSessionOptions {
+            browser_events: Some(true),
+        },
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let ended = ended(&mut socket).await;
+    assert_eq!(
+        (ended.kinds, ended.reason.as_str()),
+        (Vec::<String>::new(), "expired"),
+        "input: no hook, Vox answers the default update with Closed(expired); want no frames and the close reason expired"
+    );
+}
+
+async fn ask_then_hang(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    drop(session.call.configure(SessionConfig::default()).await);
+    std::future::pending::<()>().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hung_hook_does_not_hold_a_session_whose_upstream_ended() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|session| Box::pin(ask_then_hang(session)));
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        session: eleven_vox::RtcSessionOptions {
+            browser_events: Some(true),
+        },
+        ..Default::default()
+    };
+    let (gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let started = std::time::Instant::now();
+    let ended = ended(&mut socket).await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        (
+            ended.kinds,
+            ended.reason.as_str(),
+            elapsed < std::time::Duration::from_secs(6)
+        ),
+        (Vec::<String>::new(), "expired", true),
+        "input: hook never returns, upstream ends after {elapsed:?}; want no frames, reason expired, closed within 6 s"
+    );
+    let shut = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        gateway.close("test over"),
+    )
+    .await;
+    assert!(shut.is_ok(), "gateway close stayed held by the hung hook");
 }
