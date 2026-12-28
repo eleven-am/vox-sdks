@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { expectEqual } from "./expect.js";
 import { connect, startRelay, type RelayHarness } from "./relay-harness.js";
-import { memberOf, until } from "./scripted-stream.js";
+import { memberOf, until, type ScriptedStream, type WireMessage } from "./scripted-stream.js";
 
 let harness: RelayHarness | undefined;
 
@@ -324,6 +324,55 @@ test("a hook that watches the call to its end, and an early upstream failure, ne
       "hook returns when the call ends",
       [browser.frames.map((frame) => frame.type), outcome.code, closed],
       [[], 1000, [reason]],
+    );
+    await harness.stop();
+    harness = undefined;
+  }
+});
+
+test("a closed event from Vox while the session starts ends it with that reason and never sends ready", async () => {
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const paths = [
+    {
+      name: "hook path",
+      options: {
+        onSession: async (
+          _request: unknown,
+          call: { sendClientEvent(n: string, j: string): Promise<void> },
+        ) => {
+          await call.sendClientEvent("probe", "{}");
+          await sleep(150);
+        },
+        onVoxMessage: (message: WireMessage, vox: ScriptedStream) => {
+          if (memberOf(message) !== "client_event") return;
+          vox.send({ closed: { reason: "expired" } });
+          setTimeout(() => vox.end(), 300);
+        },
+      },
+    },
+    {
+      name: "default path",
+      options: {
+        answerSessionUpdate: (_message: WireMessage, vox: ScriptedStream) => {
+          vox.send({ closed: { reason: "expired" } });
+          setTimeout(() => vox.end(), 300);
+        },
+      },
+    },
+  ];
+  for (const { name, options } of paths) {
+    const closed: string[] = [];
+    harness = await startRelay({
+      ...options,
+      onSessionClosed: (context) => void closed.push(context.reason),
+    } as Parameters<typeof startRelay>[0]);
+    const browser = await connect(harness);
+    const outcome = await browser.closed;
+    expectEqual(
+      name,
+      "Vox sent closed (expired) while the session started, EOF 300 ms later",
+      [browser.frames.map((frame) => frame.type), outcome, closed],
+      [[], { code: 1000, reason: "expired" }, ["expired"]],
     );
     await harness.stop();
     harness = undefined;

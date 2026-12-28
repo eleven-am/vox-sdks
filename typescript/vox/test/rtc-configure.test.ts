@@ -171,3 +171,31 @@ test("the recognition options of one call cannot be altered through another's", 
     speechContext: false,
   });
 });
+
+test("a finished configure never answers or releases a newer one", async () => {
+  const updates: unknown[] = [];
+  serveAttach((message) => {
+    if (memberOf(message) === "session_update") updates.push(message["session_update"]);
+  });
+  const call = await attached();
+  const first = call.configure({ includeWordTimestamps: true });
+  await until("first update at Vox", () => updates.length === 1);
+  stream.send({ conversation: { session_created: {} } });
+  await first;
+  let secondSettled = false;
+  const second = call.configure({ speechContext: true }).then(() => void (secondSettled = true));
+  await until("second update at Vox", () => updates.length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expectEqual(
+    "second before its own answer",
+    "first already answered",
+    [secondSettled, call.recognition],
+    [false, { includeWordTimestamps: true, speechContext: false }],
+  );
+  stream.send({ conversation: { session_created: {} } });
+  await second;
+  expectEqual("after its own answer", "second answered", call.recognition, {
+    includeWordTimestamps: false,
+    speechContext: true,
+  });
+});

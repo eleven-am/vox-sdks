@@ -284,6 +284,10 @@ export class RelaySession {
 
   #receive(event: RtcEvent): void {
     const { recognition } = this.#call;
+    if (event.type === "closed" && this.#phase.kind === "starting") {
+      void this.#terminate(event.reason, CloseCode.normal);
+      return;
+    }
     if (this.#phase.kind === "starting")
       this.#hold(this.#phase.held.events, { event, recognition });
     else if (this.#phase.kind === "ready") this.#forward({ event, recognition });
