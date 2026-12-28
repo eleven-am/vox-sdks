@@ -82,6 +82,14 @@ export interface SessionCreatedEvent {
   readonly sampleRate: number;
   readonly vadBackend: string;
   readonly turnDetector: string;
+  /** The interruption switches in effect; a switch Vox did not report is absent. */
+  readonly turnPolicy?: TurnPolicy;
+}
+
+/** The interruption switches of a session. */
+export interface TurnPolicy {
+  readonly allowInterruptWhileSpeaking?: boolean;
+  readonly partialInterrupts?: boolean;
 }
 
 /** Vox detected user speech; a candidate interruption only. */

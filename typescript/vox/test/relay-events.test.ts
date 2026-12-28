@@ -143,6 +143,7 @@ test("session.created keeps its nested session object and scoped payloads carry 
         turn_profile: "headset",
         turn_detector: "smart",
         turn_previews: true,
+        policy: { allow_interrupt_while_speaking: true, partial_interrupts: false },
       },
     },
   });
@@ -165,6 +166,9 @@ test("session.created keeps its nested session object and scoped payloads carry 
         turn_profile: "headset",
         turn_detector: "smart",
         turn_previews: true,
+        turn_policy: { allow_interrupt_while_speaking: true, partial_interrupts: false },
+        include_word_timestamps: false,
+        speech_context: false,
       },
     },
   });
@@ -172,4 +176,77 @@ test("session.created keeps its nested session object and scoped payloads carry 
     type: "response.done",
     payload: { session_id: SESSION, response_id: "r1", generation_id: "g1" },
   });
+});
+
+test("wire response.audio.delta never reaches the browser, other wire events do", async () => {
+  harness = await startRelay();
+  const browser = await connect(harness);
+  await browser.next("gateway.ready");
+  harness.vox.send({ event: { type: "response.audio.delta", payload_json: "{}" } });
+  harness.vox.send({ event: { type: "rtc.odd", payload_json: "{}" } });
+  const frame = await browser.next("rtc.odd");
+  expectEqual("first frame", "audio delta then odd", frame.type, "rtc.odd");
+});
+
+test("session.created reports the turn policy and the recognition options the hook configured", async () => {
+  harness = await startRelay({
+    onSession: (_request, call) =>
+      call.configure({ includeWordTimestamps: true, speechContext: true }),
+  });
+  const browser = await connect(harness);
+  await browser.next("gateway.ready");
+  harness.vox.send({
+    conversation: {
+      session_created: {
+        stt_model: "parakeet",
+        tts_model: "kokoro",
+        voice: "af_heart",
+        language: "en",
+        sample_rate: 16000,
+        vad_backend: "silero",
+        turn_profile: "headset",
+        turn_detector: "smart",
+        turn_previews: false,
+        policy: { allow_interrupt_while_speaking: true, partial_interrupts: false },
+      },
+    },
+  });
+  const created = await browser.next("session.created");
+  expectEqual("session.created", "policy and flags", created.payload["session"], {
+    stt_model: "parakeet",
+    tts_model: "kokoro",
+    voice: "af_heart",
+    language: "en",
+    sample_rate: 16000,
+    output_sample_rate: 16000,
+    output_audio_format: "pcm16",
+    vad_backend: "silero",
+    turn_profile: "headset",
+    turn_detector: "smart",
+    turn_previews: false,
+    turn_policy: { allow_interrupt_while_speaking: true, partial_interrupts: false },
+    include_word_timestamps: true,
+    speech_context: true,
+  });
+});
+
+test("a transcript without words has no words field, with words it has them", async () => {
+  harness = await startRelay();
+  const browser = await connect(harness);
+  await browser.next("gateway.ready");
+  const done = (words: object[]) => ({
+    conversation: {
+      transcript_done: { transcript: "hi", language: "en", start_ms: 1, end_ms: 2, words },
+    },
+  });
+  harness.vox.send(done([]));
+  harness.vox.send(done([{ word: "hi", start_ms: 1, end_ms: 2 }]));
+  const without = await browser.next("without words");
+  const withWords = await browser.next("with words");
+  expectEqual(
+    "words field",
+    "empty then one word",
+    ["words" in without.payload, withWords.payload["words"]],
+    [false, [{ word: "hi", start_ms: 1, end_ms: 2 }]],
+  );
 });

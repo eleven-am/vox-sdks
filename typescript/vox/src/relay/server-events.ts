@@ -1,3 +1,4 @@
+import type { RecognitionOptions } from "../conversation/api.js";
 import type { ConversationEvent } from "../conversation/events.js";
 import { parseVoxJson, type JsonObject, type JsonValue } from "../json.js";
 import type { IceCandidate, RtcEvent } from "../rtc/events.js";
@@ -10,6 +11,9 @@ export interface BrowserFrame {
   readonly type: string;
   readonly payload: JsonObject;
 }
+
+/** The wire name of the audio chunk event, which the browser receives over media instead. */
+const WIRE_AUDIO_DELTA = "response.audio.delta";
 
 function compact(fields: Record<string, JsonValue | undefined>): JsonObject {
   const object: JsonObject = {};
@@ -53,13 +57,14 @@ function ids(event: { responseId: string; generationId?: string | undefined }) {
 type Encoders = {
   [Type in ConversationEvent["type"]]: (
     event: Extract<ConversationEvent, { type: Type }>,
+    recognition: RecognitionOptions,
   ) => BrowserFrame | undefined;
 };
 
 const CONVERSATION_ENCODERS: Encoders = {
-  session_created: (e) =>
+  session_created: (e, recognition) =>
     frame("session.created", {
-      session: {
+      session: compact({
         stt_model: e.sttModel,
         tts_model: e.ttsModel,
         voice: e.voice,
@@ -71,7 +76,15 @@ const CONVERSATION_ENCODERS: Encoders = {
         turn_profile: e.turnProfile,
         turn_detector: e.turnDetector,
         turn_previews: e.turnPreviews,
-      },
+        turn_policy:
+          e.turnPolicy &&
+          compact({
+            allow_interrupt_while_speaking: e.turnPolicy.allowInterruptWhileSpeaking,
+            partial_interrupts: e.turnPolicy.partialInterrupts,
+          }),
+        include_word_timestamps: recognition.includeWordTimestamps,
+        speech_context: recognition.speechContext,
+      }),
     }),
   speech_started: (e) =>
     frame("input_audio_buffer.speech_started", { timestamp_ms: e.timestampMs }),
@@ -90,7 +103,7 @@ const CONVERSATION_ENCODERS: Encoders = {
       start_ms: e.startMs,
       end_ms: e.endMs,
       eou_probability: e.eouProbability,
-      words: e.words.map(wireWord),
+      words: e.words.length === 0 ? undefined : e.words.map(wireWord),
       speech_context: e.speechContext && encodeSpeechContext(e.speechContext),
       preview_id: e.previewId,
     }),
@@ -170,11 +183,15 @@ const CONVERSATION_ENCODERS: Encoders = {
     }),
 };
 
-function encodeConversation(event: ConversationEvent): BrowserFrame | undefined {
+function encodeConversation(
+  event: ConversationEvent,
+  recognition: RecognitionOptions,
+): BrowserFrame | undefined {
   const encode = CONVERSATION_ENCODERS[event.type] as (
     event: ConversationEvent,
+    recognition: RecognitionOptions,
   ) => BrowserFrame | undefined;
-  return encode(event);
+  return encode(event, recognition);
 }
 
 /**
@@ -183,16 +200,21 @@ function encodeConversation(event: ConversationEvent): BrowserFrame | undefined 
  *
  * @param event - An event of the WebRTC call.
  * @param sessionId - The RTC session ID, added to every payload.
+ * @param recognition - The recognition options the call configured, reported in `session.created`.
  * @returns The frame, or undefined for events with no browser meaning (PCM audio travels over WebRTC media).
  * @throws {VoxError} `protocol` when a wire event carries an invalid JSON document.
  */
-export function toBrowserFrame(event: RtcEvent, sessionId: string): BrowserFrame | undefined {
-  const unscoped = unscopedFrame(event);
+export function toBrowserFrame(
+  event: RtcEvent,
+  sessionId: string,
+  recognition: RecognitionOptions,
+): BrowserFrame | undefined {
+  const unscoped = unscopedFrame(event, recognition);
   if (unscoped === undefined) return undefined;
   return { type: unscoped.type, payload: { ...unscoped.payload, session_id: sessionId } };
 }
 
-function unscopedFrame(event: RtcEvent): BrowserFrame | undefined {
+function unscopedFrame(event: RtcEvent, recognition: RecognitionOptions): BrowserFrame | undefined {
   switch (event.type) {
     case "answer":
       return frame("rtc.answer", {
@@ -222,11 +244,12 @@ function unscopedFrame(event: RtcEvent): BrowserFrame | undefined {
     case "closed":
       return frame("rtc.session.closed", { reason: event.reason });
     case "wire":
+      if (event.eventType === WIRE_AUDIO_DELTA) return undefined;
       return {
         type: event.eventType,
         payload: asObject(parseVoxJson(event.payloadJson, `the payload of ${event.eventType}`)),
       };
     default:
-      return encodeConversation(event);
+      return encodeConversation(event, recognition);
   }
 }

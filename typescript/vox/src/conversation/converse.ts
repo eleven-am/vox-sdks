@@ -65,8 +65,8 @@ export class Conversation extends ConversationApi<ConversationEvent> {
     return this.endCall();
   }
 
-  protected send(command: ConversationCommand): Promise<void> {
-    return this.#call.write(encodeCommand(command));
+  protected async send(command: ConversationCommand): Promise<void> {
+    await this.#call.write(encodeCommand(command));
   }
 
   protected conversationEvents(): Observable<ConversationEvent> {

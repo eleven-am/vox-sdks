@@ -8,6 +8,7 @@ export class ScriptedStream {
   #call: ServerDuplexStream<WireMessage, unknown> | undefined;
   #halfClosed = false;
   #cancelled = false;
+  #holding = false;
 
   constructor(
     fake: FakeVox,
@@ -25,7 +26,7 @@ export class ScriptedStream {
       });
       call.on("end", () => {
         this.#halfClosed = true;
-        call.end();
+        if (!this.#holding) call.end();
       });
     });
   }
@@ -36,6 +37,11 @@ export class ScriptedStream {
 
   get cancelled(): boolean {
     return this.#cancelled;
+  }
+
+  /** Keeps the stream open after the client half-closes, until end() is called. */
+  hold(): void {
+    this.#holding = true;
   }
 
   send(message: object): void {

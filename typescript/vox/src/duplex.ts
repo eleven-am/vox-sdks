@@ -1,4 +1,4 @@
-import { status, type ClientDuplexStream, type ServiceError } from "@grpc/grpc-js";
+import { type ClientDuplexStream, type ServiceError } from "@grpc/grpc-js";
 import { closedError, isVoxError, VoxError } from "./errors.js";
 
 /**
@@ -15,7 +15,7 @@ export function toRpcError(failure: ServiceError): VoxError {
 export interface DuplexHandlers<Incoming> {
   /** Called for each message, in order. */
   message(message: Incoming): void;
-  /** Called exactly once, with the failure or undefined for a clean end or a local cancel. */
+  /** Called exactly once, with the failure, or undefined for the server's clean end. */
   end(failure: VoxError | undefined): void;
 }
 
@@ -24,7 +24,8 @@ export interface Drainable {
   /**
    * Sends an optional last message, half-closes and waits for the server to end
    * the call. The whole operation, a stalled write included, is bounded by
-   * `timeoutMs`; then the call is abandoned and counts as ended cleanly.
+   * `timeoutMs`; then the call is cancelled, readers see `closed`, and this
+   * still resolves normally.
    *
    * @param timeoutMs - The longest the whole operation may take.
    * @param farewell - Sends the last message; a `closed` failure from it is ignored.
@@ -37,9 +38,9 @@ export interface Drainable {
  * A bidirectional gRPC call with typed writes and one ordered end notification.
  *
  * Writes after the call ended or was half-closed reject with `closed`. The end
- * notification reports the server's own end, or an abandon after the caller's
- * orderly close, as clean; a cancel or an interruption reports `closed`; a
- * failure status from the server reports `rpc`.
+ * notification reports the server's own end as clean; a local cancel, or a
+ * close that had to cancel after its timeout, reports `closed`; any failure
+ * status from the server, CANCELLED included, reports `rpc`.
  */
 export class DuplexCall<Outgoing, Incoming> implements Drainable {
   readonly #stream: ClientDuplexStream<Outgoing, Incoming>;
@@ -90,7 +91,7 @@ export class DuplexCall<Outgoing, Incoming> implements Drainable {
   }
 
   async drain(timeoutMs: number, farewell?: () => Promise<void>): Promise<void> {
-    const timer = setTimeout(() => this.#end(undefined), timeoutMs);
+    const timer = setTimeout(() => this.#end(closedError()), timeoutMs);
     try {
       if (farewell !== undefined) await Promise.race([this.#send(farewell), this.#settled]);
       this.halfClose();
@@ -120,7 +121,7 @@ export class DuplexCall<Outgoing, Incoming> implements Drainable {
   }
 
   #failureOf(failure: ServiceError): VoxError {
-    return failure.code === status.CANCELLED ? closedError() : toRpcError(failure);
+    return toRpcError(failure);
   }
 
   #finish(failure: VoxError | undefined): void {

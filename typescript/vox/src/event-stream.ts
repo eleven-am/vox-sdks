@@ -64,7 +64,7 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
    */
   push(event: Event): void {
     if (this.#finished) return;
-    for (const observer of [...this.#observers]) this.#notify(observer, event);
+    for (const observer of [...this.#observers]) this.#isolate(() => observer.event(event));
     const read = this.#pendingReads.shift();
     if (read !== undefined) {
       read.resolve({ value: event, done: false });
@@ -87,8 +87,9 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
     if (this.#finished) return;
     this.#finished = true;
     this.#failure = failure;
-    for (const observer of [...this.#observers]) observer.end(failure);
+    const observers = [...this.#observers];
     this.#observers.clear();
+    for (const observer of observers) this.#isolate(() => observer.end(failure));
     for (const read of this.#pendingReads.splice(0)) {
       if (failure) read.reject(failure);
       else read.resolve({ value: undefined, done: true });
@@ -104,7 +105,7 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
    */
   observe(observer: EventObserver<Event>): Unsubscribe {
     if (this.#finished) {
-      observer.end(this.#failure);
+      this.#isolate(() => observer.end(this.#failure));
       return () => undefined;
     }
     this.#observers.add(observer);
@@ -123,9 +124,9 @@ export class EventStream<Event> implements AsyncIterable<Event>, Observable<Even
     return { next: () => this.#next() };
   }
 
-  #notify(observer: EventObserver<Event>, event: Event): void {
+  #isolate(notification: () => void): void {
     try {
-      observer.event(event);
+      notification();
     } catch (failure) {
       queueMicrotask(() => {
         throw failure;

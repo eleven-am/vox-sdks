@@ -72,6 +72,10 @@ export interface WireServerPayloads {
     language: string;
     sample_rate: number;
     vad_backend: string;
+    policy?: {
+      allow_interrupt_while_speaking?: boolean | null;
+      partial_interrupts?: boolean | null;
+    } | null;
   };
   speech_started: { timestamp_ms: number };
   speech_stopped: { timestamp_ms: number };

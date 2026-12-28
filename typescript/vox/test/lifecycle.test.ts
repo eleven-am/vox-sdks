@@ -163,6 +163,7 @@ test("closing a conversation twice is safe", async () => {
 });
 
 test("draining a call Vox never ends cancels it after the timeout and resolves normally", async () => {
+  stream.hold();
   const transport = new Transport({ endpoint: fake.endpoint });
   const ends: unknown[] = [];
   const call = await transport.duplex(methods.converse, {
@@ -171,7 +172,12 @@ test("draining a call Vox never ends cancels it after the timeout and resolves n
   });
   await call.write({});
   await call.drain(50);
-  expectEqual("end notifications", "drain(50) on a silent Vox", ends, [undefined]);
+  expectEqual(
+    "end notifications",
+    "drain(50) on a silent Vox",
+    ends.map((failure) => (failure as { detail: { kind: string } }).detail.kind),
+    ["closed"],
+  );
   await call.drain(50);
   transport.close();
 });
@@ -228,4 +234,38 @@ test("a pending read after StreamingTranscription.cancel gives closed", async ()
   const waiting = session.events()[Symbol.asyncIterator]().next();
   session.cancel();
   await expectVoxError("pending read after cancel", "cancel()", () => waiting, { kind: "closed" });
+});
+
+test("a CANCELLED status from Vox stays rpc, while a local cancel is closed", async () => {
+  const remote = await client.converse();
+  const remoteRead = remote.events()[Symbol.asyncIterator]();
+  await remoteRead.next();
+  const waiting = remoteRead.next();
+  stream.fail(1, "cancelled by the server");
+  await expectVoxError("server cancel", "status 1 from Vox", () => waiting, {
+    kind: "rpc",
+    code: 1,
+  });
+  const local = await client.converse();
+  const localRead = local.events()[Symbol.asyncIterator]();
+  await localRead.next();
+  const pending = localRead.next();
+  client.close();
+  await expectVoxError("local cancel", "Client.close()", () => pending, { kind: "closed" });
+});
+
+test("more than 4,096 unknown messages before session_created do not stall the opener", async () => {
+  new ScriptedStream(fake, "ConversationService.Converse", (message, scripted) => {
+    if (memberOf(message) !== "session_update") return;
+    for (let count = 0; count < 4100; count += 1) scripted.send({});
+    scripted.send({ session_created: {} });
+  });
+  const opened = await client.converse();
+  const first = await opened.events()[Symbol.asyncIterator]().next();
+  expectEqual(
+    "first event",
+    "4,100 unknown messages then ready",
+    (first.value as { type: string }).type,
+    "session_created",
+  );
 });

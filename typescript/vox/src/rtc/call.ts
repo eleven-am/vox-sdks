@@ -133,8 +133,8 @@ export class RtcCall extends ConversationApi<RtcEvent> {
     return this.endCall(() => this.#call.write({ close: { reason } }));
   }
 
-  protected send(command: ConversationCommand): Promise<void> {
-    return this.#call.write(encodeCommand(command));
+  protected async send(command: ConversationCommand): Promise<void> {
+    await this.#call.write(encodeCommand(command));
   }
 
   protected conversationEvents(): Observable<ConversationEvent> {

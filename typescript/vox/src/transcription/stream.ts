@@ -1,3 +1,4 @@
+import { checkOpusFrame } from "../opus-frame.js";
 import { pcmSampleRate } from "../sample-rate.js";
 import type { WaitOptions } from "../await-event.js";
 import type { DuplexCall } from "../duplex.js";
@@ -48,12 +49,15 @@ export class TranscriptionInput {
    * @param packet - The Opus packet.
    * @param sampleRate - The decoded sample rate.
    * @param channels - The channel count.
+   * @throws {RangeError} When the packet, rate or channel count is one Vox rejects (see
+   *   {@link checkOpusFrame}).
    * @throws {VoxError} `closed` when the stream has ended or finished.
    * @returns Resolves when the transport has accepted the frame.
    */
-  sendOpus(packet: Uint8Array, sampleRate: number, channels: number): Promise<void> {
+  async sendOpus(packet: Uint8Array, sampleRate: number, channels: number): Promise<void> {
+    checkOpusFrame(packet, sampleRate, channels);
     // eslint-disable-next-line id-denylist -- proto field name
-    return this.#call.write({ opus_frame: { data: packet, sample_rate: sampleRate, channels } });
+    await this.#call.write({ opus_frame: { data: packet, sample_rate: sampleRate, channels } });
   }
 
   /**
@@ -176,6 +180,7 @@ function acceptReady(output: WireStreamOutput): true | undefined {
  * @param config - Stream settings; omitted fields keep Vox's defaults.
  * @param options - `timeoutMs`: how long to wait for `ready` (default 10000).
  * @returns The input and the events.
+ * @throws {RangeError} When `config.sampleRate` is not an integer from 8000 to 48000.
  * @throws {VoxError} `token_unavailable`, `invalid_token`, `rpc`, `timeout` ("stream ready"),
  *   `closed`, or `rejected` when Vox cannot open the stream (for example an unknown model).
  */
@@ -189,7 +194,7 @@ export async function streamTranscription(
     first: {
       config: {
         language: config.language ?? "",
-        sample_rate: config.sampleRate ?? 0,
+        sample_rate: pcmSampleRate(config.sampleRate),
         model: config.model ?? "",
         partials: config.partials ?? false,
         partial_window_ms: config.partialWindowMs ?? 0,

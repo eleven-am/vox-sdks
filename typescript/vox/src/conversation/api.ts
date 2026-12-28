@@ -35,6 +35,12 @@ export interface ResponseRejected {
 /** The answer to a response start. */
 export type ResponseStartOutcome = ResponseAccepted | ResponseRejected;
 
+/** The recognition options a call has asked Vox for. */
+export interface RecognitionOptions {
+  readonly includeWordTimestamps: boolean;
+  readonly speechContext: boolean;
+}
+
 /** Options for {@link ConversationApi.speakText}. */
 export interface SpeakOptions extends WaitOptions {
   readonly generationId?: string;
@@ -64,6 +70,7 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
   readonly #stream: EventStream<Event>;
   readonly #ending: Drainable;
   #closing: Promise<void> | undefined;
+  #recognition: RecognitionOptions = { includeWordTimestamps: false, speechContext: false };
 
   /**
    * Wraps an opened call.
@@ -120,14 +127,24 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
     return this.#closing;
   }
 
+  /** The recognition options requested by the latest {@link ConversationApi.configure}; both off before one. */
+  get recognition(): RecognitionOptions {
+    return this.#recognition;
+  }
+
   /**
    * Applies session settings.
    *
    * @param config - The settings; omitted fields keep Vox's defaults.
+   * @throws {RangeError} When `config.sampleRate` is not an integer from 8000 to 48000.
    * @throws {VoxError} `closed` when the call has ended.
    * @returns Resolves when the transport has accepted the command.
    */
   configure(config: SessionConfig): Promise<void> {
+    this.#recognition = {
+      includeWordTimestamps: config.includeWordTimestamps ?? false,
+      speechContext: config.speechContext ?? false,
+    };
     return this.send({ type: "configure", config });
   }
 
@@ -200,13 +217,15 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
       what: "response start",
       generationId,
     });
+    const written = this.startResponse({ ...start, generationId });
+    const answered = wait.outcome();
     try {
-      await this.startResponse({ ...start, generationId });
+      await Promise.race([written, answered]);
     } catch (failure) {
       wait.dispose();
       throw failure;
     }
-    return wait.outcome();
+    return answered;
   }
 
   /**

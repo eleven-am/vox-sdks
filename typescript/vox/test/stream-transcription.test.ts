@@ -177,3 +177,33 @@ test("sendPcm rejects a rate outside 8000 to 48000 Hz or a fraction with a Range
     [8000, 0],
   );
 });
+
+test("sendOpus rejects what Vox rejects: an empty or oversize packet, a rate, a channel count", async () => {
+  stream = new ScriptedStream(fake, "StreamingService.StreamTranscribe", (message, scripted) => {
+    if (memberOf(message) === "config") scripted.send({ ready: {} });
+  });
+  const session = await client.streamTranscription();
+  const cases: [string, Uint8Array, number, number][] = [
+    ["empty packet", new Uint8Array(0), 48000, 1],
+    ["1276-byte packet", new Uint8Array(1276), 48000, 1],
+    ["44100 Hz", new Uint8Array(10), 44100, 1],
+    ["3 channels", new Uint8Array(10), 48000, 3],
+  ];
+  for (const [name, packet, rate, channels] of cases) {
+    await assert.rejects(
+      () => session.input.sendOpus(packet, rate, channels),
+      RangeError,
+      `input: ${name}, want RangeError`,
+    );
+  }
+  await session.input.sendOpus(new Uint8Array(1275), 8000, 2);
+  await until("frame reaches Vox", () => stream.received.length === 2);
+});
+
+test("a stream config with an out-of-range sample rate is a RangeError and opens nothing", async () => {
+  await assert.rejects(
+    () => client.streamTranscription({ sampleRate: 4000 }),
+    RangeError,
+    "input: sampleRate 4000, want RangeError",
+  );
+});

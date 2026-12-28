@@ -193,3 +193,66 @@ test("browser messages sent before the hook accepts run in order once it does", 
   );
   expectEqual("ready first", "accepted hook", (await browser.next("ready")).type, "gateway.ready");
 });
+
+test("a refused session forwards nothing in either direction while its teardown is delayed", async () => {
+  let release: () => void = () => undefined;
+  const teardown = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  harness = await startRelay({
+    onSession: () => {
+      throw new Error("refused");
+    },
+    onSessionClosed: () => teardown,
+    onVoxMessage: (message, scripted) => {
+      if (memberOf(message) === "close") scripted.hold();
+    },
+  });
+  const browser = await connect(harness);
+  const error = await browser.next("gateway.error");
+  await until("close frame reaches Vox", () => harness?.vox.halfClosed === true);
+  harness.vox.send({ conversation: { speech_started: { timestamp_ms: 1 } } });
+  browser.send("rtc.offer", { offer: { type: "offer", sdp: "late" } }, "late-1");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expectEqual(
+    "after the refusal",
+    "event from Vox and offer from the browser during teardown",
+    [
+      error.type,
+      browser.frames.map((frame) => frame.type),
+      harness.vox.received.map(memberOf).filter((member) => member === "offer"),
+    ],
+    ["gateway.error", ["gateway.error"], []],
+  );
+  release();
+  harness.vox.end();
+  await browser.closed;
+});
+
+test("a refusal after the control stream already ended reports the refusal everywhere", async () => {
+  let refuse: () => void = () => undefined;
+  const gate = new Promise<void>((_resolve, reject) => {
+    refuse = () => reject(new Error("not allowed"));
+  });
+  let hookRunning = false;
+  const closed: string[] = [];
+  harness = await startRelay({
+    onSession: () => {
+      hookRunning = true;
+      return gate;
+    },
+    onSessionClosed: (context) => void closed.push(context.reason),
+  });
+  const browser = await connect(harness);
+  await until("hook is running", () => hookRunning);
+  harness.vox.end();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  refuse();
+  const outcome = await browser.closed;
+  expectEqual(
+    "refusal wins",
+    "control stream ended, then the hook refused",
+    [browser.frames.map((frame) => frame.payload), outcome, closed],
+    [[{ message: "not allowed" }], { code: 1011, reason: "not allowed" }, ["not allowed"]],
+  );
+});

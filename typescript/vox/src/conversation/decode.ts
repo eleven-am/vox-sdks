@@ -18,6 +18,7 @@ import {
   type ConversationEvent,
   type ErrorCode,
   type ResponseOutput,
+  type TurnPolicy,
 } from "./events.js";
 
 /**
@@ -41,6 +42,19 @@ function responseOutput(output: WireResponseOutput | null): ResponseOutput {
   };
 }
 
+function turnPolicy(
+  policy: WireServerPayloads["session_created"]["policy"],
+): TurnPolicy | undefined {
+  if (policy === undefined || policy === null) return undefined;
+  return {
+    ...optionalField(
+      "allowInterruptWhileSpeaking",
+      policy.allow_interrupt_while_speaking ?? undefined,
+    ),
+    ...optionalField("partialInterrupts", policy.partial_interrupts ?? undefined),
+  };
+}
+
 type Decoders = {
   [Key in WireServerKey]: (payload: WireServerPayloads[Key]) => ConversationEvent;
 };
@@ -57,6 +71,7 @@ const DECODERS: Decoders = {
     sampleRate: p.sample_rate,
     vadBackend: p.vad_backend,
     turnDetector: p.turn_detector,
+    ...optionalField("turnPolicy", turnPolicy(p.policy)),
   }),
   speech_started: (p) => ({ type: "speech_started", timestampMs: p.timestamp_ms }),
   speech_stopped: (p) => ({ type: "speech_stopped", timestampMs: p.timestamp_ms }),

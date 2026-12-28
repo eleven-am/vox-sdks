@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { EVENT_BACKLOG_LIMIT, EventStream } from "../src/event-stream.js";
 import { expectEqual, expectVoxError } from "./expect.js";
+import { recordUncaughtExceptions } from "./process-events.js";
 
 test("4,096 waiting events are all kept and the next one stalls the stream once", async () => {
   let stalls = 0;
@@ -58,4 +59,32 @@ test("every read pending at the end is released", async () => {
     (await Promise.all(reads)).map((read) => read.done),
     [true, true],
   );
+});
+
+test("an end observer that throws does not stop the others or the pending reads", async () => {
+  const uncaught = recordUncaughtExceptions();
+  try {
+    const stream = new EventStream<number>();
+    const iterator = stream[Symbol.asyncIterator]();
+    const waiting = iterator.next();
+    const ended: string[] = [];
+    stream.observe({
+      event: () => undefined,
+      end: () => {
+        throw new Error("end observer bug");
+      },
+    });
+    stream.observe({ event: () => undefined, end: () => void ended.push("second") });
+    stream.finish(undefined);
+    expectEqual("pending read", "finish with a throwing observer", (await waiting).done, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expectEqual(
+      "observers and rethrow",
+      "first end observer throws",
+      [ended, uncaught.seen.map((failure) => (failure as Error).message)],
+      [["second"], ["end observer bug"]],
+    );
+  } finally {
+    uncaught.stop();
+  }
 });

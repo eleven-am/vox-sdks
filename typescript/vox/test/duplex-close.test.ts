@@ -1,41 +1,24 @@
-import { EventEmitter } from "node:events";
 import { mock, test } from "node:test";
-import type { ClientDuplexStream } from "@grpc/grpc-js";
 import { DuplexCall } from "../src/duplex.js";
-import { expectEqual } from "./expect.js";
+import { EventStream } from "../src/event-stream.js";
+import { expectEqual, expectVoxError } from "./expect.js";
+import { StalledStream } from "./stalled-stream.js";
 
 const CLOSE_TIMEOUT_MS = 5000;
 
-class StalledStream extends EventEmitter {
-  readonly written: unknown[] = [];
-  ended = false;
-  cancelled = false;
-
-  write(message: unknown): boolean {
-    this.written.push(message);
-    return true;
-  }
-
-  end(): void {
-    this.ended = true;
-  }
-
-  cancel(): void {
-    this.cancelled = true;
-  }
-}
-
-test("a farewell write that never completes cannot hold close past the timeout", async () => {
+test("a forced close gives a pending reader closed while drain itself resolves", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const stream = new StalledStream();
-    const ends: unknown[] = [];
-    const call = new DuplexCall<object, object>(
-      stream as unknown as ClientDuplexStream<object, object>,
-      {
-        message: () => undefined,
-        end: (failure) => void ends.push(failure),
-      },
+    const events = new EventStream<number>();
+    const call = new DuplexCall<object, object>(stream.asClientStream(), {
+      message: () => undefined,
+      end: (failure) => events.finish(failure),
+    });
+    const waiting = events[Symbol.asyncIterator]().next();
+    const outcome = waiting.then(
+      (read) => ({ read }),
+      (failure: unknown) => ({ failure }),
     );
     let finished = false;
     const draining = call
@@ -45,11 +28,12 @@ test("a farewell write that never completes cannot hold close past the timeout",
     expectEqual("before the timeout", "stalled write", finished, false);
     mock.timers.tick(CLOSE_TIMEOUT_MS);
     await draining;
+    await expectVoxError("pending read", "forced close", () => waiting, { kind: "closed" });
     expectEqual(
       "after the timeout",
       "stalled write, no end from the transport",
-      [finished, stream.cancelled, ends],
-      [true, true, [undefined]],
+      [finished, stream.cancelled, Object.keys(await outcome)],
+      [true, true, ["failure"]],
     );
   } finally {
     mock.timers.reset();

@@ -52,9 +52,24 @@ interface HeldTraffic {
   readonly messages: RawData[];
 }
 
-type Phase =
-  | { readonly kind: "starting"; readonly setup: Promise<unknown>; readonly held: HeldTraffic }
-  | { readonly kind: "ready" };
+interface CloseRequest {
+  readonly reason: string;
+  readonly socketCode: number;
+}
+
+/**
+ * The session's life: `starting` while the hook runs (traffic is held and a
+ * close is only noted), `ready` once the hook accepted, `ending` from the
+ * moment teardown begins. Nothing is forwarded or dispatched in any phase but
+ * `ready`.
+ */
+interface StartingPhase {
+  readonly kind: "starting";
+  readonly held: HeldTraffic;
+  requested?: CloseRequest;
+}
+
+type Phase = StartingPhase | { readonly kind: "ready" } | { readonly kind: "ending" };
 
 function closeReason(reason: string): string {
   const encoded = Buffer.from(reason, "utf8");
@@ -83,10 +98,12 @@ export class RelaySession {
   readonly #call: RtcCall;
   readonly #bootstrap: RtcBootstrap;
   readonly #hooks: RelaySessionHooks;
-  #phase: Phase = { kind: "ready" };
+  #phase: Phase = { kind: "ending" };
   #pendingOfferId: string | undefined;
   #generatedOffer = false;
   #closing: Promise<void> | undefined;
+  readonly #closed: Promise<void>;
+  #markClosed: () => void = () => undefined;
 
   /**
    * Builds a session around an attached call.
@@ -106,50 +123,74 @@ export class RelaySession {
     this.#call = call;
     this.#bootstrap = bootstrap;
     this.#hooks = hooks;
+    this.#closed = new Promise((resolve) => {
+      this.#markClosed = resolve;
+    });
   }
 
   /**
    * Starts relaying, runs the session hook (or sends Vox's default
-   * `session_update` when there is none) and tells the browser it is ready. A
-   * close requested meanwhile runs after the hook returns.
+   * `session_update` when there is none) and tells the browser it is ready.
+   * Until the hook accepts, events from Vox and messages from the browser are
+   * held; a refusal drops them, and the refusal reason wins over any close
+   * requested meanwhile.
    *
    * @returns Resolves when the session is ready or has been closed.
    */
   async start(): Promise<void> {
     const setup = Promise.resolve().then(() => this.#runHook());
     const held: HeldTraffic = { events: [], messages: [] };
-    this.#phase = { kind: "starting", setup, held };
+    const starting: StartingPhase = { kind: "starting", held };
+    this.#phase = starting;
     void this.#pump();
     this.#connection.socket.on("message", (raw) => void this.#onMessage(raw));
     const failure = await setup;
-    this.#phase = { kind: "ready" };
+    if (this.#phase !== starting) return;
     if (failure !== undefined) {
       const refusal = describeFailure(failure);
       this.#send("gateway.error", { message: refusal });
-      await this.close(refusal, CloseCode.internalError);
+      await this.#terminate(refusal, CloseCode.internalError);
       return;
     }
-    if (this.#closing !== undefined) return;
+    if (starting.requested !== undefined) {
+      await this.#terminate(starting.requested.reason, starting.requested.socketCode);
+      return;
+    }
+    this.#phase = { kind: "ready" };
     this.#send("gateway.ready", { session: this.#sessionPayload() });
-    for (const event of held.events) this.#forward(event);
-    for (const raw of held.messages) void this.#onMessage(raw);
+    for (const event of held.events) if (this.#isReady()) this.#forward(event);
+    for (const raw of held.messages) if (this.#isReady()) void this.#onMessage(raw);
   }
 
   /**
    * Ends the session once: closes the Vox call, runs the closed hook and closes
-   * the browser socket. Repeated calls return the same promise. A close
-   * requested while the session hook runs waits for the hook to return and then
-   * runs, so the promise settles only once the session is closed.
+   * the browser socket. Repeated calls share one outcome. A close requested
+   * while the session hook runs is noted and applied when the hook accepts; if
+   * the hook refuses, the refusal is the reason instead.
    *
    * @param reason - Why the session ends.
    * @param socketCode - The WebSocket close code for the browser.
    * @returns Resolves when the session is closed. Never rejects.
    */
   close(reason: string, socketCode: number = CloseCode.normal): Promise<void> {
-    if (this.#closing !== undefined) return this.#closing;
-    const afterSetup = this.#phase.kind === "starting" ? this.#phase.setup : Promise.resolve();
-    this.#closing = afterSetup.then(() => this.#runClose(reason, socketCode));
-    return this.#closing;
+    if (this.#phase.kind === "starting") {
+      this.#phase.requested ??= { reason, socketCode };
+      return this.#closed;
+    }
+    return this.#terminate(reason, socketCode);
+  }
+
+  #isReady(): boolean {
+    return this.#phase.kind === "ready";
+  }
+
+  #terminate(reason: string, socketCode: number): Promise<void> {
+    this.#phase = { kind: "ending" };
+    if (this.#closing === undefined) {
+      this.#closing = this.#runClose(reason, socketCode);
+      void this.#closing.then(this.#markClosed);
+    }
+    return this.#closed;
   }
 
   async #runHook(): Promise<unknown> {
@@ -211,7 +252,7 @@ export class RelaySession {
 
   #hold<Traffic>(queue: Traffic[], traffic: Traffic): void {
     if (queue.length >= SETUP_BUFFER_LIMIT) {
-      void this.close(SETUP_BUFFER_OVERFLOW_REASON, CloseCode.internalError);
+      void this.#terminate(SETUP_BUFFER_OVERFLOW_REASON, CloseCode.internalError);
       return;
     }
     queue.push(traffic);
@@ -219,12 +260,12 @@ export class RelaySession {
 
   #receive(event: RtcEvent): void {
     if (this.#phase.kind === "starting") this.#hold(this.#phase.held.events, event);
-    else this.#forward(event);
+    else if (this.#phase.kind === "ready") this.#forward(event);
   }
 
   #forward(event: RtcEvent): void {
     try {
-      const frame = toBrowserFrame(event, this.#bootstrap.sessionId);
+      const frame = toBrowserFrame(event, this.#bootstrap.sessionId, this.#call.recognition);
       if (frame === undefined) return;
       const correlates = event.type === "answer" || event.type === "signaling_error";
       const requestId = correlates ? this.#pendingOfferId : undefined;
@@ -241,6 +282,7 @@ export class RelaySession {
       this.#hold(this.#phase.held.messages, raw);
       return;
     }
+    if (this.#phase.kind === "ending") return;
     let requestId: string | undefined;
     try {
       const message = parseBrowserMessage(rawText(raw));

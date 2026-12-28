@@ -303,3 +303,14 @@ test("sendAudio rejects an out-of-range rate with a RangeError and sends nothing
     1,
   );
 });
+
+test("configure rejects an out-of-range session sample rate with a RangeError", async () => {
+  rig.serve(() => undefined);
+  const conversation = await rig.open();
+  await assert.rejects(
+    () => conversation.configure({ sampleRate: 96000 }),
+    RangeError,
+    "input: configure sampleRate 96000, want RangeError",
+  );
+  await conversation.configure({ sampleRate: 48000 });
+});

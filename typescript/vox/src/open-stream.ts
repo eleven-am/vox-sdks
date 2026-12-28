@@ -1,7 +1,7 @@
 import { awaitEvent, type EventWaitOptions } from "./await-event.js";
 import type { DuplexCall } from "./duplex.js";
-import { toVoxError } from "./errors.js";
-import { EventStream } from "./event-stream.js";
+import { toVoxError, type VoxError } from "./errors.js";
+import { EventStream, type EventObserver, type Observable } from "./event-stream.js";
 import type { Method } from "./rpc.js";
 import type { Transport } from "./transport.js";
 
@@ -31,6 +31,33 @@ export interface OpenedStream<Outgoing, Incoming, Event> {
   readonly events: EventStream<Event>;
 }
 
+/** Hands handshake messages to the opener's wait without queueing them. */
+class HandshakeSource<Incoming> implements Observable<Incoming> {
+  readonly #observers = new Set<EventObserver<Incoming>>();
+  #ended: { readonly failure: VoxError | undefined } | undefined;
+
+  push(message: Incoming): void {
+    for (const observer of [...this.#observers]) observer.event(message);
+  }
+
+  finish(failure: VoxError | undefined): void {
+    if (this.#ended !== undefined) return;
+    this.#ended = { failure };
+    const observers = [...this.#observers];
+    this.#observers.clear();
+    for (const observer of observers) observer.end(failure);
+  }
+
+  observe(observer: EventObserver<Incoming>): () => void {
+    if (this.#ended !== undefined) {
+      observer.end(this.#ended.failure);
+      return () => undefined;
+    }
+    this.#observers.add(observer);
+    return () => this.#observers.delete(observer);
+  }
+}
+
 /**
  * Opens a duplex call, sends its first message and waits for the handshake.
  * This is the one way every duplex stream opens.
@@ -53,7 +80,7 @@ export async function openWithHandshake<Outgoing, Incoming, Event, Ready>(
 ): Promise<OpenedStream<Outgoing, Incoming, Event>> {
   const live: { call?: DuplexCall<Outgoing, Incoming> } = {};
   const events = new EventStream<Event>(() => live.call?.cancel());
-  const handshake = new EventStream<Incoming>();
+  const handshake = new HandshakeSource<Incoming>();
   let ready: Ready | undefined;
   live.call = await transport.duplex(spec.method, {
     message: (message) => {
@@ -84,8 +111,10 @@ export async function openWithHandshake<Outgoing, Incoming, Event, Ready>(
     spec.wait,
   );
   try {
-    await live.call.write(spec.first);
-    await wait.outcome();
+    const written = live.call.write(spec.first);
+    const answered = wait.outcome();
+    await Promise.race([written, answered]);
+    await answered;
     return { call: live.call, events };
   } catch (failure) {
     wait.dispose();
