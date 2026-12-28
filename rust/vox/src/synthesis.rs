@@ -147,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn the_specified_vector_converts_exactly() {
+        let pcm = float32_to_pcm16(&floats(&[-2.0, -0.5, 0.0, 0.5, 2.0])).unwrap();
+        assert_eq!(
+            samples(&pcm),
+            [-32767, -16384, 0, 16384, 32767],
+            "input [-2, -0.5, 0, 0.5, 2]"
+        );
+    }
+
+    #[test]
     fn samples_are_clamped_to_the_pcm16_range() {
         let pcm = float32_to_pcm16(&floats(&[2.0, -2.0, 1.0, -1.0, 0.0])).unwrap();
         assert_eq!(
