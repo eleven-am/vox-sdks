@@ -278,3 +278,26 @@ test("values Vox adds later surface as unknown instead of failing", async () => 
     { type: "error", code: { unknown: "" }, message: "old vox", recoverable: true },
   ]);
 });
+
+test("a final transcript with malformed speech context is delivered without the context", async () => {
+  rig.serve();
+  const conversation = await rig.open();
+  rig.stream.send({
+    transcript_done: {
+      transcript: "hello",
+      language: "en",
+      start_ms: 1,
+      end_ms: 9,
+      speech_context: jsonToStruct({ schema_version: 3, status: "complete" }),
+    },
+  });
+  const got = await collect(conversation.events(), 2);
+  expectEqual("transcript_done", "schema_version 3 context", got[1], {
+    type: "transcript_done",
+    transcript: "hello",
+    language: "en",
+    startMs: 1,
+    endMs: 9,
+    words: [],
+  });
+});
