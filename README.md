@@ -25,7 +25,6 @@ WebRTC ICE path. The application server never relays PCM.
   conversations, WebRTC control and the browser relay
 - `rust/vox`: crate `eleven-vox`, native gRPC Vox SDK with an Axum browser gateway
 - `elixir/vox`: gRPC transcription, speech, conversations and a Plug/WebSock gateway
-- `elixir/vox_rtc_server`: native gRPC control and a Plug/WebSock gateway
 
 All five server SDKs can now terminate the browser-facing same-origin
 WebSocket. See each package README for its framework-native mounting API.
@@ -55,5 +54,5 @@ Each package is versioned independently.
 - Go module tags use the module prefix, for example `go/vox/v0.1.0`.
 - TypeScript tags use `typescript/vox-rtc-client/vX.Y.Z`.
 - Python and Rust versions live in their package manifests.
-- Elixir releases use the `elixir/vox_rtc_server/vX.Y.Z` tag prefix and Hex
+- Elixir releases use the `elixir/vox/vX.Y.Z` tag prefix and Hex
   package version.
