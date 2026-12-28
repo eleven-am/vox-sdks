@@ -1,9 +1,10 @@
 //! The command and response helpers every call type offers.
 
-use super::command::{Command, ResponseStart, SessionConfig};
+use super::command::{Command, RequestedFlags, ResponseStart, SessionConfig};
+use super::event::SessionCreated;
 use super::pending::{PendingStarts, StartOutcome};
 use crate::audio::check_config_rate;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use std::future::Future;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -11,6 +12,9 @@ use uuid::Uuid;
 
 /// How long [`ConversationCommands::speak_text`] waits for Vox to accept a response.
 pub const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(10);
+
+const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_UPDATE_STEP: &str = "session update";
 
 /// What a call type must provide for the shared conversation commands; not implementable outside this crate.
 pub trait CallCore {
@@ -31,12 +35,25 @@ pub trait CallCore {
     reason = "the trait is sealed and only implemented by this crate's Send-safe call types"
 )]
 pub trait ConversationCommands: CallCore {
-    /// Applies session settings. Vox expects this before audio or responses on a WebRTC call.
+    /// Applies session settings and waits for Vox's answer, which is the settings in effect.
+    /// Vox expects this before audio or responses on a WebRTC call.
     ///
-    /// Fails with [`crate::Error::InvalidArgument`] when the sample rate is outside 8-48 kHz.
-    async fn configure(&self, config: SessionConfig) -> Result<()> {
+    /// One update is in flight per call; a second waits for the first. Fails with
+    /// [`crate::Error::CommandRejected`] when Vox refuses the update, with
+    /// [`crate::Error::Timeout`] when no answer arrives within five seconds, queueing and waiting
+    /// for an earlier update included, with [`crate::Error::Closed`] when the call ends first and
+    /// with [`crate::Error::InvalidArgument`] when the sample rate is outside 8-48 kHz.
+    async fn configure(&self, config: SessionConfig) -> Result<SessionCreated> {
         check_config_rate(config.sample_rate)?;
-        self.send_command(Command::Configure(config)).await
+        let deadline = Instant::now() + CONFIGURE_TIMEOUT;
+        let flags = RequestedFlags::from(&config);
+        let mut answer = tokio::time::timeout_at(deadline, self.pending().begin_configure(flags))
+            .await
+            .map_err(|_| Error::timeout(SESSION_UPDATE_STEP))??;
+        tokio::time::timeout_at(deadline, self.send_command(Command::Configure(config)))
+            .await
+            .map_err(|_| Error::timeout(SESSION_UPDATE_STEP))??;
+        answer.answer_by(deadline).await
     }
 
     /// Starts a response without waiting for Vox's answer and returns its generation id.

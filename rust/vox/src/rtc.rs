@@ -14,7 +14,6 @@ use crate::proto::rtc_control_server_message::Msg as ServerMsg;
 use crate::proto::rtc_service_client::RtcServiceClient;
 use crate::rtc_event::{IceCandidate, RtcEvent, rtc_event_from};
 use std::sync::Arc;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long [`Client::attach_rtc`] waits for Vox to confirm the attachment.
@@ -67,7 +66,6 @@ pub struct RtcCall {
     link: Link<proto::RtcControlClientMessage>,
     events: Option<RtcEvents>,
     provider: String,
-    requested: Mutex<RequestedFlags>,
 }
 
 impl Client {
@@ -137,17 +135,13 @@ impl Client {
             link: Link::new(outbound, task, pending),
             events: Some(events),
             provider,
-            requested: Mutex::new(RequestedFlags::default()),
         })
     }
 }
 
 impl RtcCall {
     pub(crate) fn requested_flags(&self) -> RequestedFlags {
-        *self
-            .requested
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.link.pending().applied_flags()
     }
 
     /// The media provider Vox reported when attaching.
@@ -249,18 +243,7 @@ impl CallCore for RtcCall {
     }
 
     async fn send_command(&self, command: Command) -> Result<()> {
-        let requested = match &command {
-            Command::Configure(config) => Some(RequestedFlags::from(config)),
-            _ => None,
-        };
-        self.link.send(command.into()).await?;
-        if let Some(flags) = requested {
-            *self
-                .requested
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = flags;
-        }
-        Ok(())
+        self.link.send(command.into()).await
     }
 }
 
@@ -286,39 +269,5 @@ fn attach_reply(message: proto::RtcControlServerMessage) -> Result<Option<String
         Some(other) => Err(Error::Protocol(format!(
             "the control stream must open with attached, Vox sent {other:?}"
         ))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::conversation::SessionConfig;
-    use tokio::sync::mpsc;
-
-    #[tokio::test]
-    async fn a_configuration_that_was_not_written_is_not_remembered() {
-        let (outbound, receiver) = mpsc::channel(1);
-        drop(receiver);
-        let call = RtcCall {
-            link: Link::new(
-                outbound,
-                tokio::spawn(async {}),
-                Arc::new(PendingStarts::default()),
-            ),
-            events: None,
-            provider: String::new(),
-            requested: Mutex::new(RequestedFlags::default()),
-        };
-        let config = SessionConfig {
-            include_word_timestamps: true,
-            speech_context: true,
-            ..Default::default()
-        };
-        let written = call.configure(config).await;
-        assert!(
-            written.is_err() && call.requested_flags() == RequestedFlags::default(),
-            "input: configure on a queue that refuses the write; got {written:?} and {:?}, want an error and no remembered flags",
-            call.requested_flags()
-        );
     }
 }

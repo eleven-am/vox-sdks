@@ -349,3 +349,52 @@ async fn a_blank_offer_is_an_invalid_argument_and_sends_nothing() {
         vox.log.control()
     );
 }
+
+#[tokio::test]
+async fn a_rejected_configuration_is_command_rejected_and_a_valid_one_still_applies() {
+    let vox = start().await;
+    let call = attached(&vox).await;
+    let bad = SessionConfig {
+        stt_model: Some("bad-model".to_owned()),
+        ..Default::default()
+    };
+    let rejected = call.configure(bad).await;
+    assert!(
+        matches!(
+            &rejected,
+            Err(Error::CommandRejected {
+                recoverable: true,
+                ..
+            })
+        ),
+        "input: an invalid session update; got {rejected:?}, want CommandRejected"
+    );
+    let applied = call.configure(SessionConfig::default()).await;
+    assert!(
+        applied.is_ok(),
+        "input: a valid update after a rejected one; got {applied:?}, want Ok"
+    );
+}
+
+#[tokio::test]
+async fn back_to_back_configurations_are_answered_one_at_a_time_each_with_its_own_settings() {
+    let vox = start().await;
+    let call = attached(&vox).await;
+    let first = SessionConfig {
+        voice: Some("v1".to_owned()),
+        ..Default::default()
+    };
+    let second = SessionConfig {
+        voice: Some("v2".to_owned()),
+        ..Default::default()
+    };
+    let (first, second) = tokio::join!(call.configure(first), call.configure(second));
+    let voices = (
+        first.map(|created| created.voice),
+        second.map(|created| created.voice),
+    );
+    assert!(
+        matches!(&voices, (Ok(a), Ok(b)) if a == "v1" && b == "v2"),
+        "input: two configurations started together; got {voices:?}, want v1 and v2 in order"
+    );
+}

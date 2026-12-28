@@ -1,15 +1,17 @@
 //! Correlation of response starts with Vox's answers, and the closed state of a call.
 
 use super::codes::ErrorCode;
+use super::command::RequestedFlags;
 use super::command::ResponseOutput;
-use super::event::Event;
+use super::event::{Event, SessionCreated};
 use crate::error::{CloseReason, Error, Result};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex as TurnLock, MutexGuard as Turn, oneshot};
 use tokio::time::Instant;
 
 const RESPONSE_START_STEP: &str = "response start";
+const SESSION_UPDATE_STEP: &str = "session update";
 
 /// Vox accepted a response start.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +50,7 @@ pub enum StartOutcome {
 #[derive(Debug, Default)]
 pub struct PendingStarts {
     state: Mutex<StartState>,
+    configure_turn: TurnLock<()>,
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +59,14 @@ struct StartState {
     failure: Option<Error>,
     next_ticket: u64,
     waiting: HashMap<String, Waiter>,
+    configuring: Option<Configuring>,
+    applied: RequestedFlags,
+}
+
+#[derive(Debug)]
+struct Configuring {
+    flags: RequestedFlags,
+    answer: oneshot::Sender<Result<SessionCreated>>,
 }
 
 #[derive(Debug)]
@@ -100,33 +111,71 @@ impl PendingStarts {
         }
     }
 
+    pub(crate) async fn begin_configure(&self, flags: RequestedFlags) -> Result<Configure<'_>> {
+        let turn = self.configure_turn.lock().await;
+        let mut state = self.state();
+        if let Some(reason) = state.closed {
+            return Err(Error::Closed(reason));
+        }
+        let (answer, receiver) = oneshot::channel();
+        state.configuring = Some(Configuring { flags, answer });
+        Ok(Configure {
+            pending: self,
+            receiver,
+            _turn: turn,
+        })
+    }
+
+    pub(crate) fn applied_flags(&self) -> RequestedFlags {
+        self.state().applied
+    }
+
     pub(crate) fn observe(&self, event: &Event) {
-        let (generation, outcome) = match event {
-            Event::ResponseCreated(created) => (
-                &created.generation_id,
-                StartOutcome::Accepted(Accepted {
+        match event {
+            Event::ResponseCreated(created) => {
+                let accepted = Accepted {
                     generation_id: created.generation_id.clone(),
                     response_id: created.response_id.clone(),
                     output: created.output.clone(),
-                }),
-            ),
-            Event::Error(error) => {
-                let Some(generation) = &error.generation_id else {
-                    return;
                 };
-                let rejected = Rejected {
-                    generation_id: generation.clone(),
+                self.answer_start(&created.generation_id, StartOutcome::Accepted(accepted));
+            }
+            Event::Error(error) => match &error.generation_id {
+                Some(generation) => {
+                    let rejected = Rejected {
+                        generation_id: generation.clone(),
+                        code: error.code.clone(),
+                        message: error.message.clone(),
+                        recoverable: error.recoverable,
+                    };
+                    self.answer_start(generation, StartOutcome::Rejected(rejected));
+                }
+                None => self.answer_configure(Err(Error::CommandRejected {
                     code: error.code.clone(),
                     message: error.message.clone(),
                     recoverable: error.recoverable,
-                };
-                (generation, StartOutcome::Rejected(rejected))
-            }
-            _ => return,
-        };
+                })),
+            },
+            Event::SessionCreated(created) => self.answer_configure(Ok(created.clone())),
+            _ => {}
+        }
+    }
+
+    fn answer_start(&self, generation: &str, outcome: StartOutcome) {
         if let Some(waiter) = self.state().waiting.remove(generation) {
             drop(waiter.answer.send(outcome));
         }
+    }
+
+    fn answer_configure(&self, outcome: Result<SessionCreated>) {
+        let mut state = self.state();
+        let Some(configuring) = state.configuring.take() else {
+            return;
+        };
+        if outcome.is_ok() {
+            state.applied = configuring.flags;
+        }
+        drop(configuring.answer.send(outcome));
     }
 
     pub(crate) fn close(&self, reason: CloseReason) {
@@ -140,6 +189,7 @@ impl PendingStarts {
             state.failure = failure;
         }
         state.waiting.clear();
+        state.configuring = None;
     }
 
     fn terminal_error(&self) -> Error {
@@ -156,6 +206,28 @@ impl PendingStarts {
 
     fn state(&self) -> MutexGuard<'_, StartState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(crate) struct Configure<'a> {
+    pending: &'a PendingStarts,
+    receiver: oneshot::Receiver<Result<SessionCreated>>,
+    _turn: Turn<'a, ()>,
+}
+
+impl Configure<'_> {
+    pub(crate) async fn answer_by(&mut self, deadline: Instant) -> Result<SessionCreated> {
+        match tokio::time::timeout_at(deadline, &mut self.receiver).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => Err(self.pending.terminal_error()),
+            Err(_) => Err(Error::timeout(SESSION_UPDATE_STEP)),
+        }
+    }
+}
+
+impl Drop for Configure<'_> {
+    fn drop(&mut self) {
+        self.pending.state().configuring = None;
     }
 }
 
@@ -242,6 +314,82 @@ mod tests {
                 })
             ),
             "input: the stream failed with Unavailable while a start waited; got {outcome:?}, want that Rpc error"
+        );
+    }
+
+    fn error_for(generation: Option<&str>) -> Event {
+        Event::Error(crate::conversation::ErrorEvent {
+            message: "refused".to_owned(),
+            code: crate::conversation::ErrorCode::from_wire("command_invalid"),
+            recoverable: true,
+            generation_id: generation.map(ToOwned::to_owned),
+        })
+    }
+
+    fn session_created() -> Event {
+        Event::SessionCreated(SessionCreated {
+            turn_profile: String::new(),
+            policy: None,
+            turn_previews: false,
+            turn_detector: String::new(),
+            stt_model: String::new(),
+            tts_model: String::new(),
+            voice: String::new(),
+            language: String::new(),
+            sample_rate: 0,
+            vad_backend: String::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn an_error_for_a_pending_start_does_not_answer_the_configuration() {
+        let pending = PendingStarts::default();
+        let flags = RequestedFlags {
+            include_word_timestamps: true,
+            speech_context: false,
+        };
+        let mut configure = pending.begin_configure(flags).await.unwrap();
+        let mut start = pending.register("g").unwrap();
+        pending.observe(&error_for(Some("g")));
+        let started = start
+            .outcome_by(Instant::now() + Duration::from_secs(1))
+            .await;
+        let waiting = configure
+            .answer_by(Instant::now() + Duration::from_millis(10))
+            .await;
+        assert!(
+            matches!(started, Ok(StartOutcome::Rejected(_)))
+                && matches!(waiting, Err(Error::Timeout { .. }))
+                && pending.applied_flags() == RequestedFlags::default(),
+            "input: an error carrying a pending start's generation id; got {started:?} and {waiting:?}, want the start rejected and the configuration still waiting"
+        );
+    }
+
+    #[tokio::test]
+    async fn flags_are_applied_only_when_vox_answers_with_session_created() {
+        let pending = PendingStarts::default();
+        let asked = RequestedFlags {
+            include_word_timestamps: true,
+            speech_context: true,
+        };
+        let mut refused = pending.begin_configure(asked).await.unwrap();
+        pending.observe(&error_for(None));
+        let refusal = refused
+            .answer_by(Instant::now() + Duration::from_secs(1))
+            .await;
+        let after_refusal = pending.applied_flags();
+        drop(refused);
+        let mut accepted = pending.begin_configure(asked).await.unwrap();
+        pending.observe(&session_created());
+        let applied = accepted
+            .answer_by(Instant::now() + Duration::from_secs(1))
+            .await;
+        assert!(
+            matches!(refusal, Err(Error::CommandRejected { .. }))
+                && after_refusal == RequestedFlags::default()
+                && applied.is_ok()
+                && pending.applied_flags() == asked,
+            "input: refused then accepted update; got {refusal:?}, flags {after_refusal:?} after the refusal, {applied:?}, want CommandRejected, no flags, then the asked flags"
         );
     }
 }

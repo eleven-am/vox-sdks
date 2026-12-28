@@ -297,3 +297,40 @@ async fn setup_ends_when_events_overflow_while_the_hook_is_pending() {
         "input: 4,200 events while the hook never returns; got {refusal}, want the setup refused"
     );
 }
+
+#[tokio::test]
+async fn session_created_ignores_the_flags_of_a_rejected_configuration() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|session: GatewaySession| {
+        Box::pin(async move {
+            session.call.configure(SessionConfig::default()).await?;
+            let bad = SessionConfig {
+                stt_model: Some("bad-model".to_owned()),
+                include_word_timestamps: true,
+                speech_context: true,
+                ..Default::default()
+            };
+            match session.call.configure(bad).await {
+                Err(eleven_vox::Error::CommandRejected { .. }) => Ok(()),
+                other => Err(format!("the invalid update was not rejected: {other:?}").into()),
+            }
+        })
+    });
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    next_frame(&mut socket).await;
+    let created = next_frame(&mut socket).await;
+    assert_eq!(
+        (
+            created["type"].as_str(),
+            created["data"]["session"]["include_word_timestamps"].as_bool(),
+            created["data"]["session"]["speech_context"].as_bool(),
+        ),
+        (Some("session.created"), Some(false), Some(false)),
+        "input: a valid update, then a rejected one asking for both flags; got {created}"
+    );
+}
