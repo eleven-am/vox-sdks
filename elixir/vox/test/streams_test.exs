@@ -30,10 +30,10 @@ defmodule ElevenVox.StreamsTest do
   end
 
   setup do
-    {server, url} = V.Fake.start(self())
+    {_, url} = V.Fake.start(self())
     {:ok, c} = V.connect(url, fn -> "service" end)
     on_exit(fn -> V.close(c) end)
-    %{client: c, server: server}
+    %{client: c}
   end
 
   test "config, PCM, Opus, encoded and finish retain the request fields", %{client: c} do
@@ -86,10 +86,10 @@ defmodule ElevenVox.StreamsTest do
   end
 
   test "queued updates wait for the preceding answer beyond the command timeout", %{
-    client: client,
-    server: server
+    client: client
   } do
     {:ok, call} = V.attach_rtc(client, "room")
+    assert_receive {:connection, "Control", server}
     first = Task.async(fn -> V.configure(call, voice: "hold") end)
     assert_receive {:request, "Control", %{msg: {:session_update, %{voice: "hold"}}}}, 1000
     second = Task.async(fn -> V.configure(call, voice: "second") end)

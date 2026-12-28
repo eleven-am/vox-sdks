@@ -5,7 +5,7 @@ defmodule ElevenVox.ProtocolTest do
 
   test "malformed known events fail rather than succeeding with an empty output" do
     for event <- [{:response_created, %{output: nil}}, {:event, %{payload_json: "{"}}] do
-      assert_raise Error, fn -> Event.decode(%{msg: event}) end
+      assert {:error, %Error{kind: :protocol}} = Event.decode(%{msg: event})
     end
 
     assert Event.decode(%{msg: nil}) == :skip

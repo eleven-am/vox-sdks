@@ -1,4 +1,4 @@
-defmodule ElevenVox.Configuration do
+defmodule ElevenVox.SessionUpdates do
   @moduledoc false
   alias ElevenVox.Error
   defstruct [:active, queue: :queue.new(), applied: %{}]
@@ -32,7 +32,7 @@ defmodule ElevenVox.Configuration do
 
   def observe(%{active: {from, _}} = s, {:error, %{generation_id: id} = m} = event)
       when id in [nil, ""] do
-    GenServer.reply(from, {:error, struct(Error, Map.put(m, :kind, :rejected))})
+    GenServer.reply(from, Error.rejected(m))
     {%{s | active: nil}, event}
   end
 

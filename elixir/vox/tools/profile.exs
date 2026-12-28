@@ -36,6 +36,7 @@ defmodule Profile do
     end
   end
 
+  defp check_definition(path, {:dbg, meta, _}), do: raise("debug call in #{path}:#{meta[:line]}")
   defp check_definition(_, _), do: :ok
 
   defp arity({:when, _, [head | _]}), do: arity(head)
@@ -72,7 +73,8 @@ defmodule Profile do
   def docs do
     for module <- Application.spec(:eleven_vox, :modules),
         String.starts_with?(inspect(module), "ElevenVox") do
-      {:docs_v1, _, _, _, _, _, entries} = Code.fetch_docs(module)
+      {:docs_v1, _, _, _, doc, _, entries} = Code.fetch_docs(module)
+      if doc == :none, do: raise("missing module documentation on #{inspect(module)}")
 
       for {{kind, name, arity}, _, _, :none, _} <- entries,
           kind in [:function, :type, :callback] do

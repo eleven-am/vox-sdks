@@ -3,7 +3,6 @@
 /deps/
 /doc/
 /erl_crash.dump
-/vox_rtc_server-*.tar
 
 /.mix/
 /.hex/

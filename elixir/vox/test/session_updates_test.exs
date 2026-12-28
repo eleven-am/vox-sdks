@@ -1,17 +1,17 @@
-defmodule ElevenVox.ConfigurationTest do
+defmodule ElevenVox.SessionUpdatesTest do
   use ExUnit.Case, async: true
-  alias ElevenVox.Configuration
+  alias ElevenVox.SessionUpdates
 
   test "only an unscoped conversation error rejects an update" do
     tag = make_ref()
-    s = %Configuration{active: {{self(), tag}, %{}}}
+    s = %SessionUpdates{active: {{self(), tag}, %{}}}
 
     for event <- [{:signaling_error, %{generation_id: ""}}, {:error, %{generation_id: "expired"}}] do
-      assert {^s, ^event} = Configuration.observe(s, event)
+      assert {^s, ^event} = SessionUpdates.observe(s, event)
     end
 
     {next, _} =
-      Configuration.observe(s, {:error, %{generation_id: "", message: "invalid"}})
+      SessionUpdates.observe(s, {:error, %{generation_id: "", message: "invalid"}})
 
     assert next.active == nil
     assert_received {^tag, {:error, %ElevenVox.Error{kind: :rejected}}}

@@ -122,7 +122,7 @@ defmodule ElevenVox.Event do
     if t.is_partial do
       {:partial, Map.take(t, [:text, :start_ms, :end_ms])}
     else
-      {:final, transcript(t)}
+      project(:final, t)
     end
   end
 
@@ -130,7 +130,7 @@ defmodule ElevenVox.Event do
   def decode(%Vox.StreamOutput{msg: {:error, m}}), do: {:error, %{message: m.message}}
   def decode(%Vox.RtcControlServerMessage{msg: {:error, e}}), do: {:signaling_error, details(e)}
   def decode(%{msg: {:error, e}}), do: {:error, details(e)}
-  def decode(%{msg: {:transcript_done, m}}), do: {:transcript_done, transcript(m)}
+  def decode(%{msg: {:transcript_done, m}}), do: project(:transcript_done, m)
 
   def decode(%{msg: {:state_changed, s}}) do
     {:state_changed,
@@ -140,45 +140,55 @@ defmodule ElevenVox.Event do
   def decode(%{msg: {:browser_event, e}}) do
     case Jason.decode(e.payload_json) do
       {:ok, json} -> {:browser_event, %{name: e.event, json: json}}
-      _ -> raise Error, kind: :protocol, message: "invalid browser JSON"
+      _ -> Error.fail(:protocol, "invalid browser JSON")
     end
   end
 
-  def decode(%{msg: {:session_created, %{sample_rate: rate}}}) when rate not in 8000..48000,
-    do: raise(Error, kind: :protocol, message: "invalid session audio rate")
+  def decode(%{msg: {:session_created, %{sample_rate: rate}} = event}) do
+    if ElevenVox.Audio.Rules.sample_rate?(rate),
+      do: event,
+      else: Error.fail(:protocol, "invalid session audio rate")
+  end
 
   def decode(%{msg: {:response_created, %{output: nil}}}),
-    do: raise(Error, kind: :protocol, message: "missing response output")
+    do: Error.fail(:protocol, "missing response output")
 
   def decode(%{msg: {:event, e}}) do
     case Jason.decode(e.payload_json) do
       {:ok, payload} when is_map(payload) -> {:wire, %{type: e.type, payload: payload}}
-      _ -> raise Error, kind: :protocol, message: "invalid RTC wire payload"
+      _ -> Error.fail(:protocol, "invalid RTC wire payload")
     end
   end
 
   def decode(%{msg: {:answer, %{answer: %{type: "answer", sdp: sdp}}} = pair})
       when is_binary(sdp) do
-    if String.trim(sdp) == "", do: raise(Error, kind: :protocol, message: "empty SDP answer")
-    pair
+    if String.trim(sdp) == "", do: Error.fail(:protocol, "empty SDP answer"), else: pair
   end
 
   def decode(%{msg: {:answer, _}}),
-    do: raise(Error, kind: :protocol, message: "invalid SDP answer")
+    do: Error.fail(:protocol, "invalid SDP answer")
 
   def decode(%{msg: pair}), do: pair
 
-  @doc "Project transcript data without legacy annotations or protobuf internals."
+  defp project(kind, message) do
+    with {:ok, result} <- transcript(message), do: {kind, result}
+  end
+
+  @doc "Project a transcript or report an invalid speech context as a protocol failure."
   def transcript(m) do
-    context = SpeechContext.decode(m.speech_context)
+    case SpeechContext.decode(m.speech_context) do
+      {:ok, context} ->
+        result =
+          m
+          |> Map.from_struct()
+          |> Map.drop([:entities, :topics, :__unknown_fields__, :is_partial])
+          |> Map.put(:speech_context, context)
 
-    if m.speech_context && is_nil(context),
-      do: raise(Error, kind: :protocol, message: "invalid speech context")
+        {:ok, result}
 
-    m
-    |> Map.from_struct()
-    |> Map.drop([:entities, :topics, :__unknown_fields__, :is_partial])
-    |> Map.put(:speech_context, context)
+      {:error, :invalid} ->
+        Error.fail(:protocol, "invalid speech context")
+    end
   end
 
   defp details(m) do

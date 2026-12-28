@@ -158,35 +158,9 @@ divergence is bookkeeping, not API; future sync releases either keep Rust on
 its own line or move the others to the same minor — owner's call at next
 release, no action this round.
 
-## Elixir (`elixir/vox_rtc_server`)
+## Elixir
 
-Correctness:
-1. Re-vendor `priv/proto/vox.proto` from vox main (the server reserved field 4
-   `stable_speaking_min_ms` in `ConversationTurnPolicy`), regenerate the
-   vendored `vox.pb.ex`, and remove the field from the public
-   `VoxRtcServer.TurnPolicy` struct (types.ex ~58). A knob the server silently
-   drops must not be advertised.
-2. `track_response_completion` (session.ex ~458): clear the ambient
-   `response_generation_id` on terminal `error` events (e.g.
-   `response_failed`), not only on done/cancelled. Test: after a failed
-   response, a bare `append_response_text` with default options mints/uses a
-   fresh generation rather than re-stamping the dead one.
-3. `browser_events` (client.ex ~56): stop defaulting to `false` (which encodes
-   presence and actively disables forwarding). Omit the field unless the
-   caller sets it, so the server default applies.
-
-Deletions:
-4. `VoxRtcServer` facade delegates (vox_rtc_server.ex ~12-20): unreferenced;
-   keep the module + moduledoc, drop the three delegates.
-5. Client redundant teardown: drop `terminate/2`'s close loop; the owner
-   monitor already closes sessions on Client death (test-pinned). Keep the
-   synchronous graceful path in `handle_call(:close)` with its
-   "client_closed" reason.
-6. `generation_id` dual uniqueness (session.ex ~404): `unique_integer`
-   alone; drop the per-session counter.
-
-SDK_SYNC round-1 items do not apply (gRPC transport); no reconnection
-machinery is added.
+The original RTC server package has been retired. See [the Elixir SDK](elixir/vox/README.md) for the current gRPC and gateway contracts.
 
 ## Green bars
 

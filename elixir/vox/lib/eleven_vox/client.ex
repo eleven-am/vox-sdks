@@ -1,5 +1,8 @@
 defmodule ElevenVox.Client do
-  @moduledoc "Reusable gRPC channel and asynchronous, caller-owned credential source."
+  @moduledoc false
+  @token_timeout 10_000
+  @typedoc "Opaque connection returned by ElevenVox.connect/2."
+  @opaque t :: %__MODULE__{}
   alias ElevenVox.Error
   @derive {Inspect, except: [:channel, :source]}
   @enforce_keys [:channel, :source]
@@ -7,7 +10,15 @@ defmodule ElevenVox.Client do
 
   @doc "Connect to an origin using system roots. Only loopback permits no source."
   def connect(endpoint, source) do
-    url = URI.new!(endpoint)
+    unless is_binary(endpoint) and String.valid?(endpoint),
+      do: raise(ArgumentError, "expected a Vox origin")
+
+    url =
+      case URI.new(endpoint) do
+        {:ok, origin} -> origin
+        {:error, _} -> raise ArgumentError, "expected a Vox origin"
+      end
+
     validate!(url, source)
     options = [adapter: GRPC.Client.Adapters.Mint, codec: ElevenVox.Codec] ++ tls(url.scheme)
 
@@ -52,8 +63,15 @@ defmodule ElevenVox.Client do
       cred: GRPC.Credential.new(ssl: [verify: :verify_peer, cacerts: :public_key.cacerts_get()])
     ]
 
-  @doc "Return the process that owns the shared Mint connection."
+  @doc "Isolate the grpc 1.0.2 Mint adapter payload used to monitor stream cancellation."
   def connection(%__MODULE__{channel: %{adapter_payload: %{conn_pid: pid}}}), do: pid
+
+  @doc "Give a stream its own connection so cancellation cannot race completed requests on the shared Mint channel."
+  def isolate(client) do
+    if Process.alive?(connection(client)),
+      do: connect(client.endpoint, client.source),
+      else: Error.fail(:closed, "channel closed")
+  end
 
   @doc "Close the shared channel, interrupting active calls."
   def close(%__MODULE__{channel: ch}) do
@@ -93,7 +111,7 @@ defmodule ElevenVox.Client do
   defp options(token), do: [metadata: %{"authorization" => "Bearer " <> token}]
 
   @doc "Translate one gRPC response, redacting sensitive diagnostics."
-  def result({:ok, :malformed_protobuf}, _), do: Error.fail(:protocol, "malformed protobuf")
+  def result({:ok, %Error{} = error}, _), do: {:error, error}
   def result({:ok, _} = ok, _), do: ok
   def result({:error, %{status: _} = e}, token), do: Error.rpc(e, token)
   def result({:error, _}, _), do: Error.fail(:closed, "stream interrupted")
@@ -108,7 +126,7 @@ defmodule ElevenVox.Client do
     :exit, cause -> Error.fail(:token_unavailable, "token unavailable", cause)
   end
 
-  defp token(%Task{} = task), do: task |> Task.await(10_000) |> token()
+  defp token(%Task{} = task), do: task |> Task.await(@token_timeout) |> token()
   defp token({:error, cause}), do: Error.fail(:token_unavailable, "token unavailable", cause)
   defp token({:ok, value}), do: token(value)
 

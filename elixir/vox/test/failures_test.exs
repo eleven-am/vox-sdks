@@ -15,7 +15,7 @@ defmodule ElevenVox.FailuresTest do
 
   test "invalid samples terminate synthesis", %{client: c} do
     {:ok, chunks} = V.synthesize(c, "malformed")
-    assert [{:error, %{kind: :protocol}}] = Enum.to_list(chunks)
+    assert %{kind: :protocol} = assert_raise(V.Error, fn -> Enum.to_list(chunks) end)
   end
 
   test "a disconnected stream interrupts synthesis", %{client: c} do
@@ -23,17 +23,18 @@ defmodule ElevenVox.FailuresTest do
   end
 
   test "a missing SDP payload is malformed" do
-    assert_raise V.Error, fn -> V.Event.decode(%{msg: {:answer, %Vox.RtcControlAnswer{}}}) end
+    assert {:error, %V.Error{kind: :protocol}} =
+             V.Event.decode(%{msg: {:answer, %Vox.RtcControlAnswer{}}})
   end
 
   test "client shutdown wakes blocked audio and conversation readers", %{client: c} do
     {:ok, call} = V.converse(c)
     {:ok, items} = V.synthesize(c, "stall")
-    audio = Task.async(fn -> Enum.to_list(items) end)
+    audio = Task.async(fn -> assert_raise V.Error, fn -> Enum.to_list(items) end end)
     events = Task.async(fn -> assert_raise V.Error, fn -> Enum.to_list(V.events(call)) end end)
     assert :ok = V.close(c)
 
-    assert {:ok, [{:error, %{kind: :closed}}]} =
+    assert {:ok, %{kind: :closed}} =
              Task.yield(audio, 1000) || Task.shutdown(audio, :brutal_kill)
 
     assert {:ok, %{kind: :closed}} =
@@ -61,7 +62,7 @@ defmodule ElevenVox.FailuresTest do
 
   test "halting playback closes the synthesis request and keeps the client usable", %{client: c} do
     {:ok, chunks} = V.synthesize(c, "partial")
-    assert [{:ok, _}] = Enum.take(chunks, 1)
+    assert [%{pcm16: _}] = Enum.take(chunks, 1)
     assert_receive {:connection, "Synthesize", pid}
     assert_receive {:disconnected, ^pid}, 1000
     assert {:ok, _} = V.health(c)
@@ -75,7 +76,7 @@ defmodule ElevenVox.FailuresTest do
 
   test "empty structured SDP cannot become an answer" do
     msg = %Vox.RtcControlAnswer{answer: %Vox.RtcSessionDescription{}}
-    assert_raise V.Error, fn -> V.Event.decode(%{msg: {:answer, msg}}) end
+    assert {:error, %V.Error{kind: :protocol}} = V.Event.decode(%{msg: {:answer, msg}})
   end
 
   test "malformed protobuf ends synthesis with a protocol error", %{client: c} do

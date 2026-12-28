@@ -8,6 +8,7 @@ defmodule LiveCheck do
 
   @doc "Run each step with a deadline, exposing no bearer or service secrets."
   def run do
+    {:ok, _} = Application.ensure_all_started(:inets)
     steps = if System.get_env("VOX_LIVE_ADMIN") == "1", do: @steps ++ [:admin], else: @steps
 
     case V.connect(@origin, &token/0) do
@@ -125,7 +126,7 @@ defmodule LiveCheck do
   end
 
   defp step(:admin, s) do
-    with {:ok, b} <- V.create_voice(s.client, "sdk-check-" <> V.uuid(), s.wav),
+    with {:ok, b} <- V.create_voice(s.client, "sdk-check-" <> ElevenVox.Generation.uuid(), s.wav),
          {:ok, %{deleted: true}} <- V.delete_voice(s.client, b.voice.id),
          do: {:ok, %{}}
   end

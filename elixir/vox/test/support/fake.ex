@@ -3,23 +3,23 @@ defmodule ElevenVox.Fake do
   import Bitwise
 
   @doc "Serve loopback connections and report each request to the test process."
-  def start(owner) do
+  def start(owner, overrides \\ %{}) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listener)
 
     pid =
-      spawn_link(fn -> accept(listener, owner) end)
+      spawn_link(fn -> accept(listener, owner, overrides) end)
 
     {pid, "http://127.0.0.1:#{port}"}
   end
 
-  defp accept(listener, owner) do
+  defp accept(listener, owner, overrides) do
     with {:ok, socket} <- :gen_tcp.accept(listener) do
-      spawn_link(fn -> accept(listener, owner) end)
+      spawn_link(fn -> accept(listener, owner, overrides) end)
 
       with {:ok, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"} <- :gen_tcp.recv(socket, 24) do
         frame(socket, {4, 0, 0}, <<>>)
-        loop(socket, %{table: HPAX.new(4096), paths: %{}, owner: owner})
+        loop(socket, %{table: HPAX.new(4096), paths: %{}, owner: owner, overrides: overrides})
         send(owner, {:disconnected, self()})
       end
     end
@@ -52,7 +52,7 @@ defmodule ElevenVox.Fake do
 
   defp handle(socket, {0, flags, id, data}, state) do
     path = state.paths[id]
-    status = request(socket, id, {path, data}, state.owner)
+    status = request(socket, id, {path, data}, state)
 
     cond do
       status == :drop -> :gen_tcp.close(socket)
@@ -70,11 +70,11 @@ defmodule ElevenVox.Fake do
   defp request(_, _, {"Synthesize", <<>>}, _), do: :hold
   defp request(_, _, {_, <<>>}, _), do: :done
 
-  defp request(socket, id, {path, <<0, n::32, body::binary-size(n)>>}, owner) do
+  defp request(socket, id, {path, <<0, n::32, body::binary-size(n)>>}, state) do
     {type, reply} = Map.fetch!(ElevenVox.Fixtures.routes(), path)
     msg = type.decode(body)
-    send(owner, {:request, path, msg})
-    {frames, status} = reply.(msg)
+    send(state.owner, {:request, path, msg})
+    {frames, status} = Map.get(state.overrides, path, reply).(msg)
 
     Enum.each(frames, fn value ->
       bytes = encode(value)

@@ -1,5 +1,11 @@
 #!/bin/sh
 set -eu
+cd "$(dirname "$0")"
+python - <<'PYTHON'
+from importlib.metadata import version
+if version("grpcio-tools") != "1.80.0":
+    raise SystemExit("Install grpcio-tools==1.80.0 before generating bindings")
+PYTHON
 mkdir -p _build lib/generated
 mix deps.compile protobuf
 cat > _build/protoc-gen-elixir <<'PLUGIN'
@@ -16,4 +22,9 @@ source = Path("lib/generated/vox/vox.pb.ex")
 source.write_text(f"# Generated from proto/vox.proto. Do not edit.\n# vox.proto SHA-256 {digest}\n" + source.read_text())
 PYTHON
 mix format lib/generated/vox/vox.pb.ex
-sha256sum lib/generated/vox/vox.pb.ex > lib/generated/vox/vox.pb.ex.sha256
+python - <<'PYTHON'
+from pathlib import Path
+from hashlib import sha256
+source = Path("lib/generated/vox/vox.pb.ex")
+Path(f"{source}.sha256").write_text(f"{sha256(source.read_bytes()).hexdigest()}  {source}\n")
+PYTHON

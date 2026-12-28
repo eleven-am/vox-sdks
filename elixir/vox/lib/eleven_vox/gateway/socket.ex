@@ -3,6 +3,7 @@ defmodule ElevenVox.Gateway.Socket do
   @behaviour WebSock
   alias ElevenVox, as: V
   alias ElevenVox.Gateway.Wire
+  @close_reason_bytes 1..123
   @max_generation 9_007_199_254_740_991
 
   @impl true
@@ -22,13 +23,13 @@ defmodule ElevenVox.Gateway.Socket do
          {:ok, state} <- prepare_reader(call, bootstrap) do
       {:push, ready, state}
     else
-      {:ended, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
+      {:ended, reason} when is_binary(reason) and byte_size(reason) in @close_reason_bytes ->
         {:stop, :normal, {1000, reason}, %{}}
 
       {:ended, _} ->
         {:stop, :normal, {1000, "control_stream_ended"}, %{}}
 
-      {:error, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
+      {:error, reason} when is_binary(reason) and byte_size(reason) in @close_reason_bytes ->
         V.close(call, reason)
         {:stop, :normal, {1008, reason}, %{}}
 

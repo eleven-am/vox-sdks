@@ -8,7 +8,7 @@ defmodule ElevenVox.MixProject do
     [
       app: :eleven_vox,
       version: @version,
-      elixir: "~> 1.16",
+      elixir: ">= 1.19.5 and < 2.0.0",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
@@ -21,17 +21,17 @@ defmodule ElevenVox.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :inets, :ssl]
+      extra_applications: [:logger, :ssl]
     ]
   end
 
   defp deps do
     [
-      {:grpc, "~> 1.0"},
-      {:castore, "~> 1.0"},
+      {:grpc, "~> 1.0.2"},
       {:jason, "~> 1.4"},
-      {:mint, "~> 1.9"},
-      {:plug, "~> 1.16"},
+      {:mint, "~> 1.9 and >= 1.9.3"},
+      {:plug, "~> 1.20 and >= 1.20.3"},
+      {:hpax, "~> 1.0 and >= 1.0.4"},
       {:protobuf, "~> 0.17"},
       {:websock_adapter, "~> 0.6"},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false}
@@ -45,7 +45,7 @@ defmodule ElevenVox.MixProject do
     [
       licenses: ["GPL-3.0-or-later"],
       links: %{"GitHub" => @source_url},
-      files: ["lib", "generate.sh", "mix.exs", "README.md"]
+      files: ["lib", "mix.exs", "README.md"]
     ]
   end
 end

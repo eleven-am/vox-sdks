@@ -1,10 +1,19 @@
 defmodule ElevenVox do
-  @moduledoc "Authenticated speech and streaming sessions over Vox gRPC."
+  @moduledoc """
+  Authenticated speech and streaming sessions over Vox gRPC.
+
+  The process opening a call must stay alive. Its exit cancels the RPC.
+  A command write waiting more than five seconds cancels the call.
+  Configure acknowledgements and response-start outcomes have their own waits.
+  """
   alias ElevenVox.{Client, Audio, Session, Event}
+  @opening_timeout 5_000
+  @attach_timeout 10_000
+  @response_timeout 10_000
   @max_audio 64 * 1024 * 1024
 
   @typedoc "A caller-owned handle to one open stream."
-  @type call :: {module(), pid()}
+  @type call :: ElevenVox.Call.t()
   @typedoc "A typed transport, protocol, authentication or command failure."
   @type failure :: {:error, ElevenVox.Error.t()}
   @typedoc "The immediate response to a command submission."
@@ -15,31 +24,31 @@ defmodule ElevenVox do
   @type result(value) :: {:ok, value} | failure()
 
   @doc "Connect to an origin with a zero-argument raw token provider. Only loopback may omit it."
-  @spec connect(String.t(), (-> term()) | nil) :: result(%Client{})
+  @spec connect(String.t(), (-> term()) | nil) :: result(Client.t())
   defdelegate connect(endpoint, source \\ nil), to: Client
 
-  @doc "Release the channel and all its active calls."
-  @spec close(%Client{} | call()) :: submitted()
+  @doc "Close a client and its calls, or close one call with the default reason. Closing a call waits at most five seconds."
+  @spec close(Client.t() | call()) :: submitted()
   def close(%Client{} = client), do: Client.close(client)
   def close(call), do: close(call, "")
 
   @doc "Read service health with a fresh token."
-  @spec health(%Client{}) :: result(%Vox.HealthResponse{})
+  @spec health(Client.t()) :: result(%Vox.HealthResponse{})
   def health(client),
     do: Client.request(client, &Vox.HealthService.Stub.health/3, %Vox.HealthRequest{})
 
   @doc "List available engines."
-  @spec list_models(%Client{}) :: result(%Vox.ListModelsResponse{})
+  @spec list_models(Client.t()) :: result(%Vox.ListModelsResponse{})
   def list_models(client),
     do: Client.request(client, &Vox.ModelService.Stub.list/3, %Vox.ListModelsRequest{})
 
   @doc "Look up model configuration and layers."
-  @spec show_model(%Client{}, String.t()) :: result(%Vox.ShowResponse{})
+  @spec show_model(Client.t(), String.t()) :: result(%Vox.ShowResponse{})
   def show_model(client, name),
     do: Client.request(client, &Vox.ModelService.Stub.show/3, %Vox.ShowRequest{name: name})
 
   @doc "List voices optionally filtered by model."
-  @spec list_voices(%Client{}, String.t()) :: result(%Vox.ListVoicesResponse{})
+  @spec list_voices(Client.t(), String.t()) :: result(%Vox.ListVoicesResponse{})
   def list_voices(client, model \\ ""),
     do:
       Client.request(client, &Vox.SynthesisService.Stub.list_voices/3, %Vox.ListVoicesRequest{
@@ -47,13 +56,13 @@ defmodule ElevenVox do
       })
 
   @doc "Store a WAV voice reference with optional gender, language and reference text."
-  @spec create_voice(%Client{}, String.t(), binary(), keyword()) ::
+  @spec create_voice(Client.t(), String.t(), binary(), keyword()) ::
           result(%Vox.CreateVoiceResponse{})
   def create_voice(client, name, audio, opts \\ []) do
     msg =
       struct!(
         Vox.CreateVoiceRequest,
-        Keyword.validate!(opts, [:gender, :language, :reference_text])
+        ElevenVox.Arguments.options!(opts, [:gender, :language, :reference_text])
       )
 
     Client.request(client, &Vox.SynthesisService.Stub.create_voice/3, %{
@@ -65,7 +74,7 @@ defmodule ElevenVox do
   end
 
   @doc "Remove a stored voice by ID."
-  @spec delete_voice(%Client{}, String.t()) :: result(%Vox.DeleteVoiceResponse{})
+  @spec delete_voice(Client.t(), String.t()) :: result(%Vox.DeleteVoiceResponse{})
   def delete_voice(client, id),
     do:
       Client.request(client, &Vox.SynthesisService.Stub.delete_voice/3, %Vox.DeleteVoiceRequest{
@@ -73,7 +82,7 @@ defmodule ElevenVox do
       })
 
   @doc "Recognize up to 64 MiB with optional timing and speech context."
-  @spec transcribe(%Client{}, binary(), keyword()) :: result(map())
+  @spec transcribe(Client.t(), binary(), keyword()) :: result(map())
   def transcribe(client, audio, opts \\ [])
 
   def transcribe(_, audio, _) when byte_size(audio) > @max_audio,
@@ -83,7 +92,7 @@ defmodule ElevenVox do
     request =
       struct!(
         Vox.TranscribeRequest,
-        Keyword.validate!(opts, [
+        ElevenVox.Arguments.options!(opts, [
           :model,
           :language,
           :word_timestamps,
@@ -97,25 +106,35 @@ defmodule ElevenVox do
              request
              | audio: audio
            }) do
-      {:ok, Event.transcript(r)}
+      Event.transcript(r)
     end
-  rescue
-    e in ElevenVox.Error -> {:error, e}
   end
 
-  @doc "Stream signed little-endian PCM16 chunks or a typed failure."
-  @spec synthesize(%Client{}, String.t(), keyword()) :: result(Enumerable.t())
+  @doc """
+  Stream signed little-endian PCM16 chunks with :model, :language, :voice, :speed
+  and a JSON object in :params. Invalid inputs raise ArgumentError. Enumeration
+  opens the RPC and raises ElevenVox.Error on failure.
+  """
+  @spec synthesize(Client.t(), String.t(), keyword()) :: result(Enumerable.t())
   def synthesize(client, text, opts \\ []) do
-    {params, opts} = Keyword.pop(opts, :params)
+    {:ok, Stream.map(synthesis(client, text, opts), &unwrap/1)}
+  end
+
+  defp unwrap({:ok, chunk}), do: chunk
+  defp unwrap({:error, error}), do: raise(error)
+
+  defp synthesis(client, text, opts) do
+    validated = ElevenVox.Arguments.options!(opts, [:params, :model, :language, :voice, :speed])
+    {params, opts} = Keyword.pop(validated, :params)
 
     req =
-      struct!(Vox.SynthesizeRequest, Keyword.validate!(opts, [:model, :language, :voice, :speed]))
+      struct!(Vox.SynthesizeRequest, opts)
 
-    msg = %{req | input: text, params: if(params, do: Google.Protobuf.from_map(params))}
+    msg = %{req | input: text, params: ElevenVox.Arguments.params(params)}
 
     ElevenVox.Arguments.encode!(msg)
     open = fn channel, opts -> Vox.SynthesisService.Stub.synthesize(channel, msg, opts) end
-    {:ok, ElevenVox.Response.stream(client, open, &chunk/1)}
+    ElevenVox.SynthesisStream.stream(client, open, &chunk/1)
   end
 
   defp chunk({:error, _} = error), do: error
@@ -126,37 +145,63 @@ defmodule ElevenVox do
   end
 
   @doc "Collect one synthesized recording and its sample rate."
-  @spec synthesize_all(%Client{}, String.t(), keyword()) ::
+  @spec synthesize_all(Client.t(), String.t(), keyword()) ::
           {:ok, binary(), pos_integer()} | failure()
   def synthesize_all(client, text, opts \\ []) do
-    with {:ok, chunks} <- synthesize(client, text, opts), do: Audio.collect(chunks)
+    Audio.collect(synthesis(client, text, opts))
   end
 
   @doc "Create an RTC session whose control may only be attached by its creator."
-  @spec create_rtc_session(%Client{}, boolean() | nil) :: result(%Vox.RtcSessionBootstrap{})
+  @spec create_rtc_session(Client.t(), boolean() | nil) :: result(%Vox.RtcSessionBootstrap{})
   def create_rtc_session(client, browser_events \\ nil) do
     Client.request(client, &Vox.RtcService.Stub.create_session/3, %Vox.RtcCreateSessionRequest{
       browser_events: browser_events
     })
   end
 
-  @doc "Open transcription with configuration first. Consume events while sending frames."
-  @spec stream_transcription(%Client{}, keyword()) :: result(call())
+  @doc """
+  Open transcription tied to the calling process. Options are :language, :sample_rate,
+  :model, :partials, :partial_window_ms, :partial_stride_ms, :include_word_timestamps,
+  :temperature and :speech_context. Invalid inputs raise ArgumentError. StreamErrorMessage
+  supplies only a message, so a startup rejection has nil code and recoverable fields.
+  """
+  @spec stream_transcription(Client.t(), keyword()) :: result(call())
   def stream_transcription(client, opts \\ []) do
-    first = %Vox.StreamInput{msg: {:config, struct!(Vox.StreamConfig, opts)}}
-    open(client, &Vox.StreamingService.Stub.stream_transcribe/2, first, {:ready, 5000})
+    first = %Vox.StreamInput{
+      msg:
+        {:config,
+         struct!(
+           Vox.StreamConfig,
+           ElevenVox.Arguments.options!(opts, [
+             :language,
+             :sample_rate,
+             :model,
+             :partials,
+             :partial_window_ms,
+             :partial_stride_ms,
+             :include_word_timestamps,
+             :temperature,
+             :speech_context
+           ])
+         )}
+    }
+
+    Session.open(client, &Vox.StreamingService.Stub.stream_transcribe/2, first,
+      expected: :ready,
+      timeout: @opening_timeout
+    )
   end
 
   @doc "Submit a signed little-endian PCM16 frame to streaming transcription."
   @spec send_pcm(call(), binary(), non_neg_integer()) :: submitted()
   def send_pcm(call, data, rate \\ 0),
-    do: send_frame(call, :audio, %Vox.AudioFrame{pcm16: data, sample_rate: rate})
+    do: Session.command(call, :audio, %Vox.AudioFrame{pcm16: data, sample_rate: rate})
 
   @doc "Submit a single Opus packet."
   @spec send_opus(call(), binary(), non_neg_integer(), non_neg_integer()) :: submitted()
   def send_opus(call, data, rate, channels),
     do:
-      send_frame(call, :opus_frame, %Vox.OpusFrame{
+      Session.command(call, :opus_frame, %Vox.OpusFrame{
         data: data,
         sample_rate: rate,
         channels: channels
@@ -165,56 +210,64 @@ defmodule ElevenVox do
   @doc "Submit a container-encoded audio frame."
   @spec send_encoded(call(), binary(), String.t()) :: submitted()
   def send_encoded(call, data, format),
-    do: send_frame(call, :encoded_audio, %Vox.EncodedAudioFrame{data: data, format: format})
+    do: Session.command(call, :encoded_audio, %Vox.EncodedAudioFrame{data: data, format: format})
 
-  @doc "Send end of stream and half-close transcription input."
+  @doc "Send EndOfStream and half-close input. Continue reading events until Vox finishes."
   @spec finish(call()) :: submitted()
-  def finish({Vox.StreamInput, _} = call) do
-    with :ok <- send_frame(call, :end_of_stream, %Vox.EndOfStream{}), do: close(call)
-  end
+  defdelegate finish(call), to: Session
 
-  @doc "Open a PCM session. The caller cancels device echoes, plays audio and obeys suspend, resume and clear. No reconnect."
-  @spec converse(%Client{}, keyword(), non_neg_integer()) :: result(call())
-  def converse(client, config \\ [], timeout \\ 5000) do
+  @doc """
+  Open a PCM call owned by this process. The call ends with the stream and never reconnects.
+  Set :stt_model, :tts_model, :voice, :language, :sample_rate, :turn_profile,
+  :include_word_timestamps, :speech_context or :turn_previews. Invalid inputs raise
+  ArgumentError. Timeout is in milliseconds. The caller cancels device echoes,
+  plays audio and obeys suspend, resume and clear.
+  """
+  @spec converse(Client.t(), keyword(), non_neg_integer()) :: result(call())
+  def converse(client, config \\ [], timeout \\ @opening_timeout) do
     first = %Vox.ConverseClientMessage{msg: {:session_update, settings(config)}}
-    open(client, &Vox.ConversationService.Stub.converse/2, first, {:session_created, timeout})
+
+    Session.open(client, &Vox.ConversationService.Stub.converse/2, first,
+      expected: :session_created,
+      timeout: timeout
+    )
   end
 
-  @doc "Only the creator may attach. Backend control cannot reattach. ResponseDone marks transmission, not playout."
-  @spec attach_rtc(%Client{}, String.t(), non_neg_integer()) :: result(call())
-  def attach_rtc(client, id, timeout \\ 10000) do
+  @doc """
+  Only the session creator can attach. Return a call owned by this process
+  or a typed failure after waiting up to timeout milliseconds for Attached.
+  Backend control cannot reattach. ResponseDone marks transmission, not playout.
+  """
+  @spec attach_rtc(Client.t(), String.t(), non_neg_integer()) :: result(call())
+  def attach_rtc(client, id, timeout \\ @attach_timeout) do
     first = %Vox.RtcControlClientMessage{msg: {:attach, %Vox.RtcControlAttach{session_id: id}}}
-    open(client, &Vox.RtcService.Stub.control/2, first, {:attached, timeout})
-  end
 
-  defp open(client, method, first, {expected, timeout}) do
-    with {:ok, pid} <- Session.open(client, method, first, expected: expected, timeout: timeout),
-         do: {:ok, {first.__struct__, pid}}
+    Session.open(client, &Vox.RtcService.Stub.control/2, first,
+      expected: :attached,
+      timeout: timeout
+    )
   end
 
   @doc "Read ordered `t:ElevenVox.Event.t/0` values once. More than 4096 queued events ends the stream with a closed error."
   @spec events(call()) :: Enumerable.t()
-  def events({_, pid}), do: Session.events(pid)
+  defdelegate events(call), to: Session
 
   @doc "Half-close PCM or transcription, or end RTC with a reason. Cancel after five seconds."
   @spec close(call(), String.t()) :: submitted()
-  def close({Vox.RtcControlClientMessage, pid}, reason),
-    do:
-      Session.close(pid, %Vox.RtcControlClientMessage{
-        msg: {:close, %Vox.RtcControlClose{reason: reason}}
-      })
-
-  def close({_, pid}, _), do: Session.close(pid, nil)
+  defdelegate close(call, reason), to: Session
 
   @doc "Send up to 200 ms of complete PCM16 at the session rate. Zero uses the configured rate."
   @spec send_audio(call(), binary(), non_neg_integer()) :: submitted()
-  def send_audio({Vox.ConverseClientMessage, _} = call, data, rate \\ 0),
+  def send_audio(call, data, rate \\ 0),
     do:
-      send_frame(call, :audio_append, %Vox.ConversationAudioAppend{pcm16: data, sample_rate: rate})
+      Session.command(call, :audio_append, %Vox.ConversationAudioAppend{
+        pcm16: data,
+        sample_rate: rate
+      })
 
   @doc "Wait for the session update acknowledgement or a typed rejection. Updates are serialized."
   @spec configure(call(), keyword()) :: submitted()
-  def configure(call, config), do: send_frame(call, :session_update, settings(config))
+  def configure(call, config), do: Session.configure(call, settings(config))
 
   defp settings(opts) do
     allowed = [
@@ -229,19 +282,31 @@ defmodule ElevenVox do
       :turn_previews
     ]
 
-    struct!(Vox.ConversationSessionUpdate, Keyword.validate!(opts, allowed))
+    struct!(Vox.ConversationSessionUpdate, ElevenVox.Arguments.options!(opts, allowed))
   end
 
-  @doc "Propose a response without awaiting its acknowledgement."
+  @doc "Propose a response with :generation_id, :supersedes_generation_id, :output or :allow_interruptions. Invalid options raise ArgumentError."
   @spec start_response(call(), keyword()) :: submitted()
   def start_response(call, opts \\ []),
-    do: send_frame(call, :response_start, struct!(Vox.ConversationResponseStart, opts))
+    do: Session.command(call, :response_start, proposal(opts))
+
+  defp proposal(opts) do
+    struct!(
+      Vox.ConversationResponseStart,
+      ElevenVox.Arguments.options!(opts, [
+        :generation_id,
+        :supersedes_generation_id,
+        :output,
+        :allow_interruptions
+      ])
+    )
+  end
 
   @doc "Append a text delta to a generation."
   @spec append_text(call(), String.t(), String.t()) :: submitted()
   def append_text(call, text, id \\ ""),
     do:
-      send_frame(call, :response_delta, %Vox.ConversationResponseDelta{
+      Session.command(call, :response_delta, %Vox.ConversationResponseDelta{
         delta: text,
         generation_id: id
       })
@@ -249,34 +314,35 @@ defmodule ElevenVox do
   @doc "Finish a generation's input."
   @spec commit(call(), String.t()) :: submitted()
   def commit(call, id \\ ""),
-    do: send_frame(call, :response_commit, %Vox.ConversationResponseCommit{generation_id: id})
+    do:
+      Session.command(call, :response_commit, %Vox.ConversationResponseCommit{generation_id: id})
 
   @doc "Cancel the requested generation."
   @spec cancel(call(), String.t()) :: submitted()
   def cancel(call, id \\ ""),
-    do: send_frame(call, :response_cancel, %Vox.ConversationResponseCancel{generation_id: id})
+    do:
+      Session.command(call, :response_cancel, %Vox.ConversationResponseCancel{generation_id: id})
 
   @doc "Return the matching accepted or rejected outcome. Timeout retains the cancellable generation ID."
   @spec start_response_and_wait(call(), keyword(), non_neg_integer()) :: outcome()
-  def start_response_and_wait({type, pid}, opts \\ [], timeout \\ 10000) do
+  def start_response_and_wait(call, opts \\ [], timeout \\ @response_timeout) do
+    submit(call, proposal(opts), timeout)
+  end
+
+  defp submit(call, start, timeout) do
     id =
-      case opts[:generation_id] do
-        x when x in [nil, ""] -> uuid()
+      case start.generation_id do
+        x when x in [nil, ""] -> ElevenVox.Generation.uuid()
         x -> x
       end
 
-    start = struct!(Vox.ConversationResponseStart, Keyword.put(opts, :generation_id, id))
-
-    case Session.start(pid, struct!(type, msg: {:response_start, start}), id, timeout) do
-      {:invalid, why} -> raise ArgumentError, why
-      result -> result
-    end
+    Session.start(call, %{start | generation_id: id}, timeout)
   end
 
   @doc "Replace an older generation and await this proposal's outcome."
   @spec supersede_response_and_wait(call(), String.t(), keyword(), non_neg_integer()) :: outcome()
-  def supersede_response_and_wait(call, old, opts \\ [], timeout \\ 10000) do
-    start_response_and_wait(call, Keyword.put(opts, :supersedes_generation_id, old), timeout)
+  def supersede_response_and_wait(call, old, opts \\ [], timeout \\ @response_timeout) do
+    submit(call, %{proposal(opts) | supersedes_generation_id: old}, timeout)
   end
 
   @doc "Send and commit one delta only on acceptance. Return the original outcome."
@@ -288,49 +354,19 @@ defmodule ElevenVox do
          do: result
   end
 
-  @doc "Relay a browser offer and optional ICE restart generation."
+  @doc "Relay an SDP offer with an optional ICE restart and negotiation generation."
   @spec send_offer(call(), String.t(), boolean(), non_neg_integer() | nil) :: submitted()
-  def send_offer(call, sdp, restart \\ false, generation \\ nil) do
-    offer = %Vox.RtcSessionDescription{type: "offer", sdp: sdp}
+  defdelegate send_offer(call, sdp, restart \\ false, generation \\ nil), to: ElevenVox.Rtc
 
-    send_frame(call, :offer, %Vox.RtcControlOffer{
-      offer: offer,
-      restart: restart,
-      generation: generation
-    })
-  end
-
-  @doc "Relay one ICE candidate."
+  @doc "Relay :candidate with optional :sdp_mid, :sdp_m_line_index, :username_fragment and :generation. Invalid options raise ArgumentError."
   @spec send_candidate(call(), keyword()) :: submitted()
-  def send_candidate(call, opts),
-    do: send_frame(call, :candidate, struct!(Vox.RtcIceCandidate, opts))
+  defdelegate send_candidate(call, opts), to: ElevenVox.Rtc
 
   @doc "Signal the end of candidates."
   @spec send_candidates_complete(call(), non_neg_integer() | nil) :: submitted()
-  def send_candidates_complete(call, generation \\ nil),
-    do:
-      send_frame(call, :candidates_complete, %Vox.RtcIceCandidatesComplete{generation: generation})
+  defdelegate send_candidates_complete(call, generation \\ nil), to: ElevenVox.Rtc
 
-  @doc "Send a JSON application event to the browser."
+  @doc "Send a browser event. Non-JSON payloads raise ArgumentError."
   @spec send_client_event(call(), String.t(), term()) :: submitted()
-  def send_client_event(call, name, value),
-    do:
-      send_frame(call, :client_event, %Vox.RtcClientEvent{
-        event: name,
-        payload_json: Jason.encode!(value)
-      })
-
-  defp send_frame({type, pid}, key, value),
-    do: Session.command(pid, struct!(type, msg: {key, value}))
-
-  @doc "Create a version-four UUID for an independent generation or reference."
-  @spec uuid() :: String.t()
-  def uuid do
-    <<a::48, _::4, b::12, _::2, c::62>> = :crypto.strong_rand_bytes(16)
-
-    <<x::binary-size(8), y::binary-size(4), z::binary-size(4), u::binary-size(4), v::binary>> =
-      Base.encode16(<<a::48, 4::4, b::12, 2::2, c::62>>, case: :lower)
-
-    Enum.join([x, y, z, u, v], "-")
-  end
+  defdelegate send_client_event(call, name, value), to: ElevenVox.Rtc
 end

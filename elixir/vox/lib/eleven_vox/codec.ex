@@ -12,6 +12,6 @@ defmodule ElevenVox.Codec do
   def decode(bytes, module) do
     GRPC.Codec.Proto.decode(bytes, module)
   rescue
-    _ -> :malformed_protobuf
+    _ -> %ElevenVox.Error{kind: :protocol, message: "malformed protobuf"}
   end
 end

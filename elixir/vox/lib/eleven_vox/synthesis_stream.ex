@@ -1,4 +1,4 @@
-defmodule ElevenVox.Response do
+defmodule ElevenVox.SynthesisStream do
   @moduledoc false
   alias ElevenVox.{Error, Client}
 
@@ -49,7 +49,7 @@ defmodule ElevenVox.Response do
     read = Process.monitor(reader)
     caller = Process.monitor(owner)
     channel = Process.monitor(Client.connection(client))
-    result = Client.connect(client.endpoint, client.source)
+    result = Client.isolate(client)
     send(reader, {self(), result})
 
     with {:ok, private} <- result do
