@@ -39,6 +39,7 @@ export class RtcCall extends ConversationApi<RtcEvent> {
   /** The RTC session this call controls. */
   readonly sessionId: string;
   readonly #call: ControlCall;
+  #closeReason: string | undefined;
 
   /**
    * Wraps an attached call. Use {@link attachRtc} to open one.
@@ -51,6 +52,17 @@ export class RtcCall extends ConversationApi<RtcEvent> {
     super(events, call);
     this.#call = call;
     this.sessionId = sessionId;
+    events.observe({
+      event: (event) => {
+        if (event.type === "closed") this.#closeReason ??= event.reason;
+      },
+      end: () => undefined,
+    });
+  }
+
+  /** The reason of the first `closed` event Vox sent, recorded as it arrived; undefined before one. */
+  get closeReason(): string | undefined {
+    return this.#closeReason;
   }
 
   /**

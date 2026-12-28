@@ -156,8 +156,8 @@ export class RelaySession {
       event: () => undefined,
       end: (failure) => {
         if (this.#phase.kind !== "starting" || this.#refused) return;
-        const reason = failure ? "control_stream_failed" : "control_stream_ended";
-        void this.#terminate(reason, CloseCode.normal);
+        const endReason = failure ? "control_stream_failed" : "control_stream_ended";
+        void this.#terminate(this.#call.closeReason ?? endReason, CloseCode.normal);
       },
     });
     void this.#pump();
@@ -216,6 +216,7 @@ export class RelaySession {
   }
 
   async #runHook(): Promise<unknown> {
+    if (this.#phase.kind !== "starting") return undefined;
     const { request } = this.#connection;
     try {
       if (this.#hooks.onSession === undefined) await this.#call.configure({});
