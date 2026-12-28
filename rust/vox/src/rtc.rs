@@ -249,13 +249,18 @@ impl CallCore for RtcCall {
     }
 
     async fn send_command(&self, command: Command) -> Result<()> {
-        if let Command::Configure(config) = &command {
+        let requested = match &command {
+            Command::Configure(config) => Some(RequestedFlags::from(config)),
+            _ => None,
+        };
+        self.link.send(command.into()).await?;
+        if let Some(flags) = requested {
             *self
                 .requested
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = RequestedFlags::from(config);
+                .unwrap_or_else(PoisonError::into_inner) = flags;
         }
-        self.link.send(command.into()).await
+        Ok(())
     }
 }
 
@@ -281,5 +286,39 @@ fn attach_reply(message: proto::RtcControlServerMessage) -> Result<Option<String
         Some(other) => Err(Error::Protocol(format!(
             "the control stream must open with attached, Vox sent {other:?}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::SessionConfig;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn a_configuration_that_was_not_written_is_not_remembered() {
+        let (outbound, receiver) = mpsc::channel(1);
+        drop(receiver);
+        let call = RtcCall {
+            link: Link::new(
+                outbound,
+                tokio::spawn(async {}),
+                Arc::new(PendingStarts::default()),
+            ),
+            events: None,
+            provider: String::new(),
+            requested: Mutex::new(RequestedFlags::default()),
+        };
+        let config = SessionConfig {
+            include_word_timestamps: true,
+            speech_context: true,
+            ..Default::default()
+        };
+        let written = call.configure(config).await;
+        assert!(
+            written.is_err() && call.requested_flags() == RequestedFlags::default(),
+            "input: configure on a queue that refuses the write; got {written:?} and {:?}, want an error and no remembered flags",
+            call.requested_flags()
+        );
     }
 }

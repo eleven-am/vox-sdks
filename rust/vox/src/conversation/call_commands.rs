@@ -2,7 +2,7 @@
 
 use super::command::{Command, ResponseStart, SessionConfig};
 use super::pending::{PendingStarts, StartOutcome};
-use crate::audio::pcm_rate_on_wire;
+use crate::audio::check_config_rate;
 use crate::error::Result;
 use std::future::Future;
 use std::time::Duration;
@@ -35,7 +35,7 @@ pub trait ConversationCommands: CallCore {
     ///
     /// Fails with [`crate::Error::InvalidArgument`] when the sample rate is outside 8-48 kHz.
     async fn configure(&self, config: SessionConfig) -> Result<()> {
-        pcm_rate_on_wire(config.sample_rate)?;
+        check_config_rate(config.sample_rate)?;
         self.send_command(Command::Configure(config)).await
     }
 

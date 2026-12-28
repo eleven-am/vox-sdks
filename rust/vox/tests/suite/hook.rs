@@ -3,7 +3,8 @@ use super::gateway::{
     PATIENCE, browser, expect_close, expect_default_session, next_frame, offer, send, serve,
 };
 use eleven_vox::{
-    ConversationCommands, Event, GatewayOptions, GatewaySession, RtcEvent, SessionConfig,
+    ConversationCommands, Event, GatewayOptions, GatewaySession, ResponseStart, RtcEvent,
+    SessionConfig,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -259,5 +260,40 @@ async fn a_refused_session_never_becomes_ready_or_carries_traffic() {
         kinds,
         ["gateway.error"],
         "input: a hook that refuses after Vox answered; got frames {kinds:?}, want only the refusal"
+    );
+}
+
+async fn flood_then_wait(session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    session.call.configure(SessionConfig::default()).await?;
+    let start = ResponseStart {
+        generation_id: Some("flood".to_owned()),
+        ..Default::default()
+    };
+    session
+        .call
+        .start_response_and_wait(start, PATIENCE)
+        .await?;
+    for _ in 0..4_200 {
+        session.call.append_text("x", Some("flood")).await?;
+    }
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn setup_ends_when_events_overflow_while_the_hook_is_pending() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook =
+        Arc::new(|session: GatewaySession| Box::pin(flood_then_wait(session)));
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let refusal = next_frame(&mut socket).await;
+    assert_eq!(
+        refusal["type"], "gateway.error",
+        "input: 4,200 events while the hook never returns; got {refusal}, want the setup refused"
     );
 }

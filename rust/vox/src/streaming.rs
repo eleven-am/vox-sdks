@@ -1,6 +1,6 @@
 //! Live transcription through `StreamingService.StreamTranscribe`.
 
-use crate::audio::{check_opus, pcm_rate_on_wire};
+use crate::audio::{check_config_rate, check_opus, pcm_rate_on_wire};
 use crate::client::Client;
 use crate::error::{CloseReason, Error, Result};
 use crate::opening::{Opened, Opening};
@@ -187,7 +187,7 @@ impl Client {
         config: StreamConfig,
         timeout: Duration,
     ) -> Result<(TranscriptionInput, TranscriptionEvents)> {
-        pcm_rate_on_wire(config.sample_rate)?;
+        check_config_rate(config.sample_rate)?;
         let opening = Opening {
             first_message: proto::StreamInput {
                 msg: Some(Input::Config(config_message(config))),

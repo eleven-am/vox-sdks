@@ -12,6 +12,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+const SETUP_OVERFLOW: &str = "too many Vox events arrived before the session hook returned";
+
 pub(super) struct Attached {
     pub(super) bootstrap: RtcBootstrap,
     pub(super) call: Arc<RtcCall>,
@@ -79,7 +81,8 @@ pub(super) async fn configure(
                 outcome?;
                 return Ok(Admitted { tee, held });
             }
-            item = events.next(), if reading && held.len() < EVENT_BACKLOG => match item {
+            item = events.next(), if reading => match item {
+                Some(_) if held.len() >= EVENT_BACKLOG => return Err(SETUP_OVERFLOW.into()),
                 Some(item) => {
                     tee.deliver(&item);
                     held.push(item);

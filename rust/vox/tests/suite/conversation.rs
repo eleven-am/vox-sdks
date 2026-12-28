@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-async fn opened(endpoint: &super::fake::Running) -> Conversation {
+pub(super) async fn opened(endpoint: &super::fake::Running) -> Conversation {
     let config = SessionConfig {
         stt_model: Some("parakeet".to_owned()),
         sample_rate: Some(16_000),
@@ -432,42 +432,5 @@ async fn a_forced_close_ends_the_event_stream_with_interrupted() {
     assert!(
         matches!(ended, Some(Err(Error::Closed(CloseReason::Interrupted)))),
         "input: close while Vox never ends the stream; got {ended:?}, want Closed(Interrupted)"
-    );
-}
-
-#[tokio::test]
-async fn unknown_messages_before_session_created_do_not_count_against_the_backlog() {
-    let vox = start().await;
-    let config = SessionConfig {
-        voice: Some("many-unknown".to_owned()),
-        ..Default::default()
-    };
-    let call = open_client(&vox).converse(config).await;
-    assert!(
-        call.is_ok(),
-        "input: 5,000 unknown messages before session.created; got {:?}, want an open call",
-        call.err()
-    );
-}
-
-#[tokio::test]
-async fn invalid_sample_rates_and_opus_arguments_are_invalid_arguments() {
-    let vox = start().await;
-    for rate in [7_999, 48_001, 0] {
-        let config = SessionConfig {
-            sample_rate: Some(rate),
-            ..Default::default()
-        };
-        let error = open_client(&vox).converse(config).await.err();
-        assert!(
-            matches!(error, Some(Error::InvalidArgument(_))),
-            "input: session sample rate {rate}; got {error:?}, want InvalidArgument"
-        );
-    }
-    let call = opened(&vox).await;
-    let failure = call.send_audio(vec![0; 4], Some(100_000)).await;
-    assert!(
-        matches!(failure, Err(Error::InvalidArgument(_))),
-        "input: PCM at 100000 Hz; got {failure:?}, want InvalidArgument"
     );
 }

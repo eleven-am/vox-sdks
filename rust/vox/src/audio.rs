@@ -1,7 +1,8 @@
 //! Checks of audio parameters the caller supplies, so a bad value fails before anything is sent.
 //!
 //! The limits are Vox's own: mono PCM from 8 to 48 kHz, and Opus packets of 1 to 1,275 bytes at
-//! 8, 12, 16, 24 or 48 kHz with one or two channels, where zero rate or channels mean the default.
+//! 8, 12, 16, 24 or 48 kHz with one or two channels. In a configuration, and for Opus rate and
+//! channels, zero means Vox's default; a PCM frame's explicit rate must be in range.
 
 use crate::error::{Error, Result};
 use std::ops::RangeInclusive;
@@ -20,6 +21,13 @@ pub(crate) fn pcm_rate_on_wire(sample_rate: Option<u32>) -> Result<u32> {
             PCM_RATES.start(),
             PCM_RATES.end()
         ))),
+    }
+}
+
+pub(crate) fn check_config_rate(sample_rate: Option<u32>) -> Result<()> {
+    match sample_rate {
+        None | Some(0) => Ok(()),
+        Some(rate) => pcm_rate_on_wire(Some(rate)).map(drop),
     }
 }
 

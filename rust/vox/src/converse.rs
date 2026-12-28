@@ -1,6 +1,6 @@
 //! The PCM call: `ConversationService.Converse`.
 
-use crate::audio::pcm_rate_on_wire;
+use crate::audio::{check_config_rate, pcm_rate_on_wire};
 use crate::client::Client;
 use crate::conversation::pump::{self, EventStream, Pump};
 use crate::conversation::{
@@ -56,7 +56,7 @@ impl Client {
         config: SessionConfig,
         timeout: Duration,
     ) -> Result<Conversation> {
-        pcm_rate_on_wire(config.sample_rate)?;
+        check_config_rate(config.sample_rate)?;
         let opening = Opening {
             first_message: proto::ConverseClientMessage::from(Command::Configure(config)),
             decode_first: event_from,
