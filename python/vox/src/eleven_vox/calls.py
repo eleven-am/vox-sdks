@@ -16,7 +16,7 @@ from .errors import Closed, Timeout, Protocol, VoxError
 ResponseStart = p.ConversationResponseStart
 """Vox generation proposal, including optional output and supersession settings."""
 
-_EVENT_LIMIT = 512
+_EVENT_LIMIT = 4096
 _CLOSE_TIMEOUT = 5
 
 
@@ -103,7 +103,7 @@ class _Call:
             future.set_result(Accepted(key, event.response_id, event.output))
 
     async def events(self) -> AsyncIterator[Event]:
-        """Yield ordered events once, including helper replies. Raise stream failures or RuntimeError on reuse."""
+        """Yield events once. Over 4096 queued events ends the call with Closed. Raise stream failures or RuntimeError on reuse."""
         if self._claimed:
             raise RuntimeError("event stream already claimed")
         self._claimed = True
@@ -163,7 +163,7 @@ class _Call:
                 await self.start_response(request)
                 return await future
         except TimeoutError:
-            raise Timeout("response start") from None
+            raise Timeout("response start", key) from None
         finally:
             self._pending.pop(key, None)
 
@@ -178,14 +178,14 @@ class _Call:
 
     async def speak_text(
         self, text: str, options: ResponseStart | None = None
-    ) -> str | Rejected:
-        """Return the committed generation ID or its rejection, also preserved on events()."""
+    ) -> Accepted | Rejected:
+        """Return acceptance after commit or the rejection, also preserved on events()."""
         result = await self.start_response_and_wait(options or ResponseStart())
         if isinstance(result, Rejected):
             return result
         await self.append_text(text, result.generation_id)
         await self.commit(result.generation_id)
-        return result.generation_id
+        return result
 
     async def _finish(self, last=None):
         try:
@@ -242,7 +242,11 @@ class RtcCall(_Call):
     async def open(cls, call, session_id: str, timeout: float):
         """Wait for creator attachment or raise CommandRejected or Timeout."""
         first = cls._message(attach={"session_id": session_id})
-        return cls(call, decode(await call.handshake(first, "attached", timeout)))
+        attached = await call.handshake(first, "attached", timeout)
+        if attached.attached.session_id != session_id:
+            call.cancel()
+            raise Protocol("unexpected attached session")
+        return cls(call, decode(attached))
 
     def _terminal(self, event):
         return isinstance(event, p.RtcControlClosed)

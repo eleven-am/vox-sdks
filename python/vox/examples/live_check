@@ -2,7 +2,7 @@
 """Exercise the deployed Vox service using credentials supplied by the operator."""
 
 import asyncio
-from eleven_vox import TokenUnavailable, Rejected, Rpc, CommandRejected, Timeout
+
 
 import base64
 import http.client
@@ -12,6 +12,7 @@ import os
 import urllib.parse
 import uuid
 import wave
+from eleven_vox import TokenUnavailable, Rejected, Rpc, CommandRejected, Timeout
 from eleven_vox import Client, SessionConfig, StreamConfig, TranscriptDone, Final
 from eleven_vox.vox_pb2 import ConversationResponseDone
 
@@ -130,7 +131,7 @@ class Checks:
             generation = await call.speak_text("Check complete.")
             if isinstance(generation, Rejected):
                 raise CommandRejected(generation.code, generation.message)
-            await until(events, ConversationResponseDone, generation)
+            await until(events, ConversationResponseDone, generation.generation_id)
         finally:
             async with asyncio.timeout(5):
                 await call.close()
@@ -147,7 +148,9 @@ class Checks:
 
     async def admin(self):
         """Exercise the admin step against Vox."""
-        created = await self.client.create_voice(f"sdk-check-{uuid.uuid4()}", self.wav)
+        created = await self.client.create_voice(
+            f"sdk-check-{uuid.uuid4()}", self.wav, format_hint="wav"
+        )
         result = await self.client.delete_voice(created.voice.id)
         if not result.deleted:
             raise RuntimeError
@@ -157,7 +160,7 @@ def _reason(exc):
     if isinstance(exc, Rpc):
         return exc.code.name
     if isinstance(exc, CommandRejected):
-        return "Vox rejected the command"
+        return "Vox rejected the command: " + exc.code.name
     reasons = {
         ValueError: "unexpected transcription or value",
         TokenUnavailable: "check ISIS credentials and availability",

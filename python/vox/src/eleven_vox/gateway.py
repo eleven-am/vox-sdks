@@ -100,8 +100,10 @@ class _Relay:
             ),
         ):
             await self.signal(event)
-        elif not isinstance(event, p.RtcSessionAttached):
-            frame = conversation_frame(event)
+        elif isinstance(event, p.RtcSessionAttached):
+            self.session_id = event.session_id
+        elif not isinstance(event, p.ConversationAudioDelta):
+            frame = conversation_frame(event, self.session_id)
             await _emit(self.send, frame["type"], frame["data"])
 
     async def signal(self, event):
@@ -115,7 +117,10 @@ class _Relay:
                 if isinstance(event, p.RtcControlAnswer)
                 else "rtc.signaling_error"
             )
-            identity = self.pending.pop(generation, None)
+            key = generation
+            if key is None and len(self.pending) == 1:
+                key = next(iter(self.pending))
+            identity = self.pending.pop(key, None)
         else:
             kind = "rtc.ice_candidate"
             data = {"candidate": data if isinstance(event, p.RtcIceCandidate) else None}
@@ -147,10 +152,19 @@ class _Relay:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
+class SessionRefusal(Exception):
+    """Raise from on_session with a browser-safe public reason."""
+
+    def __init__(self, reason: str):
+        if not reason or len(reason.encode()) > 123:
+            raise ValueError("expected a WebSocket close reason of 1 to 123 bytes")
+        super().__init__(reason)
+
+
 class Gateway:
     """Mount behind application authentication at the browser signaling endpoint.
 
-    Before gateway.ready, on_session_created(scope,call) configures the call or raises to refuse.
+    Before gateway.ready, on_session(scope,call) configures the call or raises to refuse.
     Without a hook, Vox defaults are requested. Async on_event(call, event) receives ordered notifications independently of
     signaling. Use call for commands only. The gateway owns its event iterator.
     A failing or stalled callback closes the session and raises VoxError with the original cause.
@@ -161,9 +175,9 @@ class Gateway:
         client: Client,
         on_event: Callable[[RtcCall, Event], Awaitable[None]] | None = None,
         *,
-        on_session_created: Callable[[dict, RtcCall], Awaitable[None]] | None = None,
+        on_session: Callable[[dict, RtcCall], Awaitable[None]] | None = None,
     ):
-        self._created = on_session_created
+        self._created = on_session
         self._on_event = on_event
         self._client = client
 
@@ -173,6 +187,8 @@ class Gateway:
             return
         try:
             await self._created(scope, call)
+        except SessionRefusal:
+            raise
         except Exception as exc:
             raise VoxError("session refused") from exc
 
@@ -184,6 +200,7 @@ class Gateway:
         ):
             return
         await send({"type": "websocket.accept"})
+        reason = ""
         try:
             session = await self._client.create_rtc_session(browser_events=True)
             call = await self._client.attach_rtc(session.session_id)
@@ -193,10 +210,19 @@ class Gateway:
                     send, "gateway.ready", {"session": _browser_fields(session)}
                 )
                 await _Relay(call, send, self._on_event).run(receive)
+            except SessionRefusal as exc:
+                reason = str(exc)
+                await _emit(send, "gateway.error", {"message": reason})
             finally:
-                await call.close("gateway_closed")
+                await call.close(reason or "gateway_closed")
         except VoxError:
             await _emit(send, "gateway.error", {"message": "Vox session failed"})
             raise
         finally:
-            await send({"type": "websocket.close", "code": 1000})
+            await send(
+                {
+                    "type": "websocket.close",
+                    "code": 1008 if reason else 1000,
+                    "reason": reason,
+                }
+            )

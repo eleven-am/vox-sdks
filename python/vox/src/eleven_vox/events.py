@@ -2,20 +2,11 @@
 
 import json
 from dataclasses import dataclass
-from enum import StrEnum
+
 from typing import Any
 from . import vox_pb2 as p
 from .speech_context import SpeechContext, context_of
-from .errors import Protocol
-
-
-class _OpenEnum(StrEnum):
-    @classmethod
-    def _missing_(cls, value):
-        member = str.__new__(cls, value)
-        member._name_ = "UNKNOWN"
-        member._value_ = value
-        return member
+from .errors import Protocol, ErrorCode, _OpenEnum
 
 
 class State(_OpenEnum):
@@ -27,19 +18,6 @@ class State(_OpenEnum):
     SPEAKING = "speaking"
     PAUSED = "paused"
     INTERRUPTED = "interrupted"
-
-
-class ErrorCode(_OpenEnum):
-    """Conversation failure categories with forward-compatible string values."""
-
-    TURN_STATE = "response_rejected_turn_state"
-    USER_SPEECH = "response_rejected_user_speech"
-    STALE = "response_stale_generation"
-    ACTIVE = "response_already_active"
-    RESPONSE_FAILED = "response_failed"
-    COMMAND_INVALID = "command_invalid"
-    COMMAND_FAILED = "command_failed"
-    SESSION_FAILED = "session_failed"
 
 
 @dataclass(frozen=True)

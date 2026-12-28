@@ -1,11 +1,12 @@
 """Async Vox speech and realtime calls."""
 
-from .gateway import Gateway
+from .gateway import Gateway, SessionRefusal
 
 from .client import Client, AudioChunk, Audio
 from .transport import TokenSource
 from .speech_context import Span, SpeechContext
 from .errors import (
+    ErrorCode,
     CommandRejected,
     VoxError,
     InvalidToken,
@@ -19,7 +20,6 @@ from .calls import Conversation, RtcCall, SessionConfig, ResponseStart
 from .events import (
     Event,
     State,
-    ErrorCode,
     StateChanged,
     Error,
     TranscriptDone,
@@ -50,6 +50,7 @@ __all__ = [
     "Span",
     "CommandRejected",
     "Gateway",
+    "SessionRefusal",
     "Client",
     "AudioChunk",
     "VoxError",

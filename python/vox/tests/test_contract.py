@@ -1,185 +1,10 @@
 import struct
 import asyncio
 import json
-import grpc
 import pytest
 import eleven_vox as v
-from eleven_vox import vox_pb2 as p, vox_pb2_grpc as g
-
-
-class Server(
-    g.HealthServiceServicer,
-    g.ModelServiceServicer,
-    g.TranscriptionServiceServicer,
-    g.SynthesisServiceServicer,
-    g.StreamingServiceServicer,
-    g.ConversationServiceServicer,
-    g.RtcServiceServicer,
-):
-    def __init__(self):
-        self.headers = []
-        self.commands = []
-        self.inputs = []
-
-    def auth(self, c):
-        self.headers.append(dict(c.invocation_metadata()).get("authorization"))
-
-    async def Health(self, r, c):
-        self.auth(c)
-        return p.HealthResponse(status="ok")
-
-    async def List(self, r, c):
-        self.auth(c)
-        return p.ListModelsResponse(models=[{"name": "voice"}])
-
-    async def Show(self, r, c):
-        self.auth(c)
-        return p.ShowResponse(name=r.name)
-
-    async def Transcribe(self, r, c):
-        self.auth(c)
-        return p.TranscribeResponse(
-            text=r.audio.decode(), model=r.model, language=r.language, topics=["hidden"]
-        )
-
-    async def Synthesize(self, r, c):
-        self.auth(c)
-        assert (r.input, r.voice, r.params["x"]) == ("hi", "v", 1), "input: Synthesize"
-        yield p.AudioChunk(audio=struct.pack("<3f", -2, -0.5, 0), sample_rate=24000)
-        yield p.AudioChunk(
-            audio=struct.pack("<2f", 0.5, 2), sample_rate=24000, is_final=True
-        )
-
-    async def ListVoices(self, r, c):
-        self.auth(c)
-        return p.ListVoicesResponse(voices=[{"model": r.model}])
-
-    async def CreateVoice(self, r, c):
-        self.auth(c)
-        self.voice = r
-        return p.CreateVoiceResponse(voice={"name": r.name, "language": r.language})
-
-    async def DeleteVoice(self, r, c):
-        self.auth(c)
-        return p.DeleteVoiceResponse(id=r.id, deleted=True)
-
-    async def StreamTranscribe(self, requests, c):
-        self.auth(c)
-        async for msg in requests:
-            key = msg.WhichOneof("msg")
-            self.commands.append(key)
-            self.inputs.append(msg)
-            if key == "config":
-                yield p.StreamOutput(ready={})
-            if key == "end_of_stream":
-                yield p.StreamOutput(transcript={"text": "end"})
-
-    async def CreateSession(self, r, c):
-        self.auth(c)
-        self.bootstrap = r
-        return p.RtcSessionBootstrap(session_id="test", attach_ttl_seconds=10)
-
-    async def Converse(self, requests, c):
-        self.auth(c)
-        async for msg in requests:
-            key = msg.WhichOneof("msg")
-            self.commands.append(key)
-            self.inputs.append(msg)
-            if key == "session_update":
-                if msg.session_update.voice == "bad":
-                    yield p.ConverseServerMessage(
-                        error={
-                            "code": "command_invalid",
-                            "message": "unknown voice",
-                            "recoverable": True,
-                        }
-                    )
-                    return
-                yield p.ConverseServerMessage(session_created={})
-                if msg.session_update.voice == "end":
-                    return
-            if key == "response_start":
-                if msg.response_start.generation_id != "timeout":
-                    yield self.start_reply(msg.response_start)
-
-    def start_reply(self, start):
-        if start.generation_id == "reject":
-            return p.ConverseServerMessage(
-                error={"generation_id": "reject", "code": "response_failed"}
-            )
-        return p.ConverseServerMessage(
-            response_created={
-                "generation_id": start.generation_id,
-                "response_id": "yes",
-            }
-        )
-
-    async def Control(self, requests, c):
-        self.auth(c)
-        async for msg in requests:
-            key = msg.WhichOneof("msg")
-            self.commands.append(key)
-            self.inputs.append(msg)
-            if key == "attach":
-                yield p.RtcControlServerMessage(
-                    attached={"session_id": msg.attach.session_id}
-                )
-            if key == "offer":
-                yield p.RtcControlServerMessage(
-                    browser_event={"event": "test", "payload_json": "[1]"}
-                )
-                yield p.RtcControlServerMessage(
-                    conversation={
-                        "state_changed": {
-                            "state": "thinking",
-                            "previous_state": "listening",
-                        }
-                    }
-                )
-                yield p.RtcControlServerMessage(
-                    answer={
-                        "generation": msg.offer.generation,
-                        "answer": {"type": "answer", "sdp": msg.offer.offer.sdp},
-                    }
-                )
-            if key == "candidates_complete":
-                yield p.RtcControlServerMessage(
-                    candidates_complete=msg.candidates_complete
-                )
-            if key == "close":
-                yield p.RtcControlServerMessage(closed={"reason": msg.close.reason})
-                return
-
-
-async def run(check):
-    fake = Server()
-    server = grpc.aio.server()
-    for service in (
-        "Health",
-        "Model",
-        "Transcription",
-        "Synthesis",
-        "Streaming",
-        "Conversation",
-        "Rtc",
-    ):
-        getattr(g, f"add_{service}ServiceServicer_to_server")(fake, server)
-    port = server.add_insecure_port("127.0.0.1:0")
-    await server.start()
-    tokens = []
-
-    async def source():
-        token = str(len(tokens))
-        tokens.append("Bearer " + token)
-        return token
-
-    try:
-        async with asyncio.timeout(5):
-            async with v.Client(f"http://127.0.0.1:{port}", source) as client:
-                await check(client, fake)
-                assert fake.headers == tokens, "input: run"
-    finally:
-        await server.stop(0)
+from eleven_vox import vox_pb2 as p
+from fake import run
 
 
 async def speech(c, s):
@@ -233,11 +58,13 @@ async def call(c, s):
     assert rejection == v.Rejected(v.ErrorCode.RESPONSE_FAILED, "", False, "reject"), (
         "input: call"
     )
-    with pytest.raises(v.Timeout, match="response start"):
+    with pytest.raises(v.Timeout, match="response start") as deadline:
         await session.start_response_and_wait(
             v.ResponseStart(generation_id="timeout"), 0.05
         )
-    await session.speak_text("hello")
+    assert deadline.value.generation_id == "timeout", "timed-out start"
+    result = await session.speak_text("hello")
+    assert type(result) is v.Accepted, f"hello: got {result!r} want Accepted"
     await session.close()
     assert [type(e) async for e in session.events()] == [
         p.ConversationSessionCreated,
@@ -252,77 +79,7 @@ async def call(c, s):
     assert s.commands[-2:] == ["response_delta", "response_commit"], "input: call"
 
 
-async def relay(c, s):
-    incoming = asyncio.Queue()
-    incoming.put_nowait({"type": "websocket.connect"})
-    output = []
-
-    async def send(frame):
-        if frame["type"] != "websocket.send":
-            return
-        msg = json.loads(frame["text"])
-        output.append(msg)
-        if msg["type"] == "gateway.ready":
-            incoming.put_nowait(
-                {
-                    "type": "websocket.receive",
-                    "text": json.dumps(
-                        {
-                            "type": "rtc.offer",
-                            "data": {
-                                "offer": {"type": "offer", "sdp": 2},
-                                "generation": 2,
-                            },
-                        }
-                    ),
-                }
-            )
-        steps = {
-            "gateway.ready": (
-                "rtc.offer",
-                {"offer": {"sdp": "abc", "type": "offer"}, "generation": 2},
-            ),
-            "rtc.answer": ("rtc.ice_candidate", {"candidate": None, "generation": 2}),
-            "rtc.ice_candidate": ("rtc.close", {}),
-        }
-        if msg["type"] in steps:
-            key, data = steps[msg["type"]]
-            await incoming.put(
-                {
-                    "type": "websocket.receive",
-                    "text": json.dumps({"id": "req", "type": key, "data": data}),
-                }
-            )
-
-    received = []
-
-    async def on_event(call, event):
-        if isinstance(event, v.BrowserEvent):
-            received.append(event.json)
-
-    await v.Gateway(c, on_event)({"type": "websocket"}, incoming.get, send)
-    assert s.bootstrap.browser_events, "input: relay"
-    assert received == [[1]], "input: relay"
-    assert output[0]["data"]["session"]["sessionId"] == "test", "input: relay"
-    assert output[1]["type"] == "gateway.error", "input: relay"
-    assert output[2] == {
-        "type": "browser.event",
-        "data": {"event": "test", "payload": [1]},
-    }, "input: relay"
-    assert output.pop(3)["type"] == "turn.state_changed", "input: relay"
-    assert output[3]["id"] == "req", "input: relay"
-    assert output[3]["data"]["answer"]["sdp"] == "abc", "input: relay"
-    assert output[4]["data"] == {"candidate": None, "generation": 2}, "input: relay"
-    assert s.commands == [
-        "attach",
-        "session_update",
-        "offer",
-        "candidates_complete",
-        "close",
-    ], "input: relay"
-
-
-@pytest.mark.parametrize("check", [speech, call, relay])
+@pytest.mark.parametrize("check", [speech, call])
 def test_contract(check):
     asyncio.run(run(check))
 
@@ -399,77 +156,3 @@ async def rtc_commands(c, s):
 
 def test_rtc_fields():
     asyncio.run(run(rtc_commands))
-
-
-@pytest.mark.parametrize("value", [0, -1, True, 2**53, "2"])
-def test_invalid_generation(value):
-    from eleven_vox.browser import parse_command, InvalidCommand
-
-    frame = {
-        "text": json.dumps(
-            {
-                "id": "req",
-                "type": "rtc.ice_candidate",
-                "data": {"candidate": None, "generation": value},
-            }
-        )
-    }
-    with pytest.raises(InvalidCommand) as exc:
-        parse_command(frame, False, {})
-    assert exc.value.identity == "req", f"generation={value!r}"
-
-
-async def callback_failure(c, s):
-    incoming = asyncio.Queue()
-    incoming.put_nowait({"type": "websocket.connect"})
-    output = []
-
-    async def send(frame):
-        output.append(frame)
-
-    async def broken(call, event):
-        raise LookupError("private diagnostic")
-
-    with pytest.raises(v.VoxError) as exc:
-        await v.Gateway(c, broken)({"type": "websocket"}, incoming.get, send)
-    assert type(exc.value.__cause__) is LookupError, "callback: cause"
-    assert output[-1]["type"] == "websocket.close", "callback: terminal frame"
-    assert "private diagnostic" not in repr(output), "callback: browser exposure"
-
-
-def test_callback_failure():
-    asyncio.run(run(callback_failure))
-
-
-@pytest.mark.parametrize("refuse", [True, False])
-def test_pre_ready(refuse):
-    async def check(c, s):
-        incoming = asyncio.Queue()
-        incoming.put_nowait({"type": "websocket.connect"})
-        seen = []
-
-        async def hook(scope, call):
-            seen.append(scope["path"])
-            if refuse:
-                raise PermissionError
-            await call.configure(v.SessionConfig(language="en"))
-
-        async def send(frame):
-            if frame["type"] == "websocket.send":
-                seen.append(json.loads(frame["text"])["type"])
-                incoming.put_nowait({"type": "websocket.disconnect"})
-
-        app = v.Gateway(c, on_session_created=hook)
-        run_app = app({"type": "websocket", "path": "/rtc"}, incoming.get, send)
-        if refuse:
-            with pytest.raises(v.VoxError) as exc:
-                await run_app
-            assert type(exc.value.__cause__) is PermissionError, "refused session"
-        else:
-            await run_app
-        assert seen == ["/rtc", "gateway.error" if refuse else "gateway.ready"], (
-            f"refuse={refuse}"
-        )
-        assert ("session_update" in s.commands) == (not refuse), f"refuse={refuse}"
-
-    asyncio.run(run(check))

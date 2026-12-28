@@ -6,7 +6,7 @@ import ipaddress
 import ssl
 from pathlib import Path
 import re
-from grpc import StatusCode
+
 from collections.abc import Callable, Awaitable
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,8 +23,6 @@ from .errors import (
 )
 
 TokenSource = Callable[[], Awaitable[str]]
-
-
 """Resolve a fresh raw token before each RPC."""
 
 MAX_TRANSCRIBE_BYTES = 64 << 20
@@ -48,7 +46,7 @@ def _channel(url):
         or url.query
         or url.fragment
     ):
-        raise Protocol("expected a Vox origin")
+        raise ValueError("expected a Vox origin")
     options = [
         ("grpc.max_send_message_length", _MESSAGE_LIMIT),
         ("grpc.max_receive_message_length", _MESSAGE_LIMIT),
@@ -61,7 +59,7 @@ def _channel(url):
     if url.scheme == "http":
         return grpc.aio.insecure_channel(target, options=options)
     if url.scheme != "https":
-        raise Protocol("expected http or https")
+        raise ValueError("expected http or https")
     return grpc.aio.secure_channel(
         target, grpc.ssl_channel_credentials(_system_roots()), options=options
     )
@@ -84,8 +82,8 @@ def _system_roots():
         if roots:
             return "".join(map(ssl.DER_cert_to_PEM_cert, roots)).encode()
     except OSError as exc:
-        raise Rpc(StatusCode.UNAVAILABLE, "cannot read system trust store") from exc
-    raise Rpc(StatusCode.UNAVAILABLE, "no system CA certificates found for Vox TLS")
+        raise RuntimeError("cannot read system trust store") from exc
+    raise RuntimeError("no system CA certificates found for Vox TLS")
 
 
 class Transport:
@@ -156,7 +154,7 @@ class _Stream:
                     error = msg.error
                     raise CommandRejected(
                         _redact(getattr(error, "code", ""), self._token),
-                        _redact(error.message, self._token),
+                        error.message,
                         getattr(error, "recoverable", False),
                     )
                 if not msg.HasField(expected):
@@ -172,8 +170,23 @@ class _Stream:
     def cancelled(self):
         return self._call.cancelled()
 
-    def read(self):
-        return checked(self._call.read(), self._token)
+    async def read(self):
+        while True:
+            msg = await checked(self._call.read(), self._token)
+            if msg is grpc.aio.EOF or "msg" not in msg.DESCRIPTOR.oneofs_by_name:
+                return msg
+            key = msg.WhichOneof("msg")
+            if key is None or (
+                key == "conversation" and not msg.conversation.WhichOneof("msg")
+            ):
+                continue
+            if key == "error":
+                msg.error.message = _redact(msg.error.message, self._token)
+            if key == "conversation" and msg.conversation.HasField("error"):
+                msg.conversation.error.message = _redact(
+                    msg.conversation.error.message, self._token
+                )
+            return msg
 
     def write(self, frame):
         return checked(self._call.write(frame), self._token)
@@ -199,5 +212,10 @@ async def checked(operation: Awaitable[Any], token: str) -> Any:
     except grpc.aio.AioRpcError as exc:
         message = exc.details() or exc.code().name
         raise Rpc(exc.code(), _redact(message, token)) from None
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task and task.cancelling():
+            raise
+        raise Closed("stream interrupted") from None
     except asyncio.InvalidStateError:
         raise Closed() from None

@@ -46,3 +46,25 @@ for source in [
 ]:
     if not source.name.startswith("vox_pb2"):
         check(source)
+
+
+def unused_private_symbols():
+    """Report unreferenced private declarations across the SDK's modules."""
+    declared = set()
+    used = set()
+    for path in Path("src").rglob("*.py"):
+        if path.name.startswith("vox_pb2"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if node.name.startswith("_") and not node.name.endswith("_"):
+                    declared.add(node.name)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                used.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                used.add(node.attr)
+    return declared - used
+
+
+if unused := unused_private_symbols():
+    raise ValueError(f"Unused private declarations: {sorted(unused)}")

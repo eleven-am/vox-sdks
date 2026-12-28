@@ -119,17 +119,17 @@ class TranscriptionInput:
             await self._call.write(p.StreamInput(**frame))
 
     async def send_pcm(self, data: bytes, sample_rate: int = 0):
-        """Append signed mono PCM16 samples."""
+        """Append signed mono PCM16 samples or raise Closed or Rpc."""
         await self._send(audio=p.AudioFrame(pcm16=data, sample_rate=sample_rate))
 
     async def send_opus(self, data: bytes, rate: int, channels: int):
-        """Append a single Opus packet."""
+        """Append a single Opus packet or raise Closed or Rpc."""
         await self._send(
             opus_frame=p.OpusFrame(data=data, sample_rate=rate, channels=channels)
         )
 
     async def send_encoded(self, data: bytes, format: str):
-        """Append an encoded audio frame."""
+        """Append an encoded audio frame or raise Closed or Rpc."""
         await self._send(encoded_audio=p.EncodedAudioFrame(data=data, format=format))
 
     async def finish(self):
@@ -150,7 +150,9 @@ class TranscriptionStream(NamedTuple):
     """Configured input and the ordered server event iterator."""
 
     input: TranscriptionInput
-    events: AsyncGenerator
+    events: AsyncGenerator[
+        SpeechStarted | SpeechStopped | Partial | Final | p.StreamErrorMessage, None
+    ]
 
     @classmethod
     async def open(cls, call, config, timeout=5):

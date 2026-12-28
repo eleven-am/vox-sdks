@@ -27,6 +27,7 @@ class VoiceOptions(TypedDict, total=False):
     """Optional attributes of a new voice."""
 
     language: str
+    format_hint: str
     gender: str
     reference_text: str
 
@@ -95,7 +96,7 @@ class Client:
         return await self._rpc.unary(self._health.Health, p.HealthRequest())
 
     async def list_models(self) -> p.ListModelsResponse:
-        """List installed models."""
+        """Return installed models or raise Rpc, TokenUnavailable or InvalidToken."""
         return await self._rpc.unary(self._models.List, p.ListModelsRequest())
 
     async def show_model(self, name: str) -> p.ShowResponse:
@@ -130,7 +131,7 @@ class Client:
     async def transcribe(
         self, audio: bytes, **options: Unpack[TranscriptionOptions]
     ) -> Transcript:
-        """Transcribe up to 64 MiB with optional model, language, timestamps and speech context."""
+        """Recognize up to 64 MiB. Oversize raises Protocol, bad options ValueError and RPC failures VoxError."""
         if len(audio) > MAX_TRANSCRIBE_BYTES:
             raise Protocol("use HTTP /v1/audio/transcriptions above 64 MiB")
         method = self._transcription.Transcribe
@@ -142,10 +143,12 @@ class Client:
         )
         return transcript(result)
 
-    async def stream_transcription(self, config: p.StreamConfig) -> TranscriptionStream:
+    async def stream_transcription(
+        self, config: p.StreamConfig, timeout: float = 5
+    ) -> TranscriptionStream:
         """Send config and await readiness before returning TranscriptionStream(input, events)."""
         return await TranscriptionStream.open(
-            await self._rpc.open(self._streaming.StreamTranscribe), config
+            await self._rpc.open(self._streaming.StreamTranscribe), config, timeout
         )
 
     async def synthesize(

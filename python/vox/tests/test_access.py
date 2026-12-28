@@ -54,13 +54,20 @@ async def check_credentials():
         await server.stop(0)
 
 
-def test_directory_trust_store(monkeypatch):
+def test_directory_trust_store(monkeypatch, tmp_path):
     import ssl
+    from eleven_vox.transport import _system_roots
 
+    paths = ssl.get_default_verify_paths()._replace(cafile=None, capath=str(tmp_path))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
     monkeypatch.setattr(ssl.SSLContext, "get_ca_certs", lambda *a, **kw: [])
+    with pytest.raises(RuntimeError, match="no system CA"):
+        _system_roots()
+    (tmp_path / "a1234567.0").write_bytes(b"fixture")
+    (tmp_path / "not-a-certificate").write_bytes(b"ignore")
+    assert _system_roots() == b"fixture", "capath with one hashed certificate"
 
-    async def open_secure():
-        async with Client("https://localhost"):
-            pass
 
-    asyncio.run(open_secure())
+def test_invalid_endpoint():
+    with pytest.raises(ValueError):
+        Client("ftp://localhost")

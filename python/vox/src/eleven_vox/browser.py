@@ -112,7 +112,6 @@ _NAMES = {
     p.ConversationResponseDone: "response.done",
     p.ConversationResponseCancelled: "response.cancelled",
     p.ConversationResponseSpokenText: "response.spoken_text.resolved",
-    p.ConversationAudioDelta: "response.audio.delta",
     p.ConversationAudioClear: "response.audio.clear",
     p.ConversationAudioSuspend: "response.audio.suspend",
     p.ConversationAudioResume: "response.audio.resume",
@@ -134,7 +133,7 @@ def _fields(msg):
     return data
 
 
-def conversation_frame(event):
+def conversation_frame(event, session_id):
     """Restore the browser protocol's dotted names and numeric timing fields."""
     if isinstance(event, (Error, StateChanged)):
         data = asdict(event)
@@ -154,6 +153,10 @@ def conversation_frame(event):
             speech_context=False,
         )
         data = {"session": data}
-    if isinstance(event, p.ConversationAudioDelta):
-        data["audio_format"] = "pcm16"
+    data["session_id"] = session_id
+    data = {
+        k: v
+        for k, v in data.items()
+        if v is not None and not (k in {"generation_id", "reason"} and v == "")
+    }
     return {"type": _NAMES[type(event)], "data": data}

@@ -14,12 +14,12 @@ async def transcribe(audio):
     async with Client("https://vox.horus.maix.ovh", token_source) as client:
         return await client.transcribe(audio, format_hint="wav")
 
-async def on_session_created(scope, call):
+async def on_session(scope, call):
     await authorize_browser(scope["headers"])
     await call.configure(SessionConfig(language="en"))
 
 def relay(client):
-    return Gateway(client, on_session_created=on_session_created)
+    return Gateway(client, on_session=on_session)
 ```
 
 Supply your application's identity and authorization functions. Every RPC
@@ -32,15 +32,15 @@ Pass StreamConfig to stream_transcription, then send audio and finish the
 input while consuming the ordered events. A Conversation uses the device for
 echo cancellation and playback. Obey AudioSuspend, AudioResume and AudioClear.
 Vox rejects a second configuration on a PCM call. Consume events once and
-continuously. A stalled consumer ends the stream after 512 queued events.
-speak_text returns a generation ID on success or a Rejected value on refusal.
+continuously. A stalled consumer ends the stream after 4096 queued events.
+speak_text returns an Accepted value on success or a Rejected value on refusal.
 Both outcomes stay visible on events(). Closing waits at most five seconds.
 
 ## Browser relay
 
 Mount Gateway behind ASGI authentication. After creator attachment and before
 gateway.ready the session hook receives the ASGI scope and call. Configure
-the call there or raise to refuse. Without a hook the gateway sends default
+the call there or raise SessionRefusal with a public reason to refuse. Without a hook the gateway sends default
 settings. An optional async on_event(call, event) receives ordered events
 while the gateway owns the iterator. Failures close the socket and propagate
 as VoxError with their cause. The browser receives a generic message.
