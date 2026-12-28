@@ -120,13 +120,15 @@ func TestUnaryTranscriptIncludesValidSoundScores(t *testing.T) {
 	}
 }
 
-func TestUnaryTranscriptSurvivesUnsetStatus(t *testing.T) {
-	sc := contextFixture(t)
-	sc.Fields["status"] = &structpb.Value{}
-	client := scenario{unaryContext: sc}.client(t)
-	got, err := client.Transcribe(t.Context(), []byte("heard"), TranscribeOptions{SpeechContext: true})
-	must(t, err)
-	if got.Text != "heard" || got.SpeechContext != nil {
-		t.Fatalf("unset status: got %+v, want text heard with nil context", got)
+func TestUnaryTranscriptSurvivesUnsetKnownField(t *testing.T) {
+	for _, key := range []string{"status", "emotions"} {
+		sc := contextFixture(t)
+		sc.Fields[key] = &structpb.Value{}
+		client := scenario{unaryContext: sc}.client(t)
+		got, err := client.Transcribe(t.Context(), []byte("heard"), TranscribeOptions{SpeechContext: true})
+		must(t, err)
+		if got.Text != "heard" || got.SpeechContext != nil {
+			t.Fatalf("unset %s: got %+v, want text heard with nil context", key, got)
+		}
 	}
 }

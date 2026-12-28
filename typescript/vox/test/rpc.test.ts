@@ -160,7 +160,7 @@ test("transcribe maps options and the transcript, leaving out entities and topic
   });
 });
 
-test("transcribe delivers the transcript without a malformed speech context", async () => {
+test("transcribe delivers the transcript without a speech context of an unsupported version", async () => {
   fake.unary("TranscriptionService.Transcribe", () => ({
     model: "parakeet",
     text: "still here",
