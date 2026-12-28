@@ -294,7 +294,7 @@ async fn ended_after_attach(hooked: bool) -> (Ended, usize) {
 }
 
 #[tokio::test]
-async fn a_hook_that_returns_before_the_pump_read_closed_gets_no_ready() {
+async fn an_immediate_close_after_attach_gets_no_ready_even_when_the_hook_returns_at_once() {
     let mut runs = Vec::new();
     for _ in 0..30 {
         let (ended, _) = ended_after_attach(true).await;
@@ -445,5 +445,54 @@ async fn setup_ends_promptly_when_events_flood_in_and_the_transport_stays_open()
         (false, true),
         "input: 10000 events right after attach, transport held open, no hook; got frames {:?} and close after {elapsed:?}, want no ready and a close under 3 s",
         ended.kinds
+    );
+}
+
+const DIALS: usize = 24;
+
+async fn dial_unavailable_updates(hooked: bool) -> Vec<(Vec<String>, String)> {
+    let mut runs = Vec::new();
+    for _ in 0..DIALS {
+        let vox = start().await;
+        vox.log.set_scenario(Scenario::UnavailableOnUpdate);
+        let hook: eleven_vox::SessionHook =
+            Arc::new(|session| Box::pin(propagate_configure_failure(session)));
+        let options = GatewayOptions {
+            on_session: hooked.then_some(hook),
+            ..Default::default()
+        };
+        let (_gateway, url) = serve(&vox, options).await;
+        let mut socket = browser(&url).await;
+        let ended = ended(&mut socket).await;
+        runs.push((ended.kinds, ended.reason));
+    }
+    runs
+}
+
+fn refused_as_application_errors(runs: &[(Vec<String>, String)]) -> Vec<&(Vec<String>, String)> {
+    runs.iter()
+        .filter(|(kinds, reason)| !kinds.is_empty() || !reason.contains("upstream test"))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_upstream_configure_failure_ends_the_session_without_a_hook() {
+    let runs = dial_unavailable_updates(false).await;
+    let bad = refused_as_application_errors(&runs);
+    assert!(
+        bad.is_empty(),
+        "input: Vox answers session_update with unavailable and ends, no hook, {DIALS} dials; got {} runs with a gateway.error frame or another reason {bad:?}, want none",
+        bad.len()
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_configure_failure_ends_the_session_through_a_propagating_hook() {
+    let runs = dial_unavailable_updates(true).await;
+    let bad = refused_as_application_errors(&runs);
+    assert!(
+        bad.is_empty(),
+        "input: Vox answers session_update with unavailable and ends, hook propagates, {DIALS} dials; got {} runs with a gateway.error frame or another reason {bad:?}, want none",
+        bad.len()
     );
 }

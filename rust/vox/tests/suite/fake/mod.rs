@@ -35,6 +35,7 @@ pub enum Scenario {
     OnUpdate(std::time::Duration),
     AfterAttachAtOnce,
     FloodAfterAttach,
+    UnavailableOnUpdate,
 }
 
 #[derive(Default)]

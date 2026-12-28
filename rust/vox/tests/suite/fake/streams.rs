@@ -104,75 +104,83 @@ impl From<ConverseServerMessage> for RtcControlServerMessage {
 
 pub fn control(
     log: Arc<Log>,
-    mut inbound: Streaming<RtcControlClientMessage>,
+    inbound: Streaming<RtcControlClientMessage>,
 ) -> Result<Response<ControlStream>, Status> {
     let (sender, outgoing) = pipe();
-    tokio::spawn(async move {
-        let Some(Ok(first)) = inbound.next().await else {
-            return;
-        };
-        let attach = match first.msg {
-            Some(rtc_control_client_message::Msg::Attach(attach)) => attach,
-            _ => return,
-        };
-        if attach.session_id == MALFORMED_SESSION_ID {
-            let message = RtcControlServerMessage {
-                msg: Some(rtc_control_server_message::Msg::Answer(
-                    RtcControlAnswer::default(),
-                )),
-            };
-            drop(sender.send(Ok(message)).await);
-            return;
+    tokio::spawn(serve_attachment(log, sender, inbound));
+    Ok(Response::new(outgoing))
+}
+
+async fn serve_attachment(
+    log: Arc<Log>,
+    sender: mpsc::Sender<Result<RtcControlServerMessage, Status>>,
+    mut inbound: Streaming<RtcControlClientMessage>,
+) {
+    let Some(Ok(first)) = inbound.next().await else {
+        return;
+    };
+    let Some(rtc_control_client_message::Msg::Attach(attach)) = first.msg else {
+        return;
+    };
+    if let Some(refusal) = refuse_attachment(&attach.session_id) {
+        drop(sender.send(refusal).await);
+        return;
+    }
+    log.record_control(format!("attach:{}", attach.session_id));
+    let attached = RtcSessionAttached {
+        session_id: attach.session_id,
+        provider: "fake".to_owned(),
+    };
+    let first = RtcControlServerMessage {
+        msg: Some(rtc_control_server_message::Msg::Attached(attached)),
+    };
+    if sender.send(Ok(first)).await.is_err() {
+        return;
+    }
+    match log.scenario() {
+        Scenario::AfterAttachAtOnce => {
+            expire(&sender, std::time::Duration::ZERO).await;
         }
-        if attach.session_id == REFUSED_SESSION_ID {
+        Scenario::FloodAfterAttach => flood_then_hold_open(&sender).await,
+        _ => serve_commands(&log, &sender, inbound).await,
+    }
+}
+
+fn refuse_attachment(session_id: &str) -> Option<Result<RtcControlServerMessage, Status>> {
+    match session_id {
+        MALFORMED_SESSION_ID => Some(Ok(RtcControlServerMessage {
+            msg: Some(rtc_control_server_message::Msg::Answer(
+                RtcControlAnswer::default(),
+            )),
+        })),
+        REFUSED_SESSION_ID => {
             let refusal = RtcSignalingError {
                 code: "command_failed".to_owned(),
                 message: "session is full".to_owned(),
                 recoverable: false,
                 ..Default::default()
             };
-            let message = RtcControlServerMessage {
+            Some(Ok(RtcControlServerMessage {
                 msg: Some(rtc_control_server_message::Msg::Error(refusal)),
-            };
-            drop(sender.send(Ok(message)).await);
+            }))
+        }
+        SESSION_ID => None,
+        _ => Some(Err(Status::permission_denied(
+            "only the creator may attach",
+        ))),
+    }
+}
+
+async fn serve_commands(
+    log: &Log,
+    sender: &mpsc::Sender<Result<RtcControlServerMessage, Status>>,
+    mut inbound: Streaming<RtcControlClientMessage>,
+) {
+    while let Some(Ok(message)) = inbound.next().await {
+        if !serve_control(log, sender, message).await {
             return;
         }
-        if attach.session_id != SESSION_ID {
-            drop(
-                sender
-                    .send(Err(Status::permission_denied(
-                        "only the creator may attach",
-                    )))
-                    .await,
-            );
-            return;
-        }
-        log.record_control(format!("attach:{}", attach.session_id));
-        let attached = RtcSessionAttached {
-            session_id: attach.session_id,
-            provider: "fake".to_owned(),
-        };
-        let first = RtcControlServerMessage {
-            msg: Some(rtc_control_server_message::Msg::Attached(attached)),
-        };
-        if sender.send(Ok(first)).await.is_err() {
-            return;
-        }
-        if log.scenario() == Scenario::AfterAttachAtOnce {
-            expire(&sender, std::time::Duration::ZERO).await;
-            return;
-        }
-        if log.scenario() == Scenario::FloodAfterAttach {
-            flood_then_hold_open(&sender).await;
-            return;
-        }
-        while let Some(Ok(message)) = inbound.next().await {
-            if !serve_control(&log, &sender, message).await {
-                return;
-            }
-        }
-    });
-    Ok(Response::new(outgoing))
+    }
 }
 
 const FLOOD_EVENTS: usize = 10_000;
@@ -214,6 +222,10 @@ async fn serve_control(
     if matches!(msg, Msg::SessionUpdate(_)) {
         match log.scenario() {
             Scenario::OnUpdate(end_delay) => return expire(sender, end_delay).await,
+            Scenario::UnavailableOnUpdate => {
+                drop(sender.send(Err(Status::unavailable("upstream test"))).await);
+                return false;
+            }
             Scenario::Never | Scenario::AfterAttachAtOnce | Scenario::FloodAfterAttach => {}
         }
     }
