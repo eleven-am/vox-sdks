@@ -71,6 +71,7 @@ type Call struct {
 	sampleRate atomic.Uint32
 	commands   commands
 	terminal   error
+	endReason  string
 	done       chan struct{}
 	closeOnce  sync.Once
 	closeDone  chan struct{}
@@ -121,6 +122,8 @@ func (a *receiver[T]) begin(first proto.Message, limit time.Duration, valid func
 
 func openingError(e Event) error {
 	switch v := e.(type) {
+	case *SessionCreated:
+		return failure(Protocol, "SessionCreated without a valid sample rate")
 	case *invalidEvent:
 		return v.err
 	case *ConversationError:
@@ -156,7 +159,8 @@ func (a *receiver[T]) pump() {
 			a.terminal = failure(Closed, "event consumer stalled")
 			return
 		}
-		if _, ok := Event(e).(*RTCClosed); ok {
+		if closed, ok := Event(e).(*RTCClosed); ok {
+			a.endReason = closed.Reason
 			return
 		}
 	}

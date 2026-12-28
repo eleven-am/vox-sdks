@@ -3,7 +3,6 @@ package vox
 import (
 	"context"
 	"encoding/binary"
-
 	"errors"
 	"io"
 	"math"

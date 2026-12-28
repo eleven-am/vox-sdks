@@ -2,12 +2,10 @@ package vox
 
 import (
 	"context"
-
 	"encoding/json"
 	"errors"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
-
 	"google.golang.org/protobuf/types/known/structpb"
 )
 

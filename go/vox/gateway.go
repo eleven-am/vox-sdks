@@ -89,6 +89,9 @@ func (g Gateway) configure(req *http.Request, call *RTCCall) error {
 	}
 	select {
 	case <-call.done:
+		if call.endReason != "" {
+			return SessionRefusal(call.endReason)
+		}
 		return call.ended()
 	default:
 		return nil

@@ -117,4 +117,11 @@ func TestRelayDoesNotAnnounceEndedCall(t *testing.T) {
 	if got.Type != "gateway.error" {
 		t.Fatalf("call ended in hook: got %s want gateway.error", got.Type)
 	}
+	if message := got.Data.(map[string]any)["message"]; message != "expired" {
+		t.Fatalf("expired hook: got %v want expired", message)
+	}
+	_, _, err = c.ReadMessage()
+	if closed, ok := err.(*websocket.CloseError); !ok || closed.Text != "expired" {
+		t.Fatalf("expired close: got %v want expired", err)
+	}
 }
