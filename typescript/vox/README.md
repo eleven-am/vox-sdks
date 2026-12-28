@@ -132,8 +132,9 @@ when the browser disconnects. It never relays audio and never closes the
 
 ```sh
 npm run typecheck && npm run lint && npm run format:check && npm test
+npm run verify
 ```
 
 `src/generated/vox-descriptor.ts` is generated from `proto/vox.proto` by
-`npm run generate`; a test fails when it drifts. `examples/live-check.ts`
+`npm run generate`; a test fails when it drifts. `npm run verify` builds, runs the tests and an example against the in-process fake server, and lists what it could not test. `examples/live-check.ts`
 exercises a live deployment and is never run by the test suite.

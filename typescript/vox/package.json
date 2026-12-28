@@ -27,7 +27,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "generate": "node scripts/generate-descriptor.mjs",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.7",
