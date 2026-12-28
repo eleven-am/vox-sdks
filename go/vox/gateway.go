@@ -22,6 +22,8 @@ const (
 type Gateway struct {
 	Client *Client
 	// OnSession configures or refuses a caller before ready. Nil selects defaults.
+	// Honor the request context, which ends with setup. A blocked hook that
+	// ignores cancellation can retain its goroutine after the relay exits.
 	OnSession func(*http.Request, *RTCCall) error
 	OnEvent   func(*RTCCall, Event)
 }
@@ -78,24 +80,57 @@ func bootstrap(b *pb.RtcSessionBootstrap) any {
 }
 
 func (g Gateway) configure(req *http.Request, call *RTCCall) error {
-	var err error
-	if g.OnSession != nil {
-		err = g.OnSession(req, call)
-	} else {
-		err = call.Configure(SessionConfig{})
+	if g.OnSession == nil {
+		return setupResult(call, call.Configure(SessionConfig{}))
 	}
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go g.runHook(req.Clone(ctx), call, result)
+	select {
+	case err := <-result:
+		return setupResult(call, err)
+	case <-call.done:
+		select {
+		case err := <-result:
+			return setupResult(call, err)
+		default:
+			return setupEnd(call)
+		}
+	}
+}
+
+func (g Gateway) runHook(req *http.Request, call *RTCCall, result chan<- error) {
+	var outcome error = SessionRefusal("session refused")
+	defer func() {
+		if recover() != nil {
+			outcome = SessionRefusal("session refused")
+		}
+		result <- outcome
+	}()
+	outcome = g.OnSession(req, call)
+}
+
+func setupResult(call *RTCCall, err error) error {
 	if err != nil {
 		return err
 	}
 	select {
 	case <-call.done:
-		if call.endReason != "" {
-			return SessionRefusal(call.endReason)
-		}
-		return call.ended()
+		return setupEnd(call)
 	default:
 		return nil
 	}
+}
+
+func setupEnd(call *RTCCall) error {
+	if call.endReason != "" {
+		return SessionRefusal(call.endReason)
+	}
+	if call.terminal != nil {
+		return SessionRefusal("control_stream_failed")
+	}
+	return SessionRefusal("control_stream_ended")
 }
 
 func closeBrowser(socket *websocket.Conn, reason string) {

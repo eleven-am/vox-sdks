@@ -27,6 +27,10 @@ the shared source fingerprint.
 
 Set Gateway.OnSession to configure the attached call or refuse it before
 gateway.ready. With no hook, the gateway sends the default configuration.
+The hook must honor request context cancellation. Its context ends when
+setup completes or control ends. A hook blocked elsewhere can retain its
+own goroutine. It cannot keep the relay open after control ends, and any
+late result is ignored.
 Configure serializes updates and waits for SessionCreated or a Rejected error.
 Read Events before 4,096 undelivered events accumulate. A further event ends
 the call with Closed on Err. Close is idempotent and cancels after five seconds.

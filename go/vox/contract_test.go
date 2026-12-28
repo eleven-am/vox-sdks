@@ -19,6 +19,7 @@ import (
 )
 
 type scenario struct {
+	endControl      <-chan error
 	transcribe      func(grpc.ServerStream) error
 	unknownBefore   int
 	zeroRate        bool
@@ -234,6 +235,14 @@ func (f scenario) fakeControl(s grpc.ServerStream) error {
 		}
 		if err := s.SendMsg(out); err != nil {
 			return err
+		}
+		if f.endControl != nil {
+			select {
+			case end := <-f.endControl:
+				return end
+			case <-s.Context().Done():
+				return s.Context().Err()
+			}
 		}
 	}
 }
