@@ -1,6 +1,6 @@
 //! Live transcription through `StreamingService.StreamTranscribe`.
 
-use crate::audio::pcm_rate_on_wire;
+use crate::audio::{check_opus, pcm_rate_on_wire};
 use crate::client::Client;
 use crate::error::{CloseReason, Error, Result};
 use crate::opening::{Opened, Opening};
@@ -121,8 +121,13 @@ impl TranscriptionInput {
         self.send(Input::Audio(frame)).await
     }
 
-    /// Sends one Opus packet recorded at `sample_rate` with `channels` channels.
+    /// Sends one Opus packet recorded at `sample_rate` with `channels` channels; zero means Vox's
+    /// default of 48 kHz mono.
+    ///
+    /// Fails with [`Error::InvalidArgument`] for an empty or oversized packet, a rate other than
+    /// 8, 12, 16, 24 or 48 kHz, or more than two channels.
     pub async fn send_opus(&self, data: Vec<u8>, sample_rate: u32, channels: u32) -> Result<()> {
+        check_opus(data.len(), sample_rate, channels)?;
         let frame = proto::OpusFrame {
             data,
             sample_rate,
@@ -172,7 +177,8 @@ impl Client {
     /// for Vox's ready signal, connecting included.
     ///
     /// Returns the sending half and the ordered event stream. Fails with [`Error::Timeout`] without
-    /// a ready signal in time, with [`Error::Protocol`] when the first message is not ready, and
+    /// a ready signal in time, with [`Error::InvalidArgument`] for a sample rate outside 8-48 kHz,
+    /// with [`Error::Protocol`] when the first message is not ready, and
     /// with the token and RPC errors of any call. Messages of a variant this SDK does not know are
     /// skipped; an interrupted stream yields [`Error::Closed`]. The event stream ends after its
     /// first failure.
@@ -181,6 +187,7 @@ impl Client {
         config: StreamConfig,
         timeout: Duration,
     ) -> Result<(TranscriptionInput, TranscriptionEvents)> {
+        pcm_rate_on_wire(config.sample_rate)?;
         let opening = Opening {
             first_message: proto::StreamInput {
                 msg: Some(Input::Config(config_message(config))),

@@ -2,6 +2,7 @@
 
 use super::command::{Command, ResponseStart, SessionConfig};
 use super::pending::{PendingStarts, StartOutcome};
+use crate::audio::pcm_rate_on_wire;
 use crate::error::Result;
 use std::future::Future;
 use std::time::Duration;
@@ -31,7 +32,10 @@ pub trait CallCore {
 )]
 pub trait ConversationCommands: CallCore {
     /// Applies session settings. Vox expects this before audio or responses on a WebRTC call.
+    ///
+    /// Fails with [`crate::Error::InvalidArgument`] when the sample rate is outside 8-48 kHz.
     async fn configure(&self, config: SessionConfig) -> Result<()> {
+        pcm_rate_on_wire(config.sample_rate)?;
         self.send_command(Command::Configure(config)).await
     }
 
@@ -146,5 +150,43 @@ fn assign_generation(start: ResponseStart) -> Started {
             ..start
         },
         generation_id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Error;
+
+    struct StalledQueue(PendingStarts);
+
+    impl CallCore for StalledQueue {
+        fn pending(&self) -> &PendingStarts {
+            &self.0
+        }
+
+        async fn send_command(&self, _command: Command) -> Result<()> {
+            std::future::pending().await
+        }
+    }
+
+    impl ConversationCommands for StalledQueue {}
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_queue_cannot_hold_a_start_past_its_deadline() {
+        let call = StalledQueue(PendingStarts::default());
+        let start = ResponseStart {
+            generation_id: Some("g".to_owned()),
+            ..Default::default()
+        };
+        let bounded = tokio::time::timeout(
+            Duration::from_secs(60),
+            call.start_response_and_wait(start, Duration::from_secs(2)),
+        )
+        .await;
+        assert!(
+            matches!(&bounded, Ok(Err(Error::Timeout { generation_id: Some(id), .. })) if id == "g"),
+            "input: queue that never accepts the start, deadline 2 s; got {bounded:?}, want Timeout carrying g"
+        );
     }
 }

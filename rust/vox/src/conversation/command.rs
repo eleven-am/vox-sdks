@@ -26,6 +26,21 @@ pub struct SessionConfig {
     pub turn_previews: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RequestedFlags {
+    pub(crate) include_word_timestamps: bool,
+    pub(crate) speech_context: bool,
+}
+
+impl From<&SessionConfig> for RequestedFlags {
+    fn from(config: &SessionConfig) -> Self {
+        Self {
+            include_word_timestamps: config.include_word_timestamps,
+            speech_context: config.speech_context,
+        }
+    }
+}
+
 /// Per-response output overrides.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ResponseOutput {

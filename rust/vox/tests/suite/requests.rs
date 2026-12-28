@@ -312,3 +312,35 @@ async fn voices_models_and_health_map_their_rpcs() {
         ("ok", Some("all engines loaded"))
     );
 }
+
+#[tokio::test]
+async fn invalid_opus_arguments_are_invalid_arguments() {
+    let vox = start().await;
+    let (input, _events) = open_client(&vox)
+        .stream_transcription(StreamConfig::default())
+        .await
+        .unwrap();
+    let cases = [
+        (vec![], 48_000, 1),
+        (vec![0; 1_276], 48_000, 1),
+        (vec![0; 10], 44_100, 1),
+        (vec![0; 10], 48_000, 3),
+    ];
+    for (data, rate, channels) in cases {
+        let described = format!("{} bytes at {rate} Hz, {channels} channels", data.len());
+        let failure = input.send_opus(data, rate, channels).await;
+        assert!(
+            matches!(failure, Err(Error::InvalidArgument(_))),
+            "input: opus packet of {described}; got {failure:?}, want InvalidArgument"
+        );
+    }
+    let config = StreamConfig {
+        sample_rate: Some(4_000),
+        ..Default::default()
+    };
+    let failure = open_client(&vox).stream_transcription(config).await.err();
+    assert!(
+        matches!(failure, Some(Error::InvalidArgument(_))),
+        "input: stream sample rate 4000; got {failure:?}, want InvalidArgument"
+    );
+}

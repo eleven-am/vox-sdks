@@ -4,6 +4,7 @@ mod auth;
 mod conversation;
 mod fake;
 mod gateway;
+mod hook;
 mod mapping;
 mod requests;
 mod rtc;

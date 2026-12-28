@@ -294,7 +294,7 @@ impl Relay {
             RtcEvent::Closed { reason } => Some(reason.clone()),
             _ => None,
         };
-        let frame = match wire::translate(&event, &self.session_id) {
+        let frame = match wire::translate(&event, &self.session_id, self.call.requested_flags()) {
             Translation::Forward(frame) => frame,
             Translation::Skip => return Flow::Continue,
             Translation::Malformed(detail) => return self.reply_malformed(&detail).await,

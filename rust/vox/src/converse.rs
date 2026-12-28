@@ -45,7 +45,8 @@ impl Client {
 
     /// Opens a PCM call, waiting up to `timeout` for `SessionCreated`, connecting included.
     ///
-    /// Fails with [`Error::CommandRejected`] when Vox answers the configuration with an `error` event (an
+    /// Fails with [`Error::InvalidArgument`] when the sample rate is outside 8-48 kHz,
+    /// [`Error::CommandRejected`] when Vox answers the configuration with an `error` event (an
     /// unknown model or voice, for instance), [`Error::Timeout`] when `SessionCreated` does not
     /// arrive in time, [`Error::Protocol`] when the first event is anything else,
     /// [`Error::Closed`] when Vox ends the stream first, and the token and RPC errors of any call.
@@ -55,6 +56,7 @@ impl Client {
         config: SessionConfig,
         timeout: Duration,
     ) -> Result<Conversation> {
+        pcm_rate_on_wire(config.sample_rate)?;
         let opening = Opening {
             first_message: proto::ConverseClientMessage::from(Command::Configure(config)),
             decode_first: event_from,

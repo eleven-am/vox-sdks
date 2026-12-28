@@ -1,24 +1,22 @@
 use super::fake::{Running, start};
 use super::open_client;
 use eleven_vox::{
-    ConversationCommands, Event, Gateway, GatewayOptions, GatewaySession, ResponseStart, RtcEvent,
-    SessionConfig,
+    ConversationCommands, Gateway, GatewayOptions, GatewaySession, ResponseStart, SessionConfig,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(super) const PATIENCE: Duration = Duration::from_secs(5);
 
-type Socket =
+pub(super) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn serve(vox: &Running, options: GatewayOptions) -> (Gateway, String) {
+pub(super) async fn serve(vox: &Running, options: GatewayOptions) -> (Gateway, String) {
     let gateway = Gateway::new(open_client(vox), options);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -27,7 +25,7 @@ async fn serve(vox: &Running, options: GatewayOptions) -> (Gateway, String) {
     (gateway, format!("ws://{address}/api/vox/rtc"))
 }
 
-async fn browser(url: &str) -> Socket {
+pub(super) async fn browser(url: &str) -> Socket {
     let mut request = url.into_client_request().unwrap();
     request
         .headers_mut()
@@ -35,7 +33,7 @@ async fn browser(url: &str) -> Socket {
     tokio_tungstenite::connect_async(request).await.unwrap().0
 }
 
-async fn next_frame(socket: &mut Socket) -> Value {
+pub(super) async fn next_frame(socket: &mut Socket) -> Value {
     loop {
         let message = tokio::time::timeout(PATIENCE, socket.next())
             .await
@@ -49,7 +47,7 @@ async fn next_frame(socket: &mut Socket) -> Value {
     }
 }
 
-async fn expect_default_session(socket: &mut Socket) {
+pub(super) async fn expect_default_session(socket: &mut Socket) {
     let created = next_frame(socket).await;
     assert_eq!(
         (
@@ -61,7 +59,7 @@ async fn expect_default_session(socket: &mut Socket) {
     );
 }
 
-async fn expect_close(socket: &mut Socket) -> Option<u16> {
+pub(super) async fn expect_close(socket: &mut Socket) -> Option<u16> {
     loop {
         match tokio::time::timeout(PATIENCE, socket.next())
             .await
@@ -74,14 +72,14 @@ async fn expect_close(socket: &mut Socket) -> Option<u16> {
     }
 }
 
-async fn send(socket: &mut Socket, frame: Value) {
+pub(super) async fn send(socket: &mut Socket, frame: Value) {
     socket
         .send(Message::Text(frame.to_string().into()))
         .await
         .unwrap();
 }
 
-fn offer(id: &str, generation: Value) -> Value {
+pub(super) fn offer(id: &str, generation: Value) -> Value {
     json!({"id": id, "type": "rtc.offer", "data": {"offer": {"type": "offer", "sdp": "sdp1"}, "restart": false, "generation": generation}})
 }
 
@@ -157,69 +155,6 @@ async fn relay_round_trip_speaks_the_browser_protocol_unchanged() {
     }
 }
 
-async fn drive(mut session: GatewaySession, seen: mpsc::UnboundedSender<String>) {
-    let configure = SessionConfig {
-        voice: Some("af_heart".to_owned()),
-        ..Default::default()
-    };
-    session.call.configure(configure).await.unwrap();
-    while let Some(Ok(event)) = session.events.next().await {
-        if let RtcEvent::Conversation(Event::SessionCreated(created)) = event {
-            seen.send(format!("created:{}", created.voice)).unwrap();
-        }
-    }
-    seen.send("events-ended".to_owned()).unwrap();
-}
-
-#[tokio::test]
-async fn the_session_hook_sees_headers_and_events_and_drives_the_call() {
-    let vox = start().await;
-    let (seen_tx, mut seen) = mpsc::unbounded_channel();
-    let hook: eleven_vox::SessionHook = Arc::new(move |session: GatewaySession| {
-        let seen_tx = seen_tx.clone();
-        Box::pin(async move {
-            let header = session
-                .headers
-                .get("x-test")
-                .map(|value| value.to_str().unwrap().to_owned());
-            seen_tx.send(format!("header:{header:?}")).unwrap();
-            seen_tx
-                .send(format!("query:{:?}", session.uri.query()))
-                .unwrap();
-            tokio::spawn(drive(session, seen_tx));
-            Ok(())
-        })
-    });
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&format!("{url}?room=42")).await;
-    assert_eq!(next_frame(&mut socket).await["type"], "gateway.ready");
-    let created = next_frame(&mut socket).await;
-    assert_eq!(
-        (
-            created["type"].as_str(),
-            created["data"]["session"]["voice"].as_str(),
-        ),
-        (Some("session.created"), Some("af_heart")),
-        "got {created}"
-    );
-    assert_eq!(seen.recv().await.unwrap(), "header:Some(\"browser-7\")");
-    assert_eq!(seen.recv().await.unwrap(), "query:Some(\"room=42\")");
-    assert_eq!(seen.recv().await.unwrap(), "created:af_heart");
-    socket.close(None).await.unwrap();
-    assert_eq!(
-        tokio::time::timeout(PATIENCE, seen.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "events-ended",
-        "want the hook's events to end with the session"
-    );
-}
-
 #[tokio::test]
 async fn bad_browser_messages_get_gateway_errors_with_the_old_codes() {
     let vox = start().await;
@@ -267,31 +202,6 @@ async fn bad_browser_messages_get_gateway_errors_with_the_old_codes() {
     assert_eq!(
         missing_generation["data"]["code"], "command_invalid",
         "input: candidate without generation after a generated offer; got {missing_generation}"
-    );
-}
-
-#[tokio::test]
-async fn a_failing_hook_refuses_the_browser_and_closes_the_vox_session() {
-    let vox = start().await;
-    let hook: eleven_vox::SessionHook =
-        Arc::new(|_session| Box::pin(async { Err("not allowed".into()) }));
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    let refusal = next_frame(&mut socket).await;
-    assert_eq!(
-        refusal,
-        json!({"type": "gateway.error", "data": {"message": "not allowed"}})
-    );
-    assert_eq!(expect_close(&mut socket).await, Some(1011));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        vox.log.control().contains(&"close:not allowed".to_owned()),
-        "got Vox log {:?}",
-        vox.log.control()
     );
 }
 
@@ -386,102 +296,4 @@ async fn a_later_conversation_event_is_forwarded_with_its_session_id() {
             return;
         }
     }
-}
-
-#[tokio::test]
-async fn a_slow_hook_that_refuses_lets_nothing_reach_vox_or_the_browser() {
-    let vox = start().await;
-    let hook: eleven_vox::SessionHook = Arc::new(|_session: GatewaySession| {
-        Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            Err("not allowed".into())
-        })
-    });
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    send(&mut socket, offer("early-1", json!(1))).await;
-    let refusal = next_frame(&mut socket).await;
-    assert_eq!(
-        (
-            refusal["type"].as_str(),
-            refusal["data"]["message"].as_str()
-        ),
-        (Some("gateway.error"), Some("not allowed")),
-        "input: an offer sent while the hook runs; got {refusal}, want the refusal first"
-    );
-    expect_close(&mut socket).await;
-    let log = vox.log.control();
-    assert!(
-        log.iter().all(|entry| !entry.starts_with("offer:")),
-        "input: an offer sent while the hook runs; got Vox log {log:?}, want no offer"
-    );
-}
-
-async fn saw_session_created(session: &mut GatewaySession) -> bool {
-    while let Some(Ok(event)) = session.events.next().await {
-        if matches!(event, RtcEvent::Conversation(Event::SessionCreated(_))) {
-            return true;
-        }
-    }
-    false
-}
-
-#[tokio::test]
-async fn a_hook_can_wait_for_session_created_before_it_returns() {
-    let vox = start().await;
-    let hook: eleven_vox::SessionHook = Arc::new(|mut session: GatewaySession| {
-        Box::pin(async move {
-            session.call.configure(SessionConfig::default()).await?;
-            let waited = tokio::time::timeout(PATIENCE, saw_session_created(&mut session)).await;
-            match waited {
-                Ok(true) => Ok(()),
-                _ => Err("no session.created during setup".into()),
-            }
-        })
-    });
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    let ready = next_frame(&mut socket).await;
-    assert_eq!(
-        ready["type"], "gateway.ready",
-        "input: a hook awaiting SessionCreated; got {ready}, want gateway.ready"
-    );
-    expect_default_session(&mut socket).await;
-}
-
-#[tokio::test]
-async fn a_hook_that_refuses_after_seeing_session_created_still_refuses_the_browser() {
-    let vox = start().await;
-    let hook: eleven_vox::SessionHook = Arc::new(|mut session: GatewaySession| {
-        Box::pin(async move {
-            session.call.configure(SessionConfig::default()).await?;
-            tokio::time::timeout(PATIENCE, session.events.next())
-                .await
-                .map_err(|_| "no event during setup")?;
-            Err("refused after the first event".into())
-        })
-    });
-    let options = GatewayOptions {
-        on_session: Some(hook),
-        ..Default::default()
-    };
-    let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
-    let refusal = next_frame(&mut socket).await;
-    assert_eq!(
-        (
-            refusal["type"].as_str(),
-            refusal["data"]["message"].as_str()
-        ),
-        (Some("gateway.error"), Some("refused after the first event")),
-        "input: a hook that reads an event then refuses; got {refusal}"
-    );
 }

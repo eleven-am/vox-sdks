@@ -33,7 +33,7 @@ Failures are one `Error` type: `TokenUnavailable(failure)` (the source's own err
 `Timeout { what, generation_id }`, `InvalidArgument(detail)` and `Protocol(detail)`.
 `CommandRejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
 as an unknown voice. `InvalidArgument` is a caller mistake: a malformed endpoint, a
-remote endpoint without a token source, audio over the limit, a zero sample rate, a blank SDP. `Closed` is every end of a
+remote endpoint without a token source, audio over the limit, a sample rate outside 8-48 kHz, an invalid Opus packet, a blank SDP. `Closed` is every end of a
 stream the caller did not ask for; its `CloseReason` says whether the stream ended, the
 transport was interrupted or the event consumer stalled. In-call conversation `error` events are
 `Event::Error` values, not `Err`. Messages of a variant this SDK does not know are

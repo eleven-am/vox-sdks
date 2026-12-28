@@ -14,6 +14,7 @@ pub(crate) mod pump;
 pub(crate) use call_commands::CallCore;
 pub use call_commands::{ConversationCommands, DEFAULT_RESPONSE_START_TIMEOUT};
 pub use codes::{ErrorCode, TurnState};
+pub(crate) use command::RequestedFlags;
 pub use command::{Command, ResponseOutput, ResponseStart, SessionConfig};
 pub(crate) use decode::{event_from, non_empty};
 pub use event::{

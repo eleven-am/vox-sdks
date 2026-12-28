@@ -3,7 +3,8 @@
 use crate::client::Client;
 use crate::conversation::pump::{self, EventStream, Pump};
 use crate::conversation::{
-    CallCore, Command, ConversationCommands, ErrorCode, Link, PendingStarts, non_empty,
+    CallCore, Command, ConversationCommands, ErrorCode, Link, PendingStarts, RequestedFlags,
+    non_empty,
 };
 use crate::error::{Error, Result};
 use crate::opening::{Opened, Opening};
@@ -13,6 +14,7 @@ use crate::proto::rtc_control_server_message::Msg as ServerMsg;
 use crate::proto::rtc_service_client::RtcServiceClient;
 use crate::rtc_event::{IceCandidate, RtcEvent, rtc_event_from};
 use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long [`Client::attach_rtc`] waits for Vox to confirm the attachment.
@@ -65,6 +67,7 @@ pub struct RtcCall {
     link: Link<proto::RtcControlClientMessage>,
     events: Option<RtcEvents>,
     provider: String,
+    requested: Mutex<RequestedFlags>,
 }
 
 impl Client {
@@ -134,11 +137,19 @@ impl Client {
             link: Link::new(outbound, task, pending),
             events: Some(events),
             provider,
+            requested: Mutex::new(RequestedFlags::default()),
         })
     }
 }
 
 impl RtcCall {
+    pub(crate) fn requested_flags(&self) -> RequestedFlags {
+        *self
+            .requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The media provider Vox reported when attaching.
     pub fn provider(&self) -> &str {
         &self.provider
@@ -238,6 +249,12 @@ impl CallCore for RtcCall {
     }
 
     async fn send_command(&self, command: Command) -> Result<()> {
+        if let Command::Configure(config) = &command {
+            *self
+                .requested
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = RequestedFlags::from(config);
+        }
         self.link.send(command.into()).await
     }
 }

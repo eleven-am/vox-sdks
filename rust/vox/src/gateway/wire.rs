@@ -1,6 +1,6 @@
 //! Translation of Vox events into the JSON frames `@eleven-am/vox-rtc-client` reads.
 
-use crate::conversation::Event;
+use crate::conversation::{Event, RequestedFlags};
 use crate::rtc_event::{IceCandidate, RtcEvent, SignalingError};
 use serde_json::{Map, Value, json};
 
@@ -10,6 +10,7 @@ const KIND_ANSWER: &str = "rtc.answer";
 const KIND_SIGNALING_ERROR: &str = "rtc.signaling_error";
 const KIND_SESSION_CLOSED: &str = "rtc.session.closed";
 const KIND_ICE_CANDIDATE: &str = "rtc.ice_candidate";
+const KIND_WIRE_AUDIO_DELTA: &str = "response.audio.delta";
 
 pub(super) struct Frame {
     pub(super) kind: String,
@@ -26,8 +27,12 @@ const OUTPUT_AUDIO_FORMAT: &str = "pcm16";
 const SESSION_SCOPE_KEY: &str = "session_id";
 const NULLABLE_KEYS: [&str; 2] = ["candidate", "payload"];
 
-pub(super) fn translate(event: &RtcEvent, session_id: &str) -> Translation {
-    match unscoped(event) {
+pub(super) fn translate(
+    event: &RtcEvent,
+    session_id: &str,
+    requested: RequestedFlags,
+) -> Translation {
+    match unscoped(event, requested) {
         Translation::Forward(mut frame) => {
             scope(&mut frame.data, session_id);
             Translation::Forward(frame)
@@ -43,9 +48,9 @@ fn scope(data: &mut Value, session_id: &str) {
     }
 }
 
-fn unscoped(event: &RtcEvent) -> Translation {
+fn unscoped(event: &RtcEvent, requested: RequestedFlags) -> Translation {
     match event {
-        RtcEvent::Conversation(conversation) => conversation_frame(conversation),
+        RtcEvent::Conversation(conversation) => conversation_frame(conversation, requested),
         RtcEvent::Answer { sdp, generation } => frame(
             KIND_ANSWER,
             json!({"answer": {"type": "answer", "sdp": sdp}, "generation": generation}),
@@ -57,6 +62,7 @@ fn unscoped(event: &RtcEvent) -> Translation {
         ),
         RtcEvent::SignalingError(error) => frame(KIND_SIGNALING_ERROR, signaling_error_data(error)),
         RtcEvent::Closed { reason } => frame(KIND_SESSION_CLOSED, json!({"reason": reason})),
+        RtcEvent::Wire { kind, .. } if kind == KIND_WIRE_AUDIO_DELTA => Translation::Skip,
         RtcEvent::Wire { kind, payload_json } => wire_frame(kind, payload_json),
         RtcEvent::BrowserEvent { .. } => Translation::Skip,
     }
@@ -93,7 +99,7 @@ fn frame(kind: &str, data: Value) -> Translation {
     })
 }
 
-fn conversation_frame(event: &Event) -> Translation {
+fn conversation_frame(event: &Event, requested: RequestedFlags) -> Translation {
     if matches!(event, Event::AudioDelta(_)) {
         return Translation::Skip;
     }
@@ -105,7 +111,10 @@ fn conversation_frame(event: &Event) -> Translation {
             let data = envelope.remove("data").unwrap_or(Value::Null);
             match kind {
                 Some(kind) if matches!(event, Event::SessionCreated(_)) => {
-                    frame(&kind, json!({"session": session_object(data)}))
+                    frame(&kind, json!({"session": session_object(data, requested)}))
+                }
+                Some(kind) if matches!(event, Event::TranscriptDone(_)) => {
+                    frame(&kind, without_empty_words(data))
                 }
                 Some(kind) if matches!(event, Event::ResponseCreated(_)) => {
                     frame(&kind, with_browser_output(data))
@@ -130,13 +139,27 @@ fn with_browser_output(mut data: Value) -> Value {
     data
 }
 
-fn session_object(mut session: Value) -> Value {
+fn without_empty_words(mut data: Value) -> Value {
+    if let Value::Object(fields) = &mut data
+        && fields.get("words").is_some_and(|words| words == &json!([]))
+    {
+        fields.remove("words");
+    }
+    data
+}
+
+fn session_object(mut session: Value, requested: RequestedFlags) -> Value {
     if let Value::Object(fields) = &mut session {
         let policy = fields.remove("policy").unwrap_or(Value::Null);
         fields.insert("turn_policy".to_owned(), browser_policy(&policy));
         let rate = fields.get("sample_rate").cloned().unwrap_or(Value::Null);
         fields.insert("output_sample_rate".to_owned(), rate);
         fields.insert("output_audio_format".to_owned(), json!(OUTPUT_AUDIO_FORMAT));
+        fields.insert(
+            "include_word_timestamps".to_owned(),
+            json!(requested.include_word_timestamps),
+        );
+        fields.insert("speech_context".to_owned(), json!(requested.speech_context));
     }
     session
 }
@@ -190,7 +213,7 @@ mod tests {
     const SESSION: &str = "sess-1";
 
     fn forwarded(event: &RtcEvent) -> Frame {
-        match translate(event, SESSION) {
+        match translate(event, SESSION, RequestedFlags::default()) {
             Translation::Forward(frame) => frame,
             _ => panic!("input {event:?}: got no frame, want one"),
         }
@@ -242,7 +265,10 @@ mod tests {
         };
         for event in [audio, browser] {
             assert!(
-                matches!(translate(&event, SESSION), Translation::Skip),
+                matches!(
+                    translate(&event, SESSION, RequestedFlags::default()),
+                    Translation::Skip
+                ),
                 "input {event:?}: got a frame, want skip"
             );
         }
@@ -277,7 +303,10 @@ mod tests {
             payload_json: "[1]".to_owned(),
         };
         assert!(
-            matches!(translate(&bad, SESSION), Translation::Malformed(_)),
+            matches!(
+                translate(&bad, SESSION, RequestedFlags::default()),
+                Translation::Malformed(_)
+            ),
             "input {bad:?}: want Malformed"
         );
     }
@@ -318,7 +347,9 @@ mod tests {
                     "sample_rate": 24000,
                     "vad_backend": "silero",
                     "output_sample_rate": 24000,
-                    "output_audio_format": "pcm16"
+                    "output_audio_format": "pcm16",
+                    "include_word_timestamps": false,
+                    "speech_context": false
                 },
                 "session_id": "sess-1"
             }),
@@ -344,6 +375,41 @@ mod tests {
             forwarded(&answer).data,
             json!({"answer": {"type": "answer", "sdp": "s"}, "session_id": "sess-1"}),
             "input {answer:?}: a null generation is left out"
+        );
+    }
+
+    #[test]
+    fn a_wire_audio_delta_is_never_forwarded() {
+        let event = RtcEvent::Wire {
+            kind: "response.audio.delta".to_owned(),
+            payload_json: r#"{"audio":"AAAA"}"#.to_owned(),
+        };
+        assert!(
+            matches!(
+                translate(&event, SESSION, RequestedFlags::default()),
+                Translation::Skip
+            ),
+            "input {event:?}: got a frame, want skip"
+        );
+    }
+
+    #[test]
+    fn empty_word_lists_are_left_out_of_transcripts() {
+        let event = RtcEvent::Conversation(Event::TranscriptDone(crate::TranscriptDone {
+            transcript: "hi".to_owned(),
+            language: "en".to_owned(),
+            start_ms: 0,
+            end_ms: 10,
+            eou_probability: None,
+            words: Vec::new(),
+            speech_context: None,
+            preview_id: None,
+        }));
+        let frame = forwarded(&event);
+        assert!(
+            frame.data.get("words").is_none(),
+            "input: a transcript without words; got {}, want no words key",
+            frame.data
         );
     }
 }

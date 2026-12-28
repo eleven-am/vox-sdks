@@ -10,6 +10,8 @@ pub const END_STREAM: &str = "end-stream";
 pub const UNKNOWN_VARIANT_VOICE: &str = "unknown-variant";
 pub const MALFORMED_FIRST_VOICE: &str = "malformed-first";
 pub const HOLD_OPEN_VOICE: &str = "hold-open";
+pub const MANY_UNKNOWN_VOICE: &str = "many-unknown";
+const UNKNOWN_MESSAGES: usize = 5_000;
 
 pub enum Command {
     SessionUpdate(proto::ConversationSessionUpdate),
@@ -44,6 +46,14 @@ pub fn react(command: Command) -> Reaction {
             ],
             end: false,
         },
+        Command::SessionUpdate(update) if update.voice == MANY_UNKNOWN_VOICE => {
+            let mut messages = vec![proto::ConverseServerMessage { msg: None }; UNKNOWN_MESSAGES];
+            messages.push(message(session_update(update)));
+            Reaction {
+                messages,
+                end: false,
+            }
+        }
         Command::SessionUpdate(update) if update.voice == MALFORMED_FIRST_VOICE => {
             reply(Msg::ResponseCreated(malformed_response_created()))
         }
