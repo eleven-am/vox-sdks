@@ -17,7 +17,6 @@ use tokio::sync::watch;
 use tokio::sync::watch::error::RecvError;
 
 const REASON_BROWSER_GONE: &str = "browser_disconnected";
-const REASON_HOOK_FAILED: &str = "session_hook_failed";
 const REASON_READY_FAILED: &str = "gateway_ready_failed";
 const REASON_VOX_ENDED: &str = "vox_stream_ended";
 
@@ -41,21 +40,22 @@ pub(super) async fn serve(
     let Attached {
         bootstrap,
         call,
-        events,
+        mut events,
     } = attached;
     let admitted = tokio::select! {
-        admitted = configure(&state, request, &call) => admitted,
+        admitted = configure(&state, request, &call, &mut events) => admitted,
         reason = shutdown_reason(&mut shutdown) => {
             browser.close(CLOSE_GOING_AWAY, &reason).await;
             call.close(&reason).await;
             return;
         }
     };
-    let tee = match admitted {
-        Ok(tee) => tee,
+    let admitted = match admitted {
+        Ok(admitted) => admitted,
         Err(failure) => {
-            browser.refuse(&failure.to_string()).await;
-            call.close(REASON_HOOK_FAILED).await;
+            let refusal = failure.to_string();
+            browser.refuse(&refusal).await;
+            call.close(&refusal).await;
             return;
         }
     };
@@ -68,7 +68,8 @@ pub(super) async fn serve(
         state,
         call,
         browser,
-        tee,
+        tee: admitted.tee,
+        held: admitted.held,
         session_id: bootstrap.session_id,
         pending_offer: None,
         generated_offer: false,
@@ -114,7 +115,8 @@ struct Relay {
     state: Arc<GatewayState>,
     call: Arc<RtcCall>,
     browser: Browser,
-    tee: Option<Tee>,
+    tee: Tee,
+    held: Vec<Result<RtcEvent>>,
     session_id: String,
     pending_offer: Option<String>,
     generated_offer: bool,
@@ -128,6 +130,10 @@ impl Relay {
         mut events: RtcEvents,
         mut shutdown: watch::Receiver<Option<String>>,
     ) {
+        if self.replay_held().await {
+            self.call.close(&self.reason).await;
+            return;
+        }
         loop {
             let flow = tokio::select! {
                 changed = shutdown.changed() => self.on_shutdown(changed, &shutdown).await,
@@ -139,6 +145,15 @@ impl Relay {
             }
         }
         self.call.close(&self.reason).await;
+    }
+
+    async fn replay_held(&mut self) -> bool {
+        for item in std::mem::take(&mut self.held) {
+            if matches!(self.dispatch(item).await, Flow::Stop) {
+                return true;
+            }
+        }
+        false
     }
 
     async fn on_shutdown(
@@ -253,11 +268,11 @@ impl Relay {
                 .await;
             return Flow::Stop;
         };
-        if let Some(tee) = &self.tee
-            && tee.try_send(item.clone()).is_err()
-        {
-            self.tee = None;
-        }
+        self.tee.deliver(&item);
+        self.dispatch(item).await
+    }
+
+    async fn dispatch(&mut self, item: Result<RtcEvent>) -> Flow {
         match item {
             Ok(event) => self.relay_event(event).await,
             Err(error) => {

@@ -299,17 +299,18 @@ async fn proxy_to(vox: &Running) -> Proxy {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
         let mut tunnels = tokio::task::JoinSet::new();
-        while let Ok((mut inbound, _)) = listener.accept().await {
-            let target = target.clone();
-            tunnels.spawn(async move {
-                let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await else {
-                    return;
-                };
-                drop(tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await);
-            });
+        while let Ok((inbound, _)) = listener.accept().await {
+            tunnels.spawn(tunnel(inbound, target.clone()));
         }
     });
     Proxy { endpoint, task }
+}
+
+async fn tunnel(mut inbound: tokio::net::TcpStream, target: String) {
+    let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await else {
+        return;
+    };
+    drop(tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await);
 }
 
 #[tokio::test]
@@ -327,5 +328,24 @@ async fn a_broken_transport_gives_closed_to_a_pending_read() {
     assert!(
         matches!(item, Some(Err(Error::Closed(CloseReason::Interrupted)))),
         "input: transport cut while a read was pending; got {item:?}, want Closed(Interrupted)"
+    );
+}
+
+#[tokio::test]
+async fn a_blank_offer_is_an_invalid_argument_and_sends_nothing() {
+    let vox = start().await;
+    let call = attached(&vox).await;
+    let error = call.send_offer("  ", false, Some(1)).await.unwrap_err();
+    assert!(
+        matches!(error, Error::InvalidArgument(_)),
+        "input: blank SDP; got {error:?}, want InvalidArgument"
+    );
+    assert!(
+        vox.log
+            .control()
+            .iter()
+            .all(|entry| !entry.starts_with("offer:")),
+        "input: blank SDP; got Vox log {:?}, want no offer",
+        vox.log.control()
     );
 }

@@ -147,13 +147,17 @@ impl RtcCall {
     /// Sends the browser's SDP offer; `restart` asks for an ICE restart.
     ///
     /// `generation` numbers the negotiation and is echoed by the answer and candidates. Vox's
-    /// answer arrives as [`RtcEvent::Answer`]. Fails with [`Error::Closed`] once the call has ended.
+    /// answer arrives as [`RtcEvent::Answer`]. Fails with [`Error::InvalidArgument`] when `sdp` is
+    /// blank and with [`Error::Closed`] once the call has ended.
     pub async fn send_offer(
         &self,
         sdp: &str,
         restart: bool,
         generation: Option<u64>,
     ) -> Result<()> {
+        if sdp.trim().is_empty() {
+            return Err(Error::InvalidArgument("an offer needs an SDP".to_owned()));
+        }
         let offer = proto::RtcControlOffer {
             offer: Some(proto::RtcSessionDescription {
                 r#type: OFFER_TYPE.to_owned(),

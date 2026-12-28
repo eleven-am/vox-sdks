@@ -10,6 +10,8 @@ pub(super) const CLOSE_NORMAL: u16 = 1000;
 pub(super) const CLOSE_GOING_AWAY: u16 = 1001;
 pub(super) const CLOSE_INTERNAL_ERROR: u16 = 1011;
 
+const MAX_CLOSE_REASON_BYTES: usize = 123;
+
 pub(super) struct Browser {
     sender: SplitSink<WebSocket, Message>,
 }
@@ -37,15 +39,39 @@ impl Browser {
     pub(super) async fn close(&mut self, code: u16, reason: &str) {
         let frame = CloseFrame {
             code,
-            reason: reason.to_owned().into(),
+            reason: shortened(reason).to_owned().into(),
         };
         drop(self.sender.send(Message::Close(Some(frame))).await);
     }
 
-    pub(super) async fn refuse(&mut self, message: &str) {
-        let data = json!({"message": message});
+    pub(super) async fn refuse(&mut self, reason: &str) {
+        let data = json!({"message": reason});
         drop(self.send(None, wire::KIND_ERROR, data).await);
-        self.close(CLOSE_INTERNAL_ERROR, "RTC gateway setup failed")
-            .await;
+        self.close(CLOSE_INTERNAL_ERROR, reason).await;
+    }
+}
+
+fn shortened(reason: &str) -> &str {
+    let mut end = reason.len().min(MAX_CLOSE_REASON_BYTES);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    &reason[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_reasons_are_cut_at_a_character_boundary_within_the_frame_limit() {
+        let long = "é".repeat(100);
+        let cut = shortened(&long);
+        assert!(
+            cut.len() <= MAX_CLOSE_REASON_BYTES && long.starts_with(cut) && cut.len() == 122,
+            "input: 100 two-byte characters; got {} bytes, want 122",
+            cut.len()
+        );
+        assert_eq!(shortened("short"), "short");
     }
 }

@@ -28,16 +28,17 @@ let client = Client::new("https://vox.horus.maix.ovh", tokens)?;
 `https` endpoints use TLS with the system root certificates. For an open Vox on this
 machine, `Client::loopback("http://127.0.0.1:9090")?` sends no authorization.
 
-Failures are one `Error` type: `TokenUnavailable(cause)`, `InvalidToken`,
+Failures are one `Error` type: `TokenUnavailable(failure)` (the source's own error is `failure.cause()`, kept out of the message), `InvalidToken`,
 `Rpc { code, message }`, `Closed(reason)`, `CommandRejected { code, message, recoverable }`,
 `Timeout { what, generation_id }`, `InvalidArgument(detail)` and `Protocol(detail)`.
 `CommandRejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
 as an unknown voice. `InvalidArgument` is a caller mistake: a malformed endpoint, a
-remote endpoint without a token source, audio over the limit. `Closed` is every end of a
+remote endpoint without a token source, audio over the limit, a zero sample rate, a blank SDP. `Closed` is every end of a
 stream the caller did not ask for; its `CloseReason` says whether the stream ended, the
 transport was interrupted or the event consumer stalled. In-call conversation `error` events are
 `Event::Error` values, not `Err`. Messages of a variant this SDK does not know are
-skipped, so a newer Vox never ends a call.
+skipped, so a newer Vox never ends a call. A protocol violation ends the stream it was read from
+after reporting `Protocol`; no later item follows it.
 
 ## Transcription and speech
 
@@ -199,7 +200,8 @@ axum::serve(listener, gateway.router()).await?;
 The hook runs once per browser, after Vox attached and before the browser is told the
 session is ready. It receives the upgrade request's `uri` and `headers` to identify the
 call, the shared `RtcCall`, and the call's events and failures as an `RtcEvents` stream.
-It must configure the call; without a hook the gateway sends `session_update` with Vox's
+The stream is fed while the hook runs, so the hook can wait for `SessionCreated`; the gateway
+forwards those events to the browser after `gateway.ready`. It must configure the call; without a hook the gateway sends `session_update` with Vox's
 defaults. An `Err` refuses the browser: it receives `gateway.error` and the call and socket
 are closed. A Vox session already exists when the hook runs, so authenticate browsers with
 middleware around `gateway.router()` when unauthenticated sockets must not cost a session.

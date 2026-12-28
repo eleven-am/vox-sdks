@@ -1,4 +1,4 @@
-//! Opening and ending the Vox side of a browser session.
+//! Opening the Vox side of a browser session and running the application's session hook.
 
 use super::{GatewaySession, GatewayState, UpgradeRequest};
 use crate::conversation::pump::EVENT_BACKLOG;
@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::error::{BoxError, CloseReason, Error};
 use crate::rtc::{RtcBootstrap, RtcCall, RtcEvents};
 use crate::rtc_event::RtcEvent;
+use futures_util::StreamExt;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -17,7 +18,22 @@ pub(super) struct Attached {
     pub(super) events: RtcEvents,
 }
 
-pub(super) type Tee = mpsc::Sender<Result<RtcEvent>>;
+pub(super) struct Tee(Option<mpsc::Sender<Result<RtcEvent>>>);
+
+impl Tee {
+    pub(super) fn deliver(&mut self, item: &Result<RtcEvent>) {
+        if let Some(sender) = &self.0
+            && sender.try_send(item.clone()).is_err()
+        {
+            self.0 = None;
+        }
+    }
+}
+
+pub(super) struct Admitted {
+    pub(super) tee: Tee,
+    pub(super) held: Vec<Result<RtcEvent>>,
+}
 
 pub(super) async fn attach(state: &GatewayState) -> Result<Attached> {
     let bootstrap = state
@@ -37,18 +53,39 @@ pub(super) async fn configure(
     state: &GatewayState,
     request: UpgradeRequest,
     call: &Arc<RtcCall>,
-) -> std::result::Result<Option<Tee>, BoxError> {
+    events: &mut RtcEvents,
+) -> std::result::Result<Admitted, BoxError> {
     let Some(hook) = &state.options.on_session else {
         call.configure(SessionConfig::default()).await?;
-        return Ok(None);
+        return Ok(Admitted {
+            tee: Tee(None),
+            held: Vec::new(),
+        });
     };
-    let (tee, receiver) = mpsc::channel(EVENT_BACKLOG);
+    let (sender, receiver) = mpsc::channel(EVENT_BACKLOG);
     let session = GatewaySession {
         uri: request.uri,
         headers: request.headers,
         call: call.clone(),
         events: Box::pin(ReceiverStream::new(receiver)),
     };
-    hook(session).await?;
-    Ok(Some(tee))
+    let mut tee = Tee(Some(sender));
+    let mut held = Vec::new();
+    let mut running = hook(session);
+    let mut reading = true;
+    loop {
+        tokio::select! {
+            outcome = &mut running => {
+                outcome?;
+                return Ok(Admitted { tee, held });
+            }
+            item = events.next(), if reading && held.len() < EVENT_BACKLOG => match item {
+                Some(item) => {
+                    tee.deliver(&item);
+                    held.push(item);
+                }
+                None => reading = false,
+            },
+        }
+    }
 }

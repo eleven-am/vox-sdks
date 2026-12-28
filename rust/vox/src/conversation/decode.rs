@@ -8,7 +8,8 @@ use super::event::{
     AudioDelta, ErrorEvent, Event, Interruption, PlaybackCandidate, ResponseCreated,
     SessionCreated, TranscriptDone, TurnEouPredicted,
 };
-use crate::error::Result;
+use super::policy::TurnPolicy;
+use crate::error::{Error, Result};
 use crate::json::from_struct;
 use crate::proto;
 use crate::proto::converse_server_message::Msg;
@@ -155,6 +156,7 @@ fn interruption_rejected(rejected: proto::ConversationInterruptionFalsePositive)
 fn session_created(created: proto::ConversationSessionCreated) -> SessionCreated {
     SessionCreated {
         turn_profile: created.turn_profile,
+        policy: created.policy.map(TurnPolicy::from),
         turn_previews: created.turn_previews,
         turn_detector: created.turn_detector,
         stt_model: created.stt_model,
@@ -196,7 +198,11 @@ fn response_created(created: proto::ConversationResponseCreated) -> Result<Respo
     Ok(ResponseCreated {
         response_id: created.response_id,
         generation_id: created.generation_id,
-        output: created.output.map(output_from).transpose()?,
+        output: created
+            .output
+            .map(output_from)
+            .transpose()?
+            .ok_or_else(|| Error::Protocol("response.created carries no output".to_owned()))?,
         supersedes_generation_id: non_empty(created.supersedes_generation_id),
     })
 }

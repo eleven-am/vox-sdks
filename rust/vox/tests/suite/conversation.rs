@@ -104,10 +104,7 @@ async fn start_response_and_wait_is_accepted_and_returns_the_generation() {
         ),
         ("gen-1", "resp-gen-1")
     );
-    assert_eq!(
-        accepted.output.and_then(|output| output.voice).as_deref(),
-        Some("af_heart")
-    );
+    assert_eq!(accepted.output.voice.as_deref(), Some("af_heart"));
 }
 
 #[tokio::test]
@@ -410,5 +407,30 @@ async fn exactly_the_backlog_of_events_is_kept_without_ending_the_call() {
     assert!(
         matches!(next, Some(Ok(Event::AudioDelta(_)))),
         "input: one event after a drained backlog; got {next:?}, want an audio delta"
+    );
+}
+
+#[tokio::test]
+async fn a_forced_close_ends_the_event_stream_with_interrupted() {
+    let vox = start().await;
+    let config = SessionConfig {
+        voice: Some("hold-open".to_owned()),
+        ..Default::default()
+    };
+    let mut call = open_client(&vox).converse(config).await.unwrap();
+    let mut events = call.events().unwrap();
+    call.close().await;
+    let ended = loop {
+        match tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .unwrap()
+        {
+            Some(Ok(_)) => continue,
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(ended, Some(Err(Error::Closed(CloseReason::Interrupted)))),
+        "input: close while Vox never ends the stream; got {ended:?}, want Closed(Interrupted)"
     );
 }

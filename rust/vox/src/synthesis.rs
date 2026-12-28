@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::json::{JsonObject, to_struct};
 use crate::proto;
 use crate::proto::synthesis_service_client::SynthesisServiceClient;
+use crate::terminal::ending_at_first_failure;
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 
@@ -50,16 +51,19 @@ impl Client {
     /// Synthesizes `text` and returns the audio as it is produced.
     ///
     /// Fails with the token and RPC errors of any call. Stream items fail with [`Error::Rpc`] if
-    /// Vox aborts the synthesis and with [`Error::Protocol`] when a chunk has a negative sample rate.
+    /// Vox aborts the synthesis and with [`Error::Protocol`] when a chunk has a negative sample
+    /// rate, a length that is not whole 32-bit floats or a non-finite sample. The stream ends
+    /// after its first failure.
     pub async fn synthesize(&self, text: &str, options: SynthesizeOptions) -> Result<AudioStream> {
         let request = self.request(synthesize_request(text, options)).await?;
         let stream = SynthesisServiceClient::new(self.channel())
             .synthesize(request)
             .await?
             .into_inner();
-        Ok(stream
+        let chunks = stream
             .map(|chunk| chunk.map_err(Error::from_stream).and_then(chunk_from))
-            .boxed())
+            .boxed();
+        Ok(ending_at_first_failure(chunks))
     }
 
     /// Synthesizes `text` and collects every chunk into one buffer.

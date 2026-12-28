@@ -8,6 +8,7 @@ use tonic::{Request, Response, Status};
 
 pub const KNOWN_VOICE: &str = "voice-known";
 pub const FAILING_VOICE: &str = "voice-fails";
+pub const BAD_RATE_VOICE: &str = "bad-rate";
 
 fn unimplemented<T>() -> Result<Response<T>, Status> {
     Err(Status::unimplemented("not part of the fake"))
@@ -183,10 +184,15 @@ impl synthesis_service_server::SynthesisService for FakeVox {
             call.input, call.model, call.voice, call.speed, params, call.language
         );
         self.log.record_control(format!("synthesize:{tag}"));
+        let first_rate = if call.voice == BAD_RATE_VOICE {
+            -1
+        } else {
+            24_000
+        };
         let chunks = vec![
             Ok(AudioChunk {
                 audio: floats(&[0.5, -0.5, 2.0]),
-                sample_rate: 24_000,
+                sample_rate: first_rate,
                 is_final: false,
             }),
             Ok(AudioChunk {

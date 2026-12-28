@@ -1,6 +1,6 @@
 //! Access-token sources and the `authorization` metadata built from them.
 
-use crate::error::{BoxError, Error, Result};
+use crate::error::{BoxError, Error, Result, TokenFailure};
 use futures_util::future::BoxFuture;
 use std::future::Future;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ impl TokenSource {
     pub(crate) async fn bearer(&self) -> Result<MetadataValue<Ascii>> {
         let token = (self.fetch)()
             .await
-            .map_err(|cause| Error::TokenUnavailable(cause.into()))?;
+            .map_err(|cause| Error::TokenUnavailable(TokenFailure::new(cause)))?;
         validate(&token)?;
         format!("Bearer {token}")
             .parse()

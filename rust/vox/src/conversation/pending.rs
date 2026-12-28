@@ -6,8 +6,8 @@ use super::event::Event;
 use crate::error::{CloseReason, Error, Result};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 const RESPONSE_START_STEP: &str = "response start";
 
@@ -19,7 +19,7 @@ pub struct Accepted {
     /// Vox's id for the response.
     pub response_id: String,
     /// The output settings in effect.
-    pub output: Option<ResponseOutput>,
+    pub output: ResponseOutput,
 }
 
 /// Vox refused a response start with an `error` event for its generation.
@@ -53,7 +53,15 @@ pub struct PendingStarts {
 #[derive(Debug, Default)]
 struct StartState {
     closed: Option<CloseReason>,
-    waiting: HashMap<String, oneshot::Sender<StartOutcome>>,
+    failure: Option<Error>,
+    next_ticket: u64,
+    waiting: HashMap<String, Waiter>,
+}
+
+#[derive(Debug)]
+struct Waiter {
+    ticket: u64,
+    answer: oneshot::Sender<StartOutcome>,
 }
 
 impl PendingStarts {
@@ -68,16 +76,28 @@ impl PendingStarts {
             )));
         }
         let (answer, receiver) = oneshot::channel();
-        state.waiting.insert(generation.to_owned(), answer);
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state
+            .waiting
+            .insert(generation.to_owned(), Waiter { ticket, answer });
         Ok(Registration {
             pending: self,
             generation: generation.to_owned(),
+            ticket,
             receiver,
         })
     }
 
-    fn forget(&self, generation: &str) {
-        self.state().waiting.remove(generation);
+    fn forget(&self, generation: &str, ticket: u64) {
+        let mut state = self.state();
+        if state
+            .waiting
+            .get(generation)
+            .is_some_and(|waiter| waiter.ticket == ticket)
+        {
+            state.waiting.remove(generation);
+        }
     }
 
     pub(crate) fn observe(&self, event: &Event) {
@@ -105,14 +125,29 @@ impl PendingStarts {
             _ => return,
         };
         if let Some(waiter) = self.state().waiting.remove(generation) {
-            drop(waiter.send(outcome));
+            drop(waiter.answer.send(outcome));
         }
     }
 
     pub(crate) fn close(&self, reason: CloseReason) {
+        self.close_with(reason, None);
+    }
+
+    pub(crate) fn close_with(&self, reason: CloseReason, failure: Option<Error>) {
         let mut state = self.state();
-        state.closed.get_or_insert(reason);
+        if state.closed.is_none() {
+            state.closed = Some(reason);
+            state.failure = failure;
+        }
         state.waiting.clear();
+    }
+
+    fn terminal_error(&self) -> Error {
+        let state = self.state();
+        state
+            .failure
+            .clone()
+            .unwrap_or(Error::Closed(state.closed.unwrap_or(CloseReason::Ended)))
     }
 
     pub(crate) fn closed(&self) -> Option<CloseReason> {
@@ -127,26 +162,86 @@ impl PendingStarts {
 pub(crate) struct Registration<'a> {
     pending: &'a PendingStarts,
     generation: String,
+    ticket: u64,
     receiver: oneshot::Receiver<StartOutcome>,
 }
 
 impl Registration<'_> {
-    pub(crate) async fn outcome(&mut self, timeout: Duration) -> Result<StartOutcome> {
-        match tokio::time::timeout(timeout, &mut self.receiver).await {
+    pub(crate) async fn outcome_by(&mut self, deadline: Instant) -> Result<StartOutcome> {
+        match tokio::time::timeout_at(deadline, &mut self.receiver).await {
             Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(_)) => Err(Error::Closed(
-                self.pending.closed().unwrap_or(CloseReason::Ended),
-            )),
-            Err(_) => Err(Error::Timeout {
-                what: RESPONSE_START_STEP,
-                generation_id: Some(self.generation.clone()),
-            }),
+            Ok(Err(_)) => Err(self.pending.terminal_error()),
+            Err(_) => Err(self.timed_out()),
+        }
+    }
+
+    pub(crate) fn timed_out(&self) -> Error {
+        Error::Timeout {
+            what: RESPONSE_START_STEP,
+            generation_id: Some(self.generation.clone()),
         }
     }
 }
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.pending.forget(&self.generation);
+        self.pending.forget(&self.generation, self.ticket);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation::ResponseCreated;
+    use std::time::Duration;
+
+    fn created(generation: &str, response: &str) -> Event {
+        Event::ResponseCreated(ResponseCreated {
+            response_id: response.to_owned(),
+            generation_id: generation.to_owned(),
+            output: ResponseOutput::default(),
+            supersedes_generation_id: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_finished_registration_does_not_remove_a_newer_waiter() {
+        let pending = PendingStarts::default();
+        let first = pending.register("g").unwrap();
+        pending.observe(&created("g", "r1"));
+        let mut second = pending.register("g").unwrap();
+        drop(first);
+        pending.observe(&created("g", "r2"));
+        let outcome = second
+            .outcome_by(Instant::now() + Duration::from_secs(1))
+            .await;
+        assert!(
+            matches!(&outcome, Ok(StartOutcome::Accepted(accepted)) if accepted.response_id == "r2"),
+            "input: generation g registered, answered, registered again, first dropped; got {outcome:?}, want the second answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_failure_reaches_the_waiting_start_as_itself() {
+        let pending = PendingStarts::default();
+        let mut waiting = pending.register("g").unwrap();
+        let failure = Error::Rpc {
+            code: tonic::Code::Unavailable,
+            message: "worker lost".to_owned(),
+        };
+        pending.close_with(CloseReason::Ended, Some(failure));
+        let outcome = waiting
+            .outcome_by(Instant::now() + Duration::from_secs(1))
+            .await;
+        assert!(
+            matches!(
+                &outcome,
+                Err(Error::Rpc {
+                    code: tonic::Code::Unavailable,
+                    ..
+                })
+            ),
+            "input: the stream failed with Unavailable while a start waited; got {outcome:?}, want that Rpc error"
+        );
     }
 }

@@ -9,6 +9,7 @@ pub const SILENT_PREFIX: &str = "silent-";
 pub const END_STREAM: &str = "end-stream";
 pub const UNKNOWN_VARIANT_VOICE: &str = "unknown-variant";
 pub const MALFORMED_FIRST_VOICE: &str = "malformed-first";
+pub const HOLD_OPEN_VOICE: &str = "hold-open";
 
 pub enum Command {
     SessionUpdate(proto::ConversationSessionUpdate),
@@ -108,7 +109,7 @@ fn start_response(start: proto::ConversationResponseStart) -> Reaction {
     reply(Msg::ResponseCreated(proto::ConversationResponseCreated {
         response_id: format!("resp-{generation}"),
         generation_id: generation,
-        output: start.output,
+        output: Some(start.output.unwrap_or_default()),
         supersedes_generation_id: start.supersedes_generation_id,
     }))
 }

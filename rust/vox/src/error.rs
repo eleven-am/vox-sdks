@@ -25,15 +25,51 @@ pub enum CloseReason {
     ConsumerStalled,
 }
 
+/// The failure of a caller's token source.
+///
+/// The source's own error may quote credentials, so neither `Display` nor `Debug` shows it;
+/// read it with [`TokenFailure::cause`] or the error's `source` chain.
+#[derive(Clone)]
+pub struct TokenFailure(Arc<dyn std::error::Error + Send + Sync>);
+
+impl TokenFailure {
+    pub(crate) fn new(cause: BoxError) -> Self {
+        Self(Arc::from(cause))
+    }
+
+    /// The error the token source returned.
+    pub fn cause(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        self.0.as_ref()
+    }
+}
+
+impl std::fmt::Debug for TokenFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TokenFailure(..)")
+    }
+}
+
+impl std::fmt::Display for TokenFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the token source failed")
+    }
+}
+
+impl std::error::Error for TokenFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 /// Failure of an SDK operation.
 ///
 /// Conversation `error` events are delivered as [`crate::Event::Error`] values, never as this type.
 /// Messages never contain access tokens.
 #[derive(Debug, Clone, Error)]
 pub enum Error {
-    /// The caller's token source failed; the source's own error is the cause.
-    #[error("access token unavailable: {0}")]
-    TokenUnavailable(#[source] Arc<dyn std::error::Error + Send + Sync>),
+    /// The caller's token source failed; [`TokenFailure::cause`] is the source's own error.
+    #[error("access token unavailable")]
+    TokenUnavailable(#[source] TokenFailure),
 
     /// The token source returned an empty token or one with characters other than visible ASCII.
     #[error("access token is empty or contains characters other than visible ASCII")]
@@ -91,10 +127,10 @@ impl Error {
         }
     }
 
-    /// Converts a failed read of a running stream: an interrupted stream is [`Error::Closed`],
-    /// a status Vox itself sent stays [`Error::Rpc`].
+    /// Converts a failed read of a running stream: a status the transport raised, which carries
+    /// its cause, is [`Error::Closed`]; a status Vox itself sent stays [`Error::Rpc`].
     pub(crate) fn from_stream(status: tonic::Status) -> Self {
-        if status.code() == Code::Cancelled || std::error::Error::source(&status).is_some() {
+        if std::error::Error::source(&status).is_some() {
             return Self::Closed(CloseReason::Interrupted);
         }
         Self::from(status)
@@ -119,7 +155,7 @@ mod tests {
         let transport = tonic::Status::from_error(Box::new(std::io::Error::other("reset")));
         let cases = [
             (transport, "closed"),
-            (tonic::Status::cancelled("local"), "closed"),
+            (tonic::Status::cancelled("sent by Vox"), "rpc"),
             (tonic::Status::unavailable("sent by Vox"), "rpc"),
             (tonic::Status::internal("sent by Vox"), "rpc"),
         ];

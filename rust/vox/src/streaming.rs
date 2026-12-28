@@ -1,5 +1,6 @@
 //! Live transcription through `StreamingService.StreamTranscribe`.
 
+use crate::audio::pcm_rate_on_wire;
 use crate::client::Client;
 use crate::error::{CloseReason, Error, Result};
 use crate::opening::{Opened, Opening};
@@ -8,9 +9,11 @@ use crate::proto::stream_input::Msg as Input;
 use crate::proto::stream_output::Msg as Output;
 use crate::proto::streaming_service_client::StreamingServiceClient;
 use crate::speech_context::SpeechContext;
+use crate::terminal::{Terminal, recording_the_end};
 use crate::transcription::{Segment, Word, segment_from, word_from};
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -99,18 +102,21 @@ pub enum TranscriptionEvent {
 
 /// Sending half of a transcription stream.
 ///
-/// Every send fails with [`Error::Closed`] once Vox has ended the stream.
+/// Every send fails with [`Error::Closed`] once the event stream has reported its end or its
+/// first failure, so the write after an observed end never succeeds.
 #[derive(Debug)]
 pub struct TranscriptionInput {
     frames: mpsc::Sender<proto::StreamInput>,
+    terminal: Arc<Terminal>,
 }
 
 impl TranscriptionInput {
-    /// Sends 16-bit little-endian mono PCM; `sample_rate` overrides the configured rate for this frame.
+    /// Sends 16-bit little-endian mono PCM; `sample_rate` overrides the configured rate for this
+    /// frame and fails with [`Error::InvalidArgument`] when it is zero.
     pub async fn send_pcm(&self, pcm16: Vec<u8>, sample_rate: Option<u32>) -> Result<()> {
         let frame = proto::AudioFrame {
             pcm16,
-            sample_rate: sample_rate.unwrap_or_default(),
+            sample_rate: pcm_rate_on_wire(sample_rate)?,
         };
         self.send(Input::Audio(frame)).await
     }
@@ -140,6 +146,9 @@ impl TranscriptionInput {
     }
 
     async fn send(&self, message: Input) -> Result<()> {
+        if let Some(reason) = self.terminal.closed() {
+            return Err(Error::Closed(reason));
+        }
         self.frames
             .send(proto::StreamInput { msg: Some(message) })
             .await
@@ -165,7 +174,8 @@ impl Client {
     /// Returns the sending half and the ordered event stream. Fails with [`Error::Timeout`] without
     /// a ready signal in time, with [`Error::Protocol`] when the first message is not ready, and
     /// with the token and RPC errors of any call. Messages of a variant this SDK does not know are
-    /// skipped; an interrupted stream yields [`Error::Closed`].
+    /// skipped; an interrupted stream yields [`Error::Closed`]. The event stream ends after its
+    /// first failure.
     pub async fn stream_transcription_within(
         &self,
         config: StreamConfig,
@@ -196,7 +206,13 @@ impl Client {
                 }
             })
             .boxed();
-        Ok((TranscriptionInput { frames: outbound }, events))
+        let terminal = Arc::new(Terminal::default());
+        let events = recording_the_end(events, terminal.clone());
+        let input = TranscriptionInput {
+            frames: outbound,
+            terminal,
+        };
+        Ok((input, events))
     }
 }
 
@@ -262,4 +278,29 @@ fn transcript_event(result: proto::StreamTranscriptResult) -> TranscriptionEvent
         segments: result.segments.into_iter().map(segment_from).collect(),
         speech_context: SpeechContext::from_wire(result.speech_context),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_write_after_an_observed_end_is_closed_even_while_the_channel_is_open() {
+        let (frames, _receiver) = mpsc::channel(8);
+        let terminal = Arc::new(Terminal::default());
+        let input = TranscriptionInput {
+            frames,
+            terminal: terminal.clone(),
+        };
+        let mut events = recording_the_end(
+            futures_util::stream::empty::<Result<()>>().boxed(),
+            terminal,
+        );
+        assert!(events.next().await.is_none(), "input: an empty stream");
+        let written = input.send_pcm(vec![0; 2], None).await;
+        assert!(
+            matches!(written, Err(Error::Closed(CloseReason::Ended))),
+            "input: write right after the events ended; got {written:?}, want Closed(Ended)"
+        );
+    }
 }

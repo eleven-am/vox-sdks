@@ -289,9 +289,7 @@ async fn a_failing_hook_refuses_the_browser_and_closes_the_vox_session() {
     assert_eq!(expect_close(&mut socket).await, Some(1011));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
-        vox.log
-            .control()
-            .contains(&"close:session_hook_failed".to_owned()),
+        vox.log.control().contains(&"close:not allowed".to_owned()),
         "got Vox log {:?}",
         vox.log.control()
     );
@@ -353,19 +351,21 @@ async fn the_default_session_created_frame_keeps_vox_s_shape() {
     );
 }
 
+async fn start_gen_w(call: Arc<eleven_vox::RtcCall>) {
+    let start = ResponseStart {
+        generation_id: Some("gen-w".to_owned()),
+        ..Default::default()
+    };
+    drop(call.start_response_and_wait(start, PATIENCE).await);
+}
+
 #[tokio::test]
 async fn a_later_conversation_event_is_forwarded_with_its_session_id() {
     let vox = start().await;
     let hook: eleven_vox::SessionHook = Arc::new(|session: GatewaySession| {
         Box::pin(async move {
             session.call.configure(SessionConfig::default()).await?;
-            tokio::spawn(async move {
-                let start = ResponseStart {
-                    generation_id: Some("gen-w".to_owned()),
-                    ..Default::default()
-                };
-                drop(session.call.start_response_and_wait(start, PATIENCE).await);
-            });
+            tokio::spawn(start_gen_w(session.call));
             Ok(())
         })
     });
@@ -380,7 +380,7 @@ async fn a_later_conversation_event_is_forwarded_with_its_session_id() {
         if frame["type"] == "response.created" {
             assert_eq!(
                 frame["data"],
-                json!({"response_id": "resp-gen-w", "generation_id": "gen-w", "session_id": "sess-1"}),
+                json!({"response_id": "resp-gen-w", "generation_id": "gen-w", "output": {"model": null, "language": null, "speed": null, "params": {}}, "session_id": "sess-1"}),
                 "input: start_response gen-w; got {frame}"
             );
             return;
@@ -418,5 +418,70 @@ async fn a_slow_hook_that_refuses_lets_nothing_reach_vox_or_the_browser() {
     assert!(
         log.iter().all(|entry| !entry.starts_with("offer:")),
         "input: an offer sent while the hook runs; got Vox log {log:?}, want no offer"
+    );
+}
+
+async fn saw_session_created(session: &mut GatewaySession) -> bool {
+    while let Some(Ok(event)) = session.events.next().await {
+        if matches!(event, RtcEvent::Conversation(Event::SessionCreated(_))) {
+            return true;
+        }
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_hook_can_wait_for_session_created_before_it_returns() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|mut session: GatewaySession| {
+        Box::pin(async move {
+            session.call.configure(SessionConfig::default()).await?;
+            let waited = tokio::time::timeout(PATIENCE, saw_session_created(&mut session)).await;
+            match waited {
+                Ok(true) => Ok(()),
+                _ => Err("no session.created during setup".into()),
+            }
+        })
+    });
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let ready = next_frame(&mut socket).await;
+    assert_eq!(
+        ready["type"], "gateway.ready",
+        "input: a hook awaiting SessionCreated; got {ready}, want gateway.ready"
+    );
+    expect_default_session(&mut socket).await;
+}
+
+#[tokio::test]
+async fn a_hook_that_refuses_after_seeing_session_created_still_refuses_the_browser() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|mut session: GatewaySession| {
+        Box::pin(async move {
+            session.call.configure(SessionConfig::default()).await?;
+            tokio::time::timeout(PATIENCE, session.events.next())
+                .await
+                .map_err(|_| "no event during setup")?;
+            Err("refused after the first event".into())
+        })
+    });
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let refusal = next_frame(&mut socket).await;
+    assert_eq!(
+        (
+            refusal["type"].as_str(),
+            refusal["data"]["message"].as_str()
+        ),
+        (Some("gateway.error"), Some("refused after the first event")),
+        "input: a hook that reads an event then refuses; got {refusal}"
     );
 }

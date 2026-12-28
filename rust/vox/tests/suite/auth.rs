@@ -1,4 +1,4 @@
-use super::fake::start;
+use super::fake::{Running, start};
 use super::{counting_client, open_client};
 use eleven_vox::{
     Client, CreateVoiceOptions, Error, SessionConfig, StreamConfig, SynthesizeOptions, TokenSource,
@@ -76,7 +76,7 @@ async fn a_failing_token_source_fails_the_call_without_reaching_vox() {
         panic!("input: failing source; got {error:?}, want TokenUnavailable");
     };
     assert_eq!(
-        cause.to_string(),
+        cause.cause().to_string(),
         "refresh denied",
         "input: failing source; got cause {cause}, want the caller's own error"
     );
@@ -88,15 +88,34 @@ async fn a_failing_token_source_fails_the_call_without_reaching_vox() {
 }
 
 #[tokio::test]
+async fn a_token_source_failure_is_kept_out_of_the_error_text() {
+    let vox = start().await;
+    let tokens = TokenSource::new(|| async {
+        Err::<String, _>(std::io::Error::other("refresh denied for SECRET-MARKER"))
+    });
+    let client = Client::new(&vox.endpoint, tokens).unwrap();
+    let error = client.health().await.unwrap_err();
+    let shown = format!("{error} {error:?}");
+    assert!(
+        !shown.contains("SECRET-MARKER"),
+        "input: a cause quoting a credential; got {shown:?}, want the marker left out"
+    );
+}
+
+fn client_with_token(vox: &Running, token: &str) -> Client {
+    let owned = token.to_owned();
+    let tokens = TokenSource::new(move || {
+        let token = owned.clone();
+        async move { Ok::<_, std::convert::Infallible>(token) }
+    });
+    Client::new(&vox.endpoint, tokens).unwrap()
+}
+
+#[tokio::test]
 async fn invalid_tokens_are_rejected_before_the_network_call() {
     let vox = start().await;
     for token in ["", "two words", "naïve", "line\nbreak"] {
-        let owned = token.to_owned();
-        let tokens = TokenSource::new(move || {
-            let token = owned.clone();
-            async move { Ok::<_, std::convert::Infallible>(token) }
-        });
-        let client = Client::new(&vox.endpoint, tokens).unwrap();
+        let client = client_with_token(&vox, token);
         let error = client.health().await.unwrap_err();
         assert!(
             matches!(error, Error::InvalidToken),

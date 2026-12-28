@@ -2,6 +2,7 @@
 
 use super::codes::{ErrorCode, TurnState};
 use super::command::ResponseOutput;
+use super::policy::TurnPolicy;
 use crate::speech_context::SpeechContext;
 use crate::transcription::Word;
 use serde::Serialize;
@@ -152,6 +153,8 @@ pub enum Event {
 pub struct SessionCreated {
     /// Canonical turn profile.
     pub turn_profile: String,
+    /// The turn-taking policy in effect, when Vox reports one.
+    pub policy: Option<TurnPolicy>,
     /// Whether turn previews are enabled.
     pub turn_previews: bool,
     /// Turn detector in use.
@@ -220,7 +223,7 @@ pub struct ResponseCreated {
     /// The generation id of the start.
     pub generation_id: String,
     /// The output settings in effect.
-    pub output: Option<ResponseOutput>,
+    pub output: ResponseOutput,
     /// The generation this response replaces, if any.
     pub supersedes_generation_id: Option<String>,
 }

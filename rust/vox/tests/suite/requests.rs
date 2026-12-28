@@ -114,19 +114,59 @@ async fn sending_after_vox_ended_the_stream_fails_with_closed() {
         events.next().await.is_none(),
         "input: hangup frame; want the event stream to end"
     );
-    let mut failure = None;
-    for _ in 0..50 {
-        match input.send_pcm(vec![0; 4], None).await {
-            Ok(()) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
-        }
-    }
+    let failure = input.send_pcm(vec![0; 4], None).await;
     assert!(
-        matches!(failure, Some(Error::Closed(_))),
-        "input: send after the stream ended; got {failure:?}, want Closed"
+        matches!(failure, Err(Error::Closed(_))),
+        "input: the first send after the event stream ended; got {failure:?}, want Closed"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_zero_sample_rate_is_an_invalid_argument() {
+    let vox = start().await;
+    let (input, _events) = open_client(&vox)
+        .stream_transcription(StreamConfig::default())
+        .await
+        .unwrap();
+    let failure = input.send_pcm(vec![0; 4], Some(0)).await;
+    assert!(
+        matches!(failure, Err(Error::InvalidArgument(_))),
+        "input: explicit rate 0; got {failure:?}, want InvalidArgument"
+    );
+}
+
+#[tokio::test]
+async fn a_protocol_error_ends_the_transcription_events() {
+    let vox = start().await;
+    let config = StreamConfig {
+        model: Some("duplicate-ready".to_owned()),
+        ..Default::default()
+    };
+    let (_input, mut events) = open_client(&vox)
+        .stream_transcription(config)
+        .await
+        .unwrap();
+    let first = events.next().await;
+    let second = events.next().await;
+    assert!(
+        matches!(first, Some(Err(Error::Protocol(_)))) && second.is_none(),
+        "input: Vox sends ready twice then speech; got {first:?} then {second:?}, want Protocol then the end"
+    );
+}
+
+#[tokio::test]
+async fn a_protocol_error_ends_the_synthesis_stream() {
+    let vox = start().await;
+    let options = SynthesizeOptions {
+        voice: Some("bad-rate".to_owned()),
+        ..Default::default()
+    };
+    let mut audio = open_client(&vox).synthesize("x", options).await.unwrap();
+    let first = audio.next().await;
+    let second = audio.next().await;
+    assert!(
+        matches!(first, Some(Err(Error::Protocol(_)))) && second.is_none(),
+        "input: a chunk with a negative rate then a good chunk; got {first:?} then {second:?}, want Protocol then the end"
     );
 }
 

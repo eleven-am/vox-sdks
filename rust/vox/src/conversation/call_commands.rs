@@ -5,6 +5,7 @@ use super::pending::{PendingStarts, StartOutcome};
 use crate::error::Result;
 use std::future::Future;
 use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// How long [`ConversationCommands::speak_text`] waits for Vox to accept a response.
@@ -73,8 +74,9 @@ pub trait ConversationCommands: CallCore {
     ///
     /// Resolves on `ResponseCreated` ([`StartOutcome::Accepted`]) or on an `Error` event with the
     /// same generation id ([`StartOutcome::Rejected`]). A generation id is generated when none is
-    /// given and is returned in either outcome. Fails with [`crate::Error::Timeout`] when neither arrives
-    /// within `timeout`; its `generation_id` names the start, so the caller can still cancel it.
+    /// given and is returned in either outcome. Fails with [`crate::Error::Timeout`] when the start
+    /// cannot be queued or answered within `timeout`, queueing included; its `generation_id` names
+    /// the start, so the caller can still cancel it.
     /// Fails with [`crate::Error::Closed`] if the call ends first and with [`crate::Error::InvalidArgument`]
     /// when the same generation id is already waiting.
     async fn start_response_and_wait(
@@ -82,11 +84,17 @@ pub trait ConversationCommands: CallCore {
         start: ResponseStart,
         timeout: Duration,
     ) -> Result<StartOutcome> {
+        let deadline = Instant::now() + timeout;
         let started = assign_generation(start);
         let mut registration = self.pending().register(&started.generation_id)?;
-        self.send_command(Command::StartResponse(started.start))
-            .await?;
-        registration.outcome(timeout).await
+        let sent = tokio::time::timeout_at(
+            deadline,
+            self.send_command(Command::StartResponse(started.start)),
+        )
+        .await
+        .map_err(|_| registration.timed_out())?;
+        sent?;
+        registration.outcome_by(deadline).await
     }
 
     /// Like [`ConversationCommands::start_response_and_wait`], replacing the response of `old_generation`.

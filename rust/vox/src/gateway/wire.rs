@@ -94,13 +94,7 @@ fn frame(kind: &str, data: Value) -> Translation {
 }
 
 fn conversation_frame(event: &Event) -> Translation {
-    if matches!(
-        event,
-        Event::AudioDelta(_)
-            | Event::TurnPreview { .. }
-            | Event::TurnPreviewRevoked { .. }
-            | Event::TurnEouPredicted(_)
-    ) {
+    if matches!(event, Event::AudioDelta(_)) {
         return Translation::Skip;
     }
     match serde_json::to_value(event) {
@@ -113,6 +107,9 @@ fn conversation_frame(event: &Event) -> Translation {
                 Some(kind) if matches!(event, Event::SessionCreated(_)) => {
                     frame(&kind, json!({"session": session_object(data)}))
                 }
+                Some(kind) if matches!(event, Event::ResponseCreated(_)) => {
+                    frame(&kind, with_browser_output(data))
+                }
                 Some(kind) => frame(&kind, data),
                 None => Translation::Malformed("conversation event has no type".to_owned()),
             }
@@ -121,13 +118,37 @@ fn conversation_frame(event: &Event) -> Translation {
     }
 }
 
+fn with_browser_output(mut data: Value) -> Value {
+    if let Some(Value::Object(output)) = data.get_mut("output") {
+        if output.get("voice").is_some_and(Value::is_null) {
+            output.remove("voice");
+        }
+        if output.get("params").is_some_and(Value::is_null) {
+            output.insert("params".to_owned(), json!({}));
+        }
+    }
+    data
+}
+
 fn session_object(mut session: Value) -> Value {
     if let Value::Object(fields) = &mut session {
+        let policy = fields.remove("policy").unwrap_or(Value::Null);
+        fields.insert("turn_policy".to_owned(), browser_policy(&policy));
         let rate = fields.get("sample_rate").cloned().unwrap_or(Value::Null);
         fields.insert("output_sample_rate".to_owned(), rate);
         fields.insert("output_audio_format".to_owned(), json!(OUTPUT_AUDIO_FORMAT));
     }
     session
+}
+
+fn browser_policy(policy: &Value) -> Value {
+    if policy.is_null() {
+        return Value::Null;
+    }
+    json!({
+        "allow_interrupt_while_speaking": policy["allow_interrupt_while_speaking"],
+        "partial_interrupts": policy["partial_interrupts"],
+    })
 }
 
 fn candidate_data(candidate: &IceCandidate) -> Value {
@@ -208,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_preview_and_browser_events_are_not_forwarded() {
+    fn audio_and_browser_events_are_not_forwarded() {
         let audio = RtcEvent::Conversation(Event::AudioDelta(crate::AudioDelta {
             audio: vec![1],
             sample_rate: 24_000,
@@ -219,13 +240,26 @@ mod tests {
             name: "x".to_owned(),
             json: "{}".to_owned(),
         };
-        let preview = RtcEvent::Conversation(Event::TurnPreviewRevoked { preview_id: 1 });
-        for event in [audio, browser, preview] {
+        for event in [audio, browser] {
             assert!(
                 matches!(translate(&event, SESSION), Translation::Skip),
                 "input {event:?}: got a frame, want skip"
             );
         }
+    }
+
+    #[test]
+    fn previews_and_eou_predictions_are_forwarded_with_the_session_id() {
+        let revoked = RtcEvent::Conversation(Event::TurnPreviewRevoked { preview_id: 7 });
+        let frame = forwarded(&revoked);
+        assert_eq!(
+            (frame.kind.as_str(), frame.data),
+            (
+                "turn.preview.revoked",
+                json!({"preview_id": 7, "session_id": "sess-1"})
+            ),
+            "input {revoked:?}"
+        );
     }
 
     #[test]
@@ -252,6 +286,12 @@ mod tests {
     fn session_created_keeps_its_nested_session_object_and_the_session_id() {
         let event = RtcEvent::Conversation(Event::SessionCreated(crate::SessionCreated {
             turn_profile: "balanced".to_owned(),
+            policy: Some(crate::TurnPolicy {
+                allow_interrupt_while_speaking: Some(true),
+                partial_interrupts: Some(false),
+                min_interrupt_words: Some(3),
+                ..Default::default()
+            }),
             turn_previews: false,
             turn_detector: "smart".to_owned(),
             stt_model: "parakeet".to_owned(),
@@ -268,6 +308,7 @@ mod tests {
             json!({
                 "session": {
                     "turn_profile": "balanced",
+                    "turn_policy": {"allow_interrupt_while_speaking": true, "partial_interrupts": false},
                     "turn_previews": false,
                     "turn_detector": "smart",
                     "stt_model": "parakeet",

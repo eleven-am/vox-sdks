@@ -100,15 +100,22 @@ pub(crate) fn rtc_event_from(message: proto::RtcControlServerMessage) -> Result<
             reason: closed.reason,
         },
         Msg::BrowserEvent(event) => RtcEvent::BrowserEvent {
+            json: valid_json(event.payload_json, &event.event)?,
             name: event.event,
-            json: event.payload_json,
         },
         Msg::Event(wire) => RtcEvent::Wire {
+            payload_json: valid_json(wire.payload_json, &wire.r#type)?,
             kind: wire.r#type,
-            payload_json: wire.payload_json,
         },
     };
     Ok(Some(event))
+}
+
+fn valid_json(text: String, event: &str) -> Result<String> {
+    serde_json::from_str::<serde::de::IgnoredAny>(&text).map_err(|cause| {
+        Error::Protocol(format!("Vox sent {event} with malformed JSON: {cause}"))
+    })?;
+    Ok(text)
 }
 
 fn answer_event(answer: proto::RtcControlAnswer) -> Result<RtcEvent> {
@@ -152,6 +159,31 @@ impl crate::conversation::pump::Incoming for RtcEvent {
         match self {
             Self::Conversation(event) => Some(event),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_json_payloads_are_protocol_errors() {
+        let browser = Msg::BrowserEvent(proto::RtcClientEvent {
+            event: "chat".to_owned(),
+            payload_json: "{not json".to_owned(),
+        });
+        let wire = Msg::Event(proto::RtcWireEvent {
+            r#type: "rtc.connection_state".to_owned(),
+            payload_json: "{not json".to_owned(),
+        });
+        for msg in [browser, wire] {
+            let described = format!("{msg:?}");
+            let decoded = rtc_event_from(proto::RtcControlServerMessage { msg: Some(msg) });
+            assert!(
+                matches!(decoded, Err(Error::Protocol(_))),
+                "input {described}: got {decoded:?}, want Protocol"
+            );
         }
     }
 }

@@ -26,6 +26,8 @@ const DEFAULT_PATH: &str = "/api/vox/rtc";
 /// The gateway forwards signaling and conversation events to the browser itself. The application
 /// uses this to configure the session, drive responses and read the events, typically from a
 /// spawned task, because the hook must return before the browser is told the session is ready.
+/// The events stream is fed while the hook runs, so the hook can wait for `SessionCreated`; the
+/// gateway holds those events and forwards them to the browser after `gateway.ready`.
 pub struct GatewaySession {
     /// The URI of the browser's WebSocket upgrade request, query string included, for identifying the call.
     pub uri: Uri,
@@ -43,8 +45,8 @@ pub struct GatewaySession {
 /// Application callback run once per browser session, after Vox attached and before the browser is told it is ready.
 ///
 /// It configures the call (it must send `session_update`, or Vox drops the browser's audio) or
-/// refuses the browser: returning an error sends `gateway.error`, closes the call and closes the
-/// socket. Without a hook the gateway sends `session_update` with Vox's defaults. A session exists
+/// refuses the browser: returning an error sends `gateway.error` with the error's text, closes the
+/// call with that text as the reason and closes the socket with it, cut to fit a close frame. Without a hook the gateway sends `session_update` with Vox's defaults. A session exists
 /// at Vox by the time the hook runs, so authenticate browsers with middleware around the router
 /// when unauthenticated sockets must not cost a Vox session.
 pub type SessionHook =

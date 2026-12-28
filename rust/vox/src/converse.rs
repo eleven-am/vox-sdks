@@ -1,5 +1,6 @@
 //! The PCM call: `ConversationService.Converse`.
 
+use crate::audio::pcm_rate_on_wire;
 use crate::client::Client;
 use crate::conversation::pump::{self, EventStream, Pump};
 use crate::conversation::{
@@ -90,11 +91,12 @@ impl Conversation {
 
     /// Sends 16-bit little-endian mono PCM; `sample_rate` defaults to the session's rate.
     ///
-    /// Fails with [`Error::Closed`] once the call has ended.
+    /// Fails with [`Error::InvalidArgument`] when `sample_rate` is zero and with [`Error::Closed`]
+    /// once the call has ended.
     pub async fn send_audio(&self, pcm16: Vec<u8>, sample_rate: Option<u32>) -> Result<()> {
         let append = proto::ConversationAudioAppend {
             pcm16,
-            sample_rate: sample_rate.unwrap_or_default(),
+            sample_rate: pcm_rate_on_wire(sample_rate)?,
         };
         self.link
             .send(proto::ConverseClientMessage {

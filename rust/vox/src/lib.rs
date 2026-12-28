@@ -17,6 +17,7 @@
 
 #![deny(missing_docs)]
 
+mod audio;
 mod auth;
 mod client;
 mod conversation;
@@ -31,6 +32,7 @@ mod rtc_event;
 mod speech_context;
 mod streaming;
 mod synthesis;
+mod terminal;
 mod transcription;
 mod voices;
 
@@ -53,10 +55,10 @@ pub use conversation::{
     Accepted, AudioDelta, Command, ConversationCommands, DEFAULT_RESPONSE_START_TIMEOUT, ErrorCode,
     ErrorEvent, Event, Interruption, PlaybackCandidate, Rejected, ResponseCreated, ResponseOutput,
     ResponseStart, SessionConfig, SessionCreated, StartOutcome, TranscriptDone, TurnEouPredicted,
-    TurnState,
+    TurnPolicy, TurnState,
 };
 pub use converse::{Conversation, ConversationEvents, DEFAULT_SESSION_TIMEOUT};
-pub use error::{BoxError, CloseReason, Error, Result};
+pub use error::{BoxError, CloseReason, Error, Result, TokenFailure};
 pub use gateway::{ErrorHook, Gateway, GatewayOptions, GatewaySession, SessionHook};
 pub use json::JsonObject;
 pub use models::{Health, Model, ModelDetails, ModelLayer};

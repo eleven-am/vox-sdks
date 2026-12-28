@@ -1,7 +1,7 @@
 //! The fake's bidirectional streams: Converse, Control and StreamTranscribe.
 
 use super::proto::*;
-use super::reaction::{Command, Reaction, react, transcript_for_audio};
+use super::reaction::{Command, HOLD_OPEN_VOICE, Reaction, react, transcript_for_audio};
 use super::{FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -9,6 +9,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::{Stream, StreamExt};
 use tonic::{Request, Response, Status, Streaming};
+
+pub const DUPLICATE_READY_MODEL: &str = "duplicate-ready";
 
 type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 pub type ControlStream = Outgoing<RtcControlServerMessage>;
@@ -31,8 +33,10 @@ impl conversation_service_server::ConversationService for FakeVox {
         let (sender, outgoing) = pipe();
         let log = self.log.clone();
         tokio::spawn(async move {
+            let mut hold_open = false;
             while let Some(Ok(message)) = inbound.next().await {
                 log.record_control(format!("converse:{message:?}"));
+                hold_open |= asks_to_hold_open(&message);
                 let Some(reaction) = converse_reaction(message) else {
                     continue;
                 };
@@ -40,9 +44,19 @@ impl conversation_service_server::ConversationService for FakeVox {
                     return;
                 }
             }
+            if hold_open {
+                std::future::pending::<()>().await;
+            }
         });
         Ok(Response::new(outgoing))
     }
+}
+
+fn asks_to_hold_open(message: &ConverseClientMessage) -> bool {
+    matches!(
+        &message.msg,
+        Some(converse_client_message::Msg::SessionUpdate(update)) if update.voice == HOLD_OPEN_VOICE
+    )
 }
 
 fn converse_reaction(message: ConverseClientMessage) -> Option<Reaction> {
@@ -288,6 +302,11 @@ fn transcribe_step(message: StreamInput, heard: &mut usize) -> Option<Vec<Stream
     use stream_output::Msg as Out;
     let out = |msg| StreamOutput { msg: Some(msg) };
     match message.msg? {
+        Msg::Config(config) if config.model == DUPLICATE_READY_MODEL => Some(vec![
+            out(Out::Ready(StreamReady {})),
+            out(Out::Ready(StreamReady {})),
+            out(Out::SpeechStarted(StreamSpeechStarted { timestamp_ms: 10 })),
+        ]),
         Msg::Config(config) => {
             *heard = config.sample_rate as usize;
             Some(vec![out(Out::Ready(StreamReady {}))])

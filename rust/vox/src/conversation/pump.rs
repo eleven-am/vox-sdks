@@ -6,7 +6,6 @@ use crate::error::{CloseReason, Error, Result};
 use futures_util::Stream;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinHandle;
@@ -33,7 +32,7 @@ pub(crate) struct Pump<Item> {
 
 struct Backlog<Item> {
     receiver: mpsc::Receiver<Result<Item>>,
-    stalled: Arc<AtomicBool>,
+    pending: Arc<PendingStarts>,
 }
 
 pub(crate) fn spawn<Message, Item>(
@@ -46,16 +45,17 @@ where
     Item: Incoming + Send + Sync + 'static,
 {
     let (queue, receiver) = mpsc::channel(EVENT_BACKLOG);
-    let stalled = Arc::new(AtomicBool::new(false));
+    let backlog = Backlog {
+        receiver,
+        pending: pending.clone(),
+    };
     let reader = Reader {
         stream,
         decode,
         pending,
         queue,
-        stalled: stalled.clone(),
     };
     let task = tokio::spawn(reader.run());
-    let backlog = Backlog { receiver, stalled };
     let events = futures_util::stream::unfold(Some(backlog), next_item);
     Pump {
         events: Box::pin(events),
@@ -68,11 +68,12 @@ async fn next_item<Item>(
 ) -> Option<(Result<Item>, Option<Backlog<Item>>)> {
     let mut backlog = state?;
     match backlog.receiver.recv().await {
-        Some(item) => Some((item, Some(backlog))),
-        None if backlog.stalled.load(Ordering::Acquire) => {
-            Some((Err(Error::Closed(CloseReason::ConsumerStalled)), None))
-        }
-        None => None,
+        Some(Ok(item)) => Some((Ok(item), Some(backlog))),
+        Some(Err(error)) => Some((Err(error), None)),
+        None => match backlog.pending.closed() {
+            Some(CloseReason::Ended) | None => None,
+            Some(reason) => Some((Err(Error::Closed(reason)), None)),
+        },
     }
 }
 
@@ -81,30 +82,30 @@ struct Reader<Message, Item> {
     decode: fn(Message) -> Result<Option<Item>>,
     pending: Arc<PendingStarts>,
     queue: mpsc::Sender<Result<Item>>,
-    stalled: Arc<AtomicBool>,
 }
 
 impl<Message, Item: Incoming> Reader<Message, Item> {
     async fn run(mut self) {
         let mut reason = CloseReason::Ended;
+        let mut failure = None;
         while let Some(item) = self.next_decoded().await {
             if let Some(event) = item.as_ref().ok().and_then(Incoming::conversation_event) {
                 self.pending.observe(event);
             }
-            let failed = item.is_err();
-            if let Err(Error::Closed(why)) = &item {
+            let failed = item.as_ref().err().cloned();
+            if let Some(Error::Closed(why)) = &failed {
                 reason = *why;
             }
             if matches!(self.queue.try_send(item), Err(TrySendError::Full(_))) {
-                self.stalled.store(true, Ordering::Release);
                 reason = CloseReason::ConsumerStalled;
                 break;
             }
-            if failed {
+            if failed.is_some() {
+                failure = failed;
                 break;
             }
         }
-        self.pending.close(reason);
+        self.pending.close_with(reason, failure);
     }
 
     async fn next_decoded(&mut self) -> Option<Result<Item>> {
