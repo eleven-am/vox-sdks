@@ -1,0 +1,9 @@
+/_build/
+/cover/
+/deps/
+/doc/
+/erl_crash.dump
+
+/.mix/
+/.hex/
+/eleven_vox-*.tar

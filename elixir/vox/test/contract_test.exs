@@ -1,0 +1,144 @@
+defmodule ElevenVox.ContractTest do
+  use ExUnit.Case, async: true
+  alias ElevenVox, as: V
+  alias ElevenVox.Gateway
+
+  defp client(routes) do
+    {_, url} = V.Fake.start(self(), routes)
+    {:ok, c} = V.connect(url)
+    on_exit(fn -> V.close(c) end)
+    c
+  end
+
+  test "a refused stream cannot cancel other requests on the client" do
+    e = %Vox.StreamOutput{msg: {:error, %Vox.StreamErrorMessage{message: "no model"}}}
+    c = client(%{"StreamTranscribe" => fn _ -> {[e], :done} end})
+    assert {:ok, _} = V.health(c)
+    assert_receive {:connection, "Health", shared}
+    assert {:error, %{kind: :rejected}} = V.stream_transcription(c)
+    assert_receive {:connection, "StreamTranscribe", stream}
+    assert {:ok, _} = Task.async(fn -> V.health(c) end) |> Task.await(1500)
+    assert_receive {:connection, "Health", ^shared}
+    refute stream == shared
+  end
+
+  test "an invalid refusal hook fails at gateway initialization" do
+    c = client(%{})
+    assert_raise ArgumentError, fn -> Gateway.init(client: c, on_session: fn _ -> :deny end) end
+    assert_raise ArgumentError, fn -> Gateway.init(client: c, on_sesion: fn _, _ -> :deny end) end
+    assert_raise ArgumentError, fn -> Gateway.init([]) end
+    assert_raise ArgumentError, fn -> Gateway.init(client: :invalid) end
+    assert_raise ArgumentError, fn -> Gateway.init(client: c, path: 1) end
+  end
+
+  defp delegate(method, msg) do
+    {_, reply} = Map.fetch!(V.Fixtures.routes(), method)
+    reply.(msg)
+  end
+
+  test "finish returns before a final delayed by six seconds" do
+    c =
+      client(%{
+        "StreamTranscribe" => fn msg ->
+          if match?(%{msg: {:end_of_stream, _}}, msg), do: Process.sleep(6000)
+          delegate("StreamTranscribe", msg)
+        end
+      })
+
+    {:ok, call} = V.stream_transcription(c)
+    assert :ok = Task.async(fn -> V.finish(call) end) |> Task.await(1500)
+    assert [{:final, %{text: "hi"}}] = Enum.to_list(V.events(call))
+  end
+
+  for reply <- [{[], 14}, {[{:raw, <<255>>}], :done}] do
+    test "default setup propagates terminal #{inspect(reply)} without sending close" do
+      c =
+        client(%{
+          "Control" => fn
+            %{msg: {:session_update, _}} -> unquote(Macro.escape(reply))
+            msg -> delegate("Control", msg)
+          end
+        })
+
+      assert {:stop, :normal, {1000, "control_stream_ended"}, _} =
+               Gateway.Socket.init(%{client: c})
+
+      refute_receive {:request, "Control", %{msg: {:close, _}}}
+    end
+  end
+
+  test "transcription refusal has only the fields Vox supplied" do
+    e = %Vox.StreamOutput{msg: {:error, %Vox.StreamErrorMessage{message: "no model"}}}
+    c = client(%{"StreamTranscribe" => fn _ -> {[e], :done} end})
+
+    assert {:error, %V.Error{kind: :rejected, message: "no model", code: nil, recoverable: nil}} =
+             V.stream_transcription(c)
+  end
+
+  test "malformed endpoint syntax is an argument error" do
+    assert_raise ArgumentError, fn -> V.connect("not a url") end
+    assert_raise ArgumentError, fn -> V.connect(<<255>>) end
+  end
+
+  test "invalid inputs are argument errors before transmission" do
+    c = client(%{})
+    {:ok, call} = V.attach_rtc(c, "room")
+    assert_raise ArgumentError, fn -> V.start_response(call, nope: 1) end
+    assert_raise ArgumentError, fn -> V.start_response_and_wait(call, nope: 1) end
+    assert_raise ArgumentError, fn -> V.start_response_and_wait(call, 123) end
+    assert_raise ArgumentError, fn -> V.supersede_response_and_wait(call, "prior", nil) end
+    assert_raise ArgumentError, fn -> V.synthesize(c, "text", %{}) end
+    assert_raise ArgumentError, fn -> V.synthesize(c, "text", params: %{}, params: %{}) end
+    assert_raise ArgumentError, fn -> Gateway.init(nil) end
+    assert_raise ArgumentError, fn -> V.stream_transcription(c, nope: 1) end
+    assert_raise ArgumentError, fn -> V.send_candidate(call, nope: 1) end
+    assert_raise ArgumentError, fn -> V.send_client_event(call, "event", self()) end
+    assert_raise ArgumentError, fn -> V.synthesize(c, "text", params: 5) end
+    assert_raise ArgumentError, fn -> V.connect(nil) end
+    assert_raise ArgumentError, fn -> V.finish(call) end
+    assert_raise ArgumentError, fn -> V.send_audio(call, <<0, 0>>) end
+    assert :ok = V.close(call)
+  end
+
+  test "speech context distinguishes absence and invalid input and reads the canonical fixture" do
+    assert {:ok, nil} = V.SpeechContext.decode(nil)
+    assert {:error, :invalid} = V.SpeechContext.decode(%Google.Protobuf.Struct{})
+
+    value =
+      File.read!("../../fixtures/speech-context-v2.json")
+      |> Jason.decode!()
+      |> Google.Protobuf.from_map()
+
+    assert {:ok,
+            %{
+              status: :complete,
+              schema_version: 2,
+              sounds: [%{score: 0.42}, %{label: "inside, small room"}]
+            }} = V.SpeechContext.decode(value)
+  end
+
+  test "failed speech context requires both unavailable tracks in either order" do
+    decode = fn tracks ->
+      %{"schema_version" => 2, "status" => "failed", "unavailable" => tracks}
+      |> Google.Protobuf.from_map()
+      |> V.SpeechContext.decode()
+    end
+
+    for tracks <- [["speaker", "sounds"], ["sounds", "speaker"]] do
+      assert {:ok, %{status: :failed}} = decode.(tracks)
+    end
+
+    for tracks <- [[], ["speaker"], ["sounds"], ["sounds", "sounds"], ["speaker", "other"]] do
+      assert {:error, :invalid} = decode.(tracks)
+    end
+  end
+
+  test "the pinned Mint adapter supplies a monitorable process" do
+    c = client(%{})
+    pid = V.Client.connection(c)
+    assert is_pid(pid) and Process.alive?(pid)
+    ref = Process.monitor(pid)
+    assert :ok = V.close(c)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+  end
+end

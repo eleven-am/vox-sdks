@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+trap 'echo "Not tested: live Vox, ISIS, TLS, physical audio, browser WebRTC media, other platforms and downstream API usage."' EXIT
+elixir tools/check_bindings.exs
+mix format --check-formatted
+mix compile --force --warnings-as-errors
+mix xref graph --format cycles --fail-above 0
+mix run tools/profile.exs
+mix run tools/unused.exs
+elixir tools/typecheck.exs
+mix test --warnings-as-errors
+mix hex.build
+MIX_ENV=test mix run examples/fake_check
+mix run --no-compile --no-deps-check tools/check_operator.exs

@@ -1,0 +1,3 @@
+Code.require_file("live_check.exs", __DIR__)
+Logger.configure(level: :warning)
+System.halt(LiveCheck.run("https://vox.horus.maix.ovh", "https://isis.maix.ovh/oauth2/token"))
