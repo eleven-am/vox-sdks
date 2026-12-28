@@ -1,11 +1,15 @@
 [project]
 name = "eleven-vox"
 version = "0.1.0"
+description = "Python SDK for Vox transcription, speech synthesis and conversation calls over gRPC"
 requires-python = ">=3.11"
 dependencies = ["grpcio>=1.80,<2","protobuf>=6.31.1,<7"]
 readme = "README.md"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
+
+[project.urls]
+Repository = "https://github.com/eleven-am/vox-sdks"
 
 [build-system]
 requires = ["hatchling==1.33.0"]

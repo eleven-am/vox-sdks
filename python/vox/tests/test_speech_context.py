@@ -5,7 +5,8 @@ import pytest
 from google.protobuf.struct_pb2 import Struct
 
 from eleven_vox import vox_pb2 as p
-from eleven_vox.transcription import Final, _event
+from eleven_vox.events import decode
+from eleven_vox.transcription import Final, _event, transcript
 
 
 def final_with(data):
@@ -78,3 +79,45 @@ def test_nan_in_sound_score_invalidates_only_enrichment():
         schema_version=2, status="complete", emotions=[], vocal=[], sounds=[sound]
     )
     assert final_with(data).speech_context is None
+
+
+@pytest.mark.parametrize("score", [0, 1])
+def test_sound_score_bounds(score):
+    sound = dict(label="rain", start_ms=0, end_ms=7, score=score)
+    data = dict(
+        schema_version=2, status="complete", emotions=[], vocal=[], sounds=[sound]
+    )
+    assert final_with(data).speech_context.sounds[0].score == score
+
+
+@pytest.mark.parametrize("invalid", [dict(end_ms=0), dict(label="")])
+def test_invalid_span_drops_only_context(invalid):
+    sound = dict(label="rain", start_ms=0, end_ms=7, score=1)
+    data = dict(
+        schema_version=2,
+        status="complete",
+        emotions=[],
+        vocal=[],
+        sounds=[sound | invalid],
+    )
+    assert final_with(data).speech_context is None
+
+
+def test_unset_known_field_keeps_all_transcripts():
+    context = Struct()
+    context.update(
+        dict(schema_version=2, status="complete", emotions=[], vocal=[], sounds=[])
+    )
+    context.fields["status"].Clear()
+    unary = transcript(p.TranscribeResponse(text="heard", speech_context=context))
+    assert (unary.text, unary.speech_context) == ("heard", None)
+    done = decode(
+        p.ConverseServerMessage(
+            transcript_done=dict(transcript="heard", speech_context=context)
+        )
+    )
+    assert (done.transcript, done.speech_context) == ("heard", None)
+    final = _event(
+        p.StreamOutput(transcript=dict(text="heard", speech_context=context))
+    )
+    assert (final.text, final.speech_context) == ("heard", None)

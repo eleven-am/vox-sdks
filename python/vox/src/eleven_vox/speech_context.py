@@ -15,7 +15,11 @@ class Span:
 
 @dataclass(frozen=True)
 class SpeechContext:
-    """Version two speech context with absent tracks preserved."""
+    """Version two speech context with absent tracks preserved.
+
+    The transcript is delivered with speech_context set to None when enrichment
+    is absent, malformed or unsupported.
+    """
 
     schema_version: int
     status: str

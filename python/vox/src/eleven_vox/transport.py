@@ -140,8 +140,11 @@ class _Stream:
         self._call = call
         self._token = token
 
-    def result(self):
-        return checked(self._call, self._token)
+    async def result(self):
+        message = await checked(self._call, self._token)
+        if message is None:
+            raise Protocol("undecodable unary response")
+        return message
 
     async def handshake(self, first, expected, timeout):
         try:

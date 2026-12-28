@@ -40,7 +40,11 @@ class StateChanged:
 
 @dataclass(frozen=True)
 class TranscriptDone:
-    """Committed speech, with the preview it confirms when available."""
+    """Committed speech, with the preview it confirms when available.
+
+    The transcript is delivered with speech_context set to None when enrichment
+    is absent, malformed or unsupported.
+    """
 
     transcript: str
     language: str

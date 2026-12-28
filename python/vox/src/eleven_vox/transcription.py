@@ -12,7 +12,11 @@ from .errors import Closed, Protocol
 
 @dataclass(frozen=True)
 class Transcript:
-    """One completed recording and its timed segments."""
+    """One completed recording and its timed segments.
+
+    The transcript is delivered with speech_context set to None when enrichment
+    is absent, malformed or unsupported.
+    """
 
     model: str
     text: str
@@ -61,7 +65,11 @@ class Partial:
 
 @dataclass(frozen=True)
 class Final:
-    """Completed utterance with optional timing and context."""
+    """Completed utterance with optional timing and context.
+
+    The transcript is delivered with speech_context set to None when enrichment
+    is absent, malformed or unsupported.
+    """
 
     text: str
     start_ms: int
