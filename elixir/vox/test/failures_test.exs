@@ -131,4 +131,11 @@ defmodule ElevenVox.FailuresTest do
     assert :ok = V.close(call)
     assert [{:attached, _}, {:closed, %{reason: "expired"}}] = Task.await(reader, 1000)
   end
+
+  @tag timeout: 9000
+  test "local close retains typed close when trailers never arrive", %{client: c} do
+    {:ok, call} = V.attach_rtc(c, "room")
+    assert :ok = V.close(call, "no trailers")
+    assert [{:attached, _}, {:closed, %{reason: "expired"}}] = Enum.to_list(V.events(call))
+  end
 end

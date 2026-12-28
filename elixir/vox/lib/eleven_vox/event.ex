@@ -36,17 +36,53 @@ defmodule ElevenVox.Event do
           optional(:generation) => non_neg_integer() | nil
         }
 
+  @typedoc "Applied session properties and the recognition options accepted with them."
+  @type settings :: %{
+          sample_rate: pos_integer(),
+          turn_profile: String.t(),
+          policy: %Vox.ConversationTurnPolicy{} | nil,
+          turn_previews: boolean(),
+          turn_detector: String.t(),
+          stt_model: String.t(),
+          tts_model: String.t(),
+          voice: String.t(),
+          language: String.t(),
+          vad_backend: String.t(),
+          include_word_timestamps: boolean(),
+          speech_context: boolean()
+        }
+
+  @typedoc "Completed user turn with optional preview correlation."
+  @type turn :: %{
+          transcript: String.t(),
+          language: String.t(),
+          start_ms: non_neg_integer(),
+          end_ms: non_neg_integer(),
+          eou_probability: float() | nil,
+          words: [%Vox.WordTimestamp{}],
+          speech_context: SpeechContext.t() | nil,
+          preview_id: non_neg_integer() | nil
+        }
+
+  @typedoc "Final streaming transcription with audio and processing durations."
+  @type final :: %{
+          text: String.t(),
+          start_ms: non_neg_integer(),
+          end_ms: non_neg_integer(),
+          audio_duration_ms: non_neg_integer(),
+          processing_duration_ms: non_neg_integer(),
+          model: String.t(),
+          eou_probability: float() | nil,
+          words: [%Vox.WordTimestamp{}],
+          segments: [%Vox.TranscriptSegment{}],
+          speech_context: SpeechContext.t() | nil
+        }
+
   @typedoc "Conversation events shared by PCM and RTC, plus RTC and recognition stream events."
   @type t ::
-          {:session_created,
-           %{required(:sample_rate) => pos_integer(), optional(atom()) => term()}}
+          {:session_created, settings()}
           | {:state_changed, %{state: state(), previous_state: state()}}
-          | {:transcript_done,
-             %{
-               required(:transcript) => String.t(),
-               required(:speech_context) => SpeechContext.t() | nil,
-               optional(atom()) => term()
-             }}
+          | {:transcript_done, turn()}
           | {:error, failure() | %{message: String.t()}}
           | {:speech_started, %Vox.ConversationSpeechStarted{}}
           | {:speech_stopped, %Vox.ConversationSpeechStopped{}}
@@ -76,12 +112,7 @@ defmodule ElevenVox.Event do
           | {:speech_started | :speech_stopped, %{ms: non_neg_integer()}}
           | {:partial,
              %{text: String.t(), start_ms: non_neg_integer(), end_ms: non_neg_integer()}}
-          | {:final,
-             %{
-               required(:text) => String.t(),
-               required(:speech_context) => SpeechContext.t() | nil,
-               optional(atom()) => term()
-             }}
+          | {:final, final()}
 
   @doc "Unwrap a known message, preserving unknown enum values without creating atoms."
   def decode(%{msg: nil}), do: :skip

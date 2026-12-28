@@ -14,10 +14,11 @@ defmodule ElevenVox.Response do
 
     {pid, reader} =
       spawn_monitor(fn ->
-        recipient = {owner, Process.monitor(owner), ref}
+        monitor = Process.monitor(owner)
 
         receive do
-          {^ref, guard} -> run(guard, recipient, open, decode)
+          {^ref, guard} -> run(guard, {owner, monitor, ref}, open, decode)
+          {:DOWN, ^monitor, _, _, _} -> :ok
         end
       end)
 

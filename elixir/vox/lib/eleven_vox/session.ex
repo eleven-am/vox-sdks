@@ -81,8 +81,13 @@ defmodule ElevenVox.Session do
     GenServer.call(pid, msg, timeout)
   catch
     :exit, {:timeout, _} ->
-      GenServer.cast(pid, :cancel)
-      if stage == :closing, do: :ok, else: Error.fail(:timeout, Atom.to_string(stage))
+      if stage == :closing do
+        send(pid, :close_timeout)
+        :ok
+      else
+        GenServer.cast(pid, :cancel)
+        Error.fail(:timeout, Atom.to_string(stage))
+      end
 
     :exit, _ ->
       closed()
@@ -182,7 +187,7 @@ defmodule ElevenVox.Session do
   defp observe(s, {:closed, %{reason: reason}} = event) do
     notify_end(s.subscriber, reason)
     config = Configuration.finish(s.config, closed())
-    Process.send_after(self(), :trailer_timeout, @close_timeout)
+    Process.send_after(self(), :close_timeout, @close_timeout)
     s = settle_starts(s, closed())
     {%{s | reason: reason, subscriber: nil, phase: :draining, config: config}, event}
   end
@@ -306,12 +311,15 @@ defmodule ElevenVox.Session do
     end
   end
 
-  def handle_info(:trailer_timeout, %{phase: :draining} = s) do
+  def handle_info(:close_timeout, %{phase: :draining} = s) do
     cancel(s)
     {:noreply, finish(%{s | reader: nil}, nil)}
   end
 
-  def handle_info(:trailer_timeout, s), do: {:noreply, s}
+  def handle_info(:close_timeout, %{phase: :closing} = s),
+    do: {:noreply, finish(s, closed())}
+
+  def handle_info(:close_timeout, s), do: {:noreply, s}
 
   def handle_info({:DOWN, ref, _, _, _}, %{owner: ref} = s), do: handle_cast(:cancel, s)
 

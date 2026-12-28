@@ -119,6 +119,9 @@ defmodule ElevenVox.Fixtures do
   defp control(%{msg: {:candidate, m}}), do: rtc(:candidate, m)
   defp control(%{msg: {:candidates_complete, m}}), do: rtc(:candidates_complete, m)
 
+  defp control(%{msg: {:close, %{reason: "no trailers"}}}),
+    do: control(%{msg: {:session_update, %{voice: "expire"}}})
+
   defp control(%{msg: {:close, %{reason: "trailers"}}}),
     do:
       {[%Vox.RtcControlServerMessage{msg: {:closed, %Vox.RtcControlClosed{reason: "expired"}}}],
