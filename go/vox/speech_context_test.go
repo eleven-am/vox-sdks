@@ -1,7 +1,9 @@
 package vox
 
 import (
+	"math"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
@@ -43,5 +45,22 @@ func TestBadSpeechContextIsOmitted(t *testing.T) {
 		if got := decodeDone(t, []byte(s)).SpeechContext; got != nil {
 			t.Errorf("%s: got %+v, want nil", s, got)
 		}
+	}
+}
+
+func TestSpeechContextIgnoresUnknownNaN(t *testing.T) {
+	data, err := os.ReadFile("../../fixtures/speech-context-v2.json")
+	must(t, err)
+	var context structpb.Struct
+	must(t, protojson.Unmarshal(data, &context))
+	want := speechContext(&context)
+	span := context.Fields["sounds"].GetListValue().Values[0].GetStructValue()
+	for name, object := range map[string]*structpb.Struct{"root": &context, "sound": span} {
+		object.Fields["future"] = structpb.NewNumberValue(math.NaN())
+		got := speechContext(&context)
+		if want == nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("NaN in unknown %s field: got %+v, want %+v", name, got, want)
+		}
+		delete(object.Fields, "future")
 	}
 }

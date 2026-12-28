@@ -7,14 +7,14 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// Optional enrichment never determines whether a transcript can be delivered.
+// speechContext returns valid v2 enrichment or nil for absent, unsupported or malformed input.
 func speechContext(v *structpb.Struct) *SpeechContext {
 	fields := v.GetFields()
 	if fields["schema_version"].GetNumberValue() != 2 {
 		return nil
 	}
 	sc := &SpeechContext{SchemaVersion: 2, Status: fields["status"].GetStringValue()}
-	if !sc.readTracks(fields) {
+	if !sc.readTracks(fields) || !sc.readUnavailable(fields) {
 		return nil
 	}
 	if !sc.validShape() {
@@ -29,28 +29,42 @@ func (sc *SpeechContext) readTracks(fields map[string]*structpb.Value) bool {
 		if !present {
 			continue
 		}
-		list := value.GetListValue()
-		if list == nil {
+		spans, ok := readSpans(value.GetListValue(), name)
+		if !ok {
 			return false
 		}
-		*dst = make([]Span, len(list.Values))
-		for i, item := range list.Values {
-			span, ok := readSpan(item.GetStructValue().GetFields(), name)
-			if !ok {
-				return false
-			}
-			(*dst)[i] = span
-		}
+		*dst = spans
 	}
-	if value, present := fields["unavailable"]; present {
-		list := value.GetListValue()
-		if list == nil {
-			return false
+	return true
+}
+
+func readSpans(list *structpb.ListValue, track string) ([]Span, bool) {
+	if list == nil {
+		return nil, false
+	}
+	spans := make([]Span, len(list.Values))
+	for i, item := range list.Values {
+		span, ok := readSpan(item.GetStructValue().GetFields(), track)
+		if !ok {
+			return nil, false
 		}
-		sc.Unavailable = make([]string, len(list.Values))
-		for i, item := range list.Values {
-			sc.Unavailable[i] = item.GetStringValue()
-		}
+		spans[i] = span
+	}
+	return spans, true
+}
+
+func (sc *SpeechContext) readUnavailable(fields map[string]*structpb.Value) bool {
+	value, exists := fields["unavailable"]
+	if !exists {
+		return true
+	}
+	list := value.GetListValue()
+	if list == nil {
+		return false
+	}
+	sc.Unavailable = make([]string, len(list.Values))
+	for i, item := range list.Values {
+		sc.Unavailable[i] = item.GetStringValue()
 	}
 	return true
 }
