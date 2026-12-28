@@ -1,0 +1,7 @@
+alias ElevenVox, as: V
+{_, url} = V.Fake.start(self())
+{:ok, client} = V.connect(url)
+{:ok, %{status: "ok"}} = V.health(client)
+{:ok, <<0, 64>>, 24000} = V.synthesize_all(client, "local")
+:ok = V.close(client)
+IO.puts("Local health and PCM16 checks passed")

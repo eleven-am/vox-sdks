@@ -1,0 +1,22 @@
+name: Verify Elixir Vox SDK
+on:
+  pull_request:
+    paths:
+      - "elixir/vox/**"
+      - "proto/**"
+      - ".github/workflows/verify-elixir-vox.yml"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    container: elixir:1.19.5
+    defaults:
+      run:
+        working-directory: elixir/vox
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: mix local.hex --force
+      - run: mix local.rebar --force
+      - run: mix deps.get --check-locked
+      - run: ./verify

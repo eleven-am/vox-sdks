@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+trap 'echo "Not tested: live Vox, ISIS, TLS, physical audio and browser WebRTC media."' EXIT
+mix format --check-formatted
+mix compile --warnings-as-errors
+mix run tools/profile.exs
+mix test --warnings-as-errors
+mix hex.build
+MIX_ENV=test mix run examples/fake_check

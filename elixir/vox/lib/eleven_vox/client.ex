@@ -1,0 +1,105 @@
+defmodule ElevenVox.Client do
+  @moduledoc "Reusable gRPC channel and asynchronous, caller-owned credential source."
+  alias ElevenVox.Error
+  @derive {Inspect, except: [:channel, :source]}
+  @enforce_keys [:channel, :source]
+  defstruct [:channel, :source]
+
+  @doc "Connect to an origin using system roots. Only loopback permits no source."
+  def connect(endpoint, source) do
+    url = URI.new!(endpoint)
+    validate!(url, source)
+    options = [adapter: GRPC.Client.Adapters.Mint] ++ tls(url.scheme)
+
+    address =
+      if String.contains?(url.host, ":"),
+        do: "ipv6:[#{url.host}]:#{url.port}",
+        else: endpoint
+
+    case GRPC.Stub.connect(address, options) do
+      {:ok, ch} -> {:ok, %__MODULE__{channel: ch, source: source}}
+      {:error, reason} -> Error.rpc(reason, nil)
+    end
+  end
+
+  defp validate!(url, source) do
+    unless url.scheme in ["http", "https"] and url.host not in [nil, ""] and
+             url.path in [nil, "", "/"] and is_nil(url.userinfo || url.query || url.fragment) do
+      raise ArgumentError, "expected a Vox origin"
+    end
+
+    unless is_function(source, 0) or (is_nil(source) and local?(url.host)) do
+      raise ArgumentError, "a remote Vox requires a token source"
+    end
+  end
+
+  defp local?("localhost"), do: true
+
+  defp local?(host) do
+    case :inet.parse_address(to_charlist(host)) do
+      {:ok, {127, _, _, _}} -> true
+      {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} -> true
+      _ -> false
+    end
+  end
+
+  defp tls("http"), do: []
+
+  defp tls("https"),
+    do: [
+      cred: GRPC.Credential.new(ssl: [verify: :verify_peer, cacerts: :public_key.cacerts_get()])
+    ]
+
+  @doc "Close the shared channel, interrupting active calls."
+  def close(%__MODULE__{channel: ch}) do
+    case GRPC.Stub.disconnect(ch) do
+      {:ok, _} -> :ok
+      {:error, e} -> Error.rpc(e, nil)
+    end
+  end
+
+  @doc "Start an authorized unary RPC, translating transport failures."
+  def request(client, method, message) do
+    with {:ok, token} <- resolve(client.source) do
+      method.(client.channel, message, options(token)) |> result(token)
+    end
+  end
+
+  @doc "Authorize and open a server or bidirectional stream."
+  def open(client, method) do
+    with {:ok, token} <- resolve(client.source) do
+      case method.(client.channel, Keyword.put(options(token), :timeout, :infinity)) do
+        {:error, e} -> Error.rpc(e, token)
+        {:ok, items} -> {:ok, Stream.map(items, &result(&1, token))}
+        %GRPC.Client.Stream{} = stream -> {:ok, stream, token}
+      end
+    end
+  end
+
+  defp options(nil), do: []
+  defp options(token), do: [metadata: %{"authorization" => "Bearer " <> token}]
+
+  @doc "Translate one gRPC response, redacting sensitive diagnostics."
+  def result({:ok, _} = ok, _), do: ok
+  def result({:error, e}, token), do: Error.rpc(e, token)
+
+  defp resolve(nil), do: {:ok, nil}
+
+  defp resolve(source) do
+    source.() |> token()
+  rescue
+    e -> Error.fail(:token_unavailable, "token unavailable", e)
+  catch
+    :exit, cause -> Error.fail(:token_unavailable, "token unavailable", cause)
+  end
+
+  defp token(%Task{} = task), do: task |> Task.await(10_000) |> token()
+  defp token({:error, cause}), do: Error.fail(:token_unavailable, "token unavailable", cause)
+  defp token({:ok, value}), do: token(value)
+
+  defp token(value) when is_binary(value) do
+    if Regex.match?(~r/\A[!-~]+\z/, value), do: {:ok, value}, else: token(:invalid)
+  end
+
+  defp token(_), do: Error.fail(:invalid_token, "expected visible ASCII")
+end

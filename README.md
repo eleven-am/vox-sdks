@@ -1,7 +1,7 @@
 # Vox RTC SDKs
 
 SDKs for applications that create and control Vox-hosted WebRTC conversations.
-The Python and Go SDKs also support Vox transcription and synthesis
+The Python, Go and Elixir SDKs also support Vox transcription and synthesis
 APIs.
 
 ## Transport
@@ -24,6 +24,7 @@ WebRTC ICE path. The application server never relays PCM.
 - `typescript/vox`: native gRPC SDK (`@eleven-am/vox`) for transcription, synthesis,
   conversations, WebRTC control and the browser relay
 - `rust/vox`: crate `eleven-vox`, native gRPC Vox SDK with an Axum browser gateway
+- `elixir/vox`: gRPC transcription, speech, conversations and a Plug/WebSock gateway
 - `elixir/vox_rtc_server`: native gRPC control and a Plug/WebSock gateway
 
 All five server SDKs can now terminate the browser-facing same-origin
