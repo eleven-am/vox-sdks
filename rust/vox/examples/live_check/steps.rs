@@ -1,6 +1,6 @@
 //! The ordered steps of the live check.
 
-use crate::wav;
+use crate::{pcm, wav};
 use eleven_vox::{
     Client, CreateVoiceOptions, StreamConfig, SynthesizeOptions, SynthesizedAudio,
     TranscribeOptions, TranscriptionEvent,
@@ -112,7 +112,7 @@ async fn transcribe(client: &Client, audio: &SynthesizedAudio) -> Outcome {
         format_hint: Some("wav".to_owned()),
         ..Default::default()
     };
-    let wav = wav::wrap(&audio.pcm16, audio.sample_rate);
+    let wav = wav::wrap(&audio.pcm16, audio.sample_rate)?;
     let transcript = client.transcribe(wav, options).await?;
     if !transcript.text.to_lowercase().contains(EXPECTED_WORD) {
         return Err(format!("text {:?} lacks {EXPECTED_WORD:?}", transcript.text).into());
@@ -126,7 +126,10 @@ async fn stream(client: &Client, audio: &SynthesizedAudio) -> Outcome {
         ..Default::default()
     };
     let (input, mut events) = client.stream_transcription(config).await?;
-    for chunk in audio.pcm16.chunks(chunk_bytes(audio.sample_rate)) {
+    for chunk in audio
+        .pcm16
+        .chunks(pcm::frame_bytes(audio.sample_rate, CHUNK_MS))
+    {
         input
             .send_pcm(chunk.to_vec(), Some(audio.sample_rate))
             .await?;
@@ -143,7 +146,7 @@ async fn stream(client: &Client, audio: &SynthesizedAudio) -> Outcome {
 async fn rtc_session(client: &Client) -> Outcome {
     let bootstrap = client.create_rtc_session(Default::default()).await?;
     let call = client.attach_rtc(&bootstrap.session_id).await?;
-    call.close("live check").await?;
+    call.close("live check").await;
     Ok(format!(
         "session attached, {} ice servers",
         bootstrap.ice_servers.len()
@@ -161,15 +164,11 @@ async fn voice_lifecycle(client: &Client, audio: &SynthesizedAudio) -> Outcome {
         format_hint: Some("wav".to_owned()),
         ..Default::default()
     };
-    let wav = wav::wrap(&audio.pcm16, audio.sample_rate);
+    let wav = wav::wrap(&audio.pcm16, audio.sample_rate)?;
     let created = client.create_voice(&name, wav, options).await?;
     let deleted = client.delete_voice(&created.voice.id).await?;
     if !deleted {
         return Err(format!("voice {} was created but not deleted", created.voice.id).into());
     }
     Ok(format!("created and deleted {name}"))
-}
-
-fn chunk_bytes(sample_rate: u32) -> usize {
-    (sample_rate * CHUNK_MS / 1000 * 2) as usize
 }

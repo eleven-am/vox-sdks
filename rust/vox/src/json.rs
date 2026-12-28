@@ -56,8 +56,11 @@ fn from_value(wire: Value) -> Result<Json> {
     })
 }
 
+/// The largest integer a JavaScript number holds exactly.
+pub(crate) const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
 fn number_from(number: f64) -> Result<Number> {
-    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
+    if number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER as f64 {
         return Ok(Number::from(number as i64));
     }
     Number::from_f64(number)

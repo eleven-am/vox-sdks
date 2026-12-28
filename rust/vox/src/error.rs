@@ -1,5 +1,7 @@
 //! The single error type returned by every fallible SDK operation.
 
+use crate::conversation::ErrorCode;
+use std::sync::Arc;
 use thiserror::Error;
 use tonic::Code;
 
@@ -13,11 +15,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///
 /// Conversation `error` events are delivered as [`crate::Event::Error`] values, never as this type.
 /// Messages never contain access tokens.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum Error {
     /// The caller's token source failed; the source's own error is the cause.
     #[error("access token unavailable: {0}")]
-    TokenUnavailable(#[source] BoxError),
+    TokenUnavailable(#[source] Arc<dyn std::error::Error + Send + Sync>),
 
     /// The token source returned an empty token or one with characters other than visible ASCII.
     #[error("access token is empty or contains characters other than visible ASCII")]
@@ -36,13 +38,53 @@ pub enum Error {
     #[error("the stream or session has ended")]
     Closed,
 
-    /// A step did not finish in time; the payload names the step.
-    #[error("timed out waiting for {0}")]
-    Timeout(&'static str),
+    /// Vox refused to start a call: it answered the opening `session_update` or `attach` with an
+    /// `error` event, which is a normal answer and not a contract violation.
+    #[error("vox refused with {}: {message}", code.as_str())]
+    Rejected {
+        /// Why Vox refused.
+        code: ErrorCode,
+        /// Human-readable description; not stable API.
+        message: String,
+        /// Whether retrying with different settings can succeed.
+        recoverable: bool,
+    },
 
-    /// Vox sent something the contract forbids, or the request cannot be expressed in it.
+    /// A step did not finish in time.
+    #[error("timed out waiting for {what}")]
+    Timeout {
+        /// The step that timed out, such as `"response start"`.
+        what: &'static str,
+        /// For a response start, the generation id that was sent, so the caller can still cancel it.
+        generation_id: Option<String>,
+    },
+
+    /// The caller supplied an unusable argument, such as a malformed endpoint, a token-less remote
+    /// client or audio over [`crate::MAX_AUDIO_BYTES`]. Nothing was sent to Vox.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+
+    /// Vox sent something the contract forbids.
     #[error("protocol violation: {0}")]
     Protocol(String),
+}
+
+impl Error {
+    pub(crate) fn timeout(what: &'static str) -> Self {
+        Self::Timeout {
+            what,
+            generation_id: None,
+        }
+    }
+
+    /// Converts a failed read of a running stream: an interrupted stream is [`Error::Closed`],
+    /// a status Vox itself sent stays [`Error::Rpc`].
+    pub(crate) fn from_stream(status: tonic::Status) -> Self {
+        if status.code() == Code::Cancelled || std::error::Error::source(&status).is_some() {
+            return Self::Closed;
+        }
+        Self::from(status)
+    }
 }
 
 impl From<tonic::Status> for Error {

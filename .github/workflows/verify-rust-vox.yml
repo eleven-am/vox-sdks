@@ -5,6 +5,7 @@ on:
     paths:
       - "rust/vox/**"
       - "proto/**"
+      - "fixtures/**"
       - ".github/workflows/verify-rust-vox.yml"
 
 permissions:
@@ -16,12 +17,7 @@ jobs:
     defaults:
       run:
         working-directory: rust/vox
-    env:
-      RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
       - run: rustup component add rustfmt clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo doc --no-deps --locked
-      - run: cargo test --locked
+      - run: ./verify

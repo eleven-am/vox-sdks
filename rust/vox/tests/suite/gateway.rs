@@ -48,6 +48,18 @@ async fn next_frame(socket: &mut Socket) -> Value {
     }
 }
 
+async fn expect_default_session(socket: &mut Socket) {
+    let created = next_frame(socket).await;
+    assert_eq!(
+        (
+            created["type"].as_str(),
+            created["data"]["session"].is_object()
+        ),
+        (Some("session.created"), true),
+        "input: gateway without a hook; got {created}, want the default session_update's session.created"
+    );
+}
+
 async fn expect_close(socket: &mut Socket) -> Option<u16> {
     loop {
         match tokio::time::timeout(PATIENCE, socket.next())
@@ -86,6 +98,7 @@ async fn relay_round_trip_speaks_the_browser_protocol_unchanged() {
         ready["data"]["session"]["iceServers"][0]["urls"],
         json!(["stun:stun.example:3478"])
     );
+    expect_default_session(&mut socket).await;
 
     send(&mut socket, offer("offer-1", json!(1))).await;
     let answer = next_frame(&mut socket).await;
@@ -149,7 +162,7 @@ async fn drive(mut session: GatewaySession, seen: mpsc::UnboundedSender<String>)
         ..Default::default()
     };
     session.call.configure(configure).await.unwrap();
-    while let Some(event) = session.events.recv().await {
+    while let Some(Ok(event)) = session.events.next().await {
         if let RtcEvent::Conversation(Event::SessionCreated(created)) = event {
             seen.send(format!("created:{}", created.voice)).unwrap();
         }
@@ -169,6 +182,9 @@ async fn the_session_hook_sees_headers_and_events_and_drives_the_call() {
                 .get("x-test")
                 .map(|value| value.to_str().unwrap().to_owned());
             seen_tx.send(format!("header:{header:?}")).unwrap();
+            seen_tx
+                .send(format!("query:{:?}", session.uri.query()))
+                .unwrap();
             tokio::spawn(drive(session, seen_tx));
             Ok(())
         })
@@ -178,15 +194,19 @@ async fn the_session_hook_sees_headers_and_events_and_drives_the_call() {
         ..Default::default()
     };
     let (_gateway, url) = serve(&vox, options).await;
-    let mut socket = browser(&url).await;
+    let mut socket = browser(&format!("{url}?room=42")).await;
     assert_eq!(next_frame(&mut socket).await["type"], "gateway.ready");
     let created = next_frame(&mut socket).await;
     assert_eq!(
-        (created["type"].as_str(), created["data"]["voice"].as_str()),
+        (
+            created["type"].as_str(),
+            created["data"]["session"]["voice"].as_str(),
+        ),
         (Some("session.created"), Some("af_heart")),
         "got {created}"
     );
     assert_eq!(seen.recv().await.unwrap(), "header:Some(\"browser-7\")");
+    assert_eq!(seen.recv().await.unwrap(), "query:Some(\"room=42\")");
     assert_eq!(seen.recv().await.unwrap(), "created:af_heart");
     socket.close(None).await.unwrap();
     assert_eq!(
@@ -205,6 +225,7 @@ async fn bad_browser_messages_get_gateway_errors_with_the_old_codes() {
     let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
     let mut socket = browser(&url).await;
     next_frame(&mut socket).await;
+    expect_default_session(&mut socket).await;
 
     socket.send(Message::Text("not json".into())).await.unwrap();
     let invalid_json = next_frame(&mut socket).await;

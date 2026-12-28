@@ -72,7 +72,7 @@ pub struct Transcript {
 impl Client {
     /// Transcribes `audio` with `TranscriptionService.Transcribe`.
     ///
-    /// Fails locally with [`Error::Protocol`] when `audio` exceeds [`MAX_AUDIO_BYTES`], with
+    /// Fails locally with [`Error::InvalidArgument`] when `audio` exceeds [`MAX_AUDIO_BYTES`], with
     /// [`Error::TokenUnavailable`] or [`Error::InvalidToken`] when no valid token is available,
     /// and with [`Error::Rpc`] when Vox rejects the call. It has no other side effects.
     pub async fn transcribe(
@@ -81,7 +81,7 @@ impl Client {
         options: TranscribeOptions,
     ) -> Result<Transcript> {
         if audio.len() > MAX_AUDIO_BYTES {
-            return Err(Error::Protocol(format!(
+            return Err(Error::InvalidArgument(format!(
                 "audio is {} bytes, over the {MAX_AUDIO_BYTES}-byte gRPC limit; use the HTTP route",
                 audio.len()
             )));

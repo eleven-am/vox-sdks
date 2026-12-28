@@ -25,6 +25,7 @@ mod error;
 mod gateway;
 mod json;
 mod models;
+mod opening;
 mod rtc;
 mod rtc_event;
 mod speech_context;
@@ -54,9 +55,9 @@ pub use conversation::{
     ResponseStart, SessionConfig, SessionCreated, StartOutcome, TranscriptDone, TurnEouPredicted,
     TurnState,
 };
-pub use converse::{Conversation, DEFAULT_SESSION_TIMEOUT, Events};
+pub use converse::{Conversation, ConversationEvents, DEFAULT_SESSION_TIMEOUT};
 pub use error::{BoxError, Error, Result};
-pub use gateway::{Gateway, GatewayOptions, GatewaySession, SessionHook};
+pub use gateway::{ErrorHook, Gateway, GatewayOptions, GatewaySession, SessionHook};
 pub use json::JsonObject;
 pub use models::{Health, Model, ModelDetails, ModelLayer};
 pub use rtc::{
@@ -68,7 +69,8 @@ pub use speech_context::{
     SpeechContextTrack,
 };
 pub use streaming::{
-    FinalTranscript, StreamConfig, TranscriptionEvent, TranscriptionEvents, TranscriptionInput,
+    DEFAULT_READY_TIMEOUT, FinalTranscript, StreamConfig, TranscriptionEvent, TranscriptionEvents,
+    TranscriptionInput,
 };
 pub use synthesis::{AudioChunk, AudioStream, SynthesizeOptions, SynthesizedAudio};
 pub use transcription::{MAX_AUDIO_BYTES, Segment, TranscribeOptions, Transcript, Word};

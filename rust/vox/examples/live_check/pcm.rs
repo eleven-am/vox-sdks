@@ -1,14 +1,16 @@
 //! The PCM call step: speak, fall silent, get the transcript, reply and wait for the response to finish.
 
 use eleven_vox::{
-    Client, Conversation, ConversationCommands, Event, Events, ResponseStart, SessionConfig,
-    StartOutcome, SynthesizedAudio, TurnState,
+    Client, Conversation, ConversationCommands, ConversationEvents, Event, ResponseStart,
+    SessionConfig, StartOutcome, SynthesizedAudio,
 };
 use futures_util::StreamExt;
 use std::time::Duration;
 use tokio::time::{Instant, Interval};
 
+pub const BYTES_PER_SAMPLE: u32 = 2;
 const FRAME_MS: u32 = 20;
+const RETRY_PAUSE: Duration = Duration::from_secs(1);
 const SILENCE_MS: u32 = 1500;
 const DEADLINE: Duration = Duration::from_secs(60);
 const REPLY_ATTEMPTS: usize = 5;
@@ -18,7 +20,7 @@ type Outcome = Result<String, Box<dyn std::error::Error>>;
 
 struct Turn<'a> {
     call: &'a Conversation,
-    events: Events,
+    events: ConversationEvents,
     pacer: Interval,
     silence: Vec<u8>,
     rate: u32,
@@ -68,16 +70,18 @@ impl Turn<'_> {
         }
     }
 
-    async fn until_thinking(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    async fn until_state_change(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         loop {
-            if let Event::StateChanged {
-                state: TurnState::Thinking,
-                ..
-            } = self.next().await?
-            {
+            if matches!(self.next().await?, Event::StateChanged { .. }) {
                 return Ok(());
             }
         }
+    }
+
+    async fn pause_before_retry(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        tokio::time::timeout(RETRY_PAUSE, self.until_state_change())
+            .await
+            .unwrap_or(Ok(()))
     }
 
     async fn until_response_done(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -97,7 +101,7 @@ impl Turn<'_> {
             {
                 StartOutcome::Accepted(_) => return Ok(()),
                 StartOutcome::Rejected(rejected) if rejected.recoverable => {
-                    self.until_thinking().await?;
+                    self.pause_before_retry().await?;
                 }
                 StartOutcome::Rejected(rejected) => {
                     return Err(self.fail(&format!("reply refused: {}", rejected.message)));
@@ -115,7 +119,7 @@ pub async fn run(client: &Client, audio: &SynthesizedAudio) -> Outcome {
     };
     let mut call = client.converse(config).await?;
     let events = call.events().ok_or("event stream already taken")?;
-    let frame = (audio.sample_rate * FRAME_MS / 1000 * 2) as usize;
+    let frame = frame_bytes(audio.sample_rate, FRAME_MS);
     let mut pacer = tokio::time::interval(Duration::from_millis(u64::from(FRAME_MS)));
     for chunk in audio.pcm16.chunks(frame) {
         pacer.tick().await;
@@ -139,6 +143,10 @@ pub async fn run(client: &Client, audio: &SynthesizedAudio) -> Outcome {
     let heard = turn.until_transcript().await?;
     turn.reply().await?;
     turn.until_response_done().await?;
-    call.close().await?;
+    call.close().await;
     Ok(format!("heard {heard:?}, response done"))
+}
+
+pub fn frame_bytes(sample_rate: u32, milliseconds: u32) -> usize {
+    (sample_rate * milliseconds / 1000 * BYTES_PER_SAMPLE) as usize
 }

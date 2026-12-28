@@ -1,7 +1,8 @@
 use super::fake::start;
 use super::{counting_client, open_client};
 use eleven_vox::{
-    Client, Error, SessionConfig, StreamConfig, SynthesizeOptions, TokenSource, TranscribeOptions,
+    Client, CreateVoiceOptions, Error, SessionConfig, StreamConfig, SynthesizeOptions, TokenSource,
+    TranscribeOptions,
 };
 
 #[tokio::test]
@@ -11,6 +12,12 @@ async fn every_rpc_and_stream_open_sends_a_fresh_bearer_token() {
     client.health().await.unwrap();
     client.list_models().await.unwrap();
     client.list_voices(None).await.unwrap();
+    client.show_model("parakeet").await.unwrap();
+    client
+        .create_voice("v", vec![1], CreateVoiceOptions::default())
+        .await
+        .unwrap();
+    client.delete_voice("v").await.unwrap();
     client
         .transcribe(vec![0; 4], TranscribeOptions::default())
         .await
@@ -34,6 +41,9 @@ async fn every_rpc_and_stream_open_sends_a_fresh_bearer_token() {
         "Health",
         "ListModels",
         "ListVoices",
+        "ShowModel",
+        "CreateVoice",
+        "DeleteVoice",
         "Transcribe",
         "Synthesize",
         "CreateSession",
@@ -120,8 +130,8 @@ async fn audio_over_the_grpc_limit_is_rejected_locally() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, Error::Protocol(_)),
-        "input: 64 MiB + 1 byte; got {error:?}, want Protocol"
+        matches!(error, Error::InvalidArgument(_)),
+        "input: 64 MiB + 1 byte; got {error:?}, want InvalidArgument"
     );
     assert!(
         vox.log.authorizations().is_empty(),

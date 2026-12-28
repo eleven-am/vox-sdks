@@ -301,6 +301,7 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "uuid",
+ "wasm-bindgen",
 ]
 
 [[package]]

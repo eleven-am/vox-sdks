@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 pub(super) const CLOSE_NORMAL: u16 = 1000;
 pub(super) const CLOSE_GOING_AWAY: u16 = 1001;
-const CLOSE_INTERNAL_ERROR: u16 = 1011;
+pub(super) const CLOSE_INTERNAL_ERROR: u16 = 1011;
 
 pub(super) struct Browser {
     sender: SplitSink<WebSocket, Message>,

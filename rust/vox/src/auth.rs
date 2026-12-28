@@ -41,7 +41,9 @@ impl TokenSource {
     /// Fails with [`Error::TokenUnavailable`] when the source fails and with
     /// [`Error::InvalidToken`] when the token is empty or not visible ASCII.
     pub(crate) async fn bearer(&self) -> Result<MetadataValue<Ascii>> {
-        let token = (self.fetch)().await.map_err(Error::TokenUnavailable)?;
+        let token = (self.fetch)()
+            .await
+            .map_err(|cause| Error::TokenUnavailable(cause.into()))?;
         validate(&token)?;
         format!("Bearer {token}")
             .parse()

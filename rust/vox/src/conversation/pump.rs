@@ -6,10 +6,13 @@ use crate::error::{Error, Result};
 use futures_util::Stream;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinHandle;
-use tokio_stream::wrappers::UnboundedReceiverStream;
 use tonic::Streaming;
+
+pub(crate) const EVENT_BACKLOG: usize = 4096;
 
 pub(crate) trait Incoming {
     fn conversation_event(&self) -> Option<&Event>;
@@ -28,46 +31,86 @@ pub(crate) struct Pump<Item> {
     pub(crate) task: JoinHandle<()>,
 }
 
+struct Backlog<Item> {
+    receiver: mpsc::Receiver<Result<Item>>,
+    stalled: Arc<AtomicBool>,
+}
+
 pub(crate) fn spawn<Message, Item>(
     stream: Streaming<Message>,
-    decode: fn(Message) -> Result<Item>,
+    decode: fn(Message) -> Result<Option<Item>>,
     pending: Arc<PendingStarts>,
 ) -> Pump<Item>
 where
     Message: Send + 'static,
-    Item: Incoming + Send + 'static,
+    Item: Incoming + Send + Sync + 'static,
 {
-    let (queue, receiver) = mpsc::unbounded_channel();
-    let task = tokio::spawn(read_until_end(stream, decode, pending, queue));
+    let (queue, receiver) = mpsc::channel(EVENT_BACKLOG);
+    let stalled = Arc::new(AtomicBool::new(false));
+    let reader = Reader {
+        stream,
+        decode,
+        pending,
+        queue,
+        stalled: stalled.clone(),
+    };
+    let task = tokio::spawn(reader.run());
+    let backlog = Backlog { receiver, stalled };
+    let events = futures_util::stream::unfold(Some(backlog), next_item);
     Pump {
-        events: Box::pin(UnboundedReceiverStream::new(receiver)),
+        events: Box::pin(events),
         task,
     }
 }
 
-async fn read_until_end<Message, Item: Incoming>(
-    mut stream: Streaming<Message>,
-    decode: fn(Message) -> Result<Item>,
-    pending: Arc<PendingStarts>,
-    queue: mpsc::UnboundedSender<Result<Item>>,
-) {
-    loop {
-        let decoded = match stream.message().await {
-            Ok(Some(message)) => decode(message),
-            Ok(None) => break,
-            Err(status) => {
-                deliver(&queue, Err(Error::from(status)));
-                break;
-            }
-        };
-        if let Some(event) = decoded.as_ref().ok().and_then(Incoming::conversation_event) {
-            pending.observe(event);
-        }
-        deliver(&queue, decoded);
+async fn next_item<Item>(
+    state: Option<Backlog<Item>>,
+) -> Option<(Result<Item>, Option<Backlog<Item>>)> {
+    let mut backlog = state?;
+    match backlog.receiver.recv().await {
+        Some(item) => Some((item, Some(backlog))),
+        None if backlog.stalled.load(Ordering::Acquire) => Some((Err(Error::Closed), None)),
+        None => None,
     }
-    pending.close();
 }
 
-fn deliver<Item>(queue: &mpsc::UnboundedSender<Result<Item>>, item: Result<Item>) {
-    drop(queue.send(item));
+struct Reader<Message, Item> {
+    stream: Streaming<Message>,
+    decode: fn(Message) -> Result<Option<Item>>,
+    pending: Arc<PendingStarts>,
+    queue: mpsc::Sender<Result<Item>>,
+    stalled: Arc<AtomicBool>,
+}
+
+impl<Message, Item: Incoming> Reader<Message, Item> {
+    async fn run(mut self) {
+        while let Some(item) = self.next_decoded().await {
+            if let Some(event) = item.as_ref().ok().and_then(Incoming::conversation_event) {
+                self.pending.observe(event);
+            }
+            let failed = item.is_err();
+            if matches!(self.queue.try_send(item), Err(TrySendError::Full(_))) {
+                self.stalled.store(true, Ordering::Release);
+                break;
+            }
+            if failed {
+                break;
+            }
+        }
+        self.pending.close();
+    }
+
+    async fn next_decoded(&mut self) -> Option<Result<Item>> {
+        loop {
+            match self.stream.message().await {
+                Ok(Some(message)) => match (self.decode)(message) {
+                    Ok(Some(item)) => return Some(Ok(item)),
+                    Ok(None) => {}
+                    Err(error) => return Some(Err(error)),
+                },
+                Ok(None) => return None,
+                Err(status) => return Some(Err(Error::from_stream(status))),
+            }
+        }
+    }
 }

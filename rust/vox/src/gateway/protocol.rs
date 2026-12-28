@@ -1,18 +1,11 @@
 //! Parsing of the browser-to-gateway messages of `@eleven-am/vox-rtc-client`.
 
+use crate::json::MAX_SAFE_INTEGER;
+use crate::rtc_event::IceCandidate;
 use serde_json::{Map, Value};
-
-const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 pub(super) const CODE_COMMAND_INVALID: &str = "command_invalid";
 pub(super) const DEFAULT_CLOSE_REASON: &str = "client_closed";
-
-pub(super) struct BrowserCandidate {
-    pub(super) candidate: String,
-    pub(super) sdp_mid: Option<String>,
-    pub(super) sdp_m_line_index: Option<u32>,
-    pub(super) username_fragment: Option<String>,
-}
 
 pub(super) struct BrowserOffer {
     pub(super) sdp: String,
@@ -23,7 +16,7 @@ pub(super) struct BrowserOffer {
 pub(super) enum BrowserCommand {
     Offer(BrowserOffer),
     Candidate {
-        candidate: Option<BrowserCandidate>,
+        candidate: Option<IceCandidate>,
         generation: Option<u64>,
     },
     Close {
@@ -110,7 +103,7 @@ fn parse_offer(data: &Map<String, Value>) -> Result<BrowserCommand, Rejection> {
         .ok_or_else(|| Rejection::plain("rtc.offer requires a non-empty SDP offer"))?;
     Ok(BrowserCommand::Offer(BrowserOffer {
         sdp: sdp.to_owned(),
-        restart: data.get("restart") == Some(&Value::Bool(true)),
+        restart: restart(data)?,
         generation,
     }))
 }
@@ -127,19 +120,36 @@ fn parse_candidate(data: &Map<String, Value>) -> Result<BrowserCommand, Rejectio
     })
 }
 
-fn candidate_from(value: &Value) -> Result<BrowserCandidate, Rejection> {
+fn candidate_from(value: &Value) -> Result<IceCandidate, Rejection> {
     let invalid = || Rejection::plain("rtc.ice_candidate requires a candidate object or null");
     let object = value.as_object().ok_or_else(invalid)?;
     let candidate = text_field(object, "candidate").ok_or_else(invalid)?;
-    Ok(BrowserCandidate {
+    Ok(IceCandidate {
         candidate,
         sdp_mid: text_field(object, "sdpMid"),
-        sdp_m_line_index: object
-            .get("sdpMLineIndex")
-            .and_then(Value::as_u64)
-            .and_then(|index| u32::try_from(index).ok()),
+        sdp_m_line_index: line_index(object)?,
         username_fragment: text_field(object, "usernameFragment"),
+        generation: None,
     })
+}
+
+fn line_index(object: &Map<String, Value>) -> Result<Option<u32>, Rejection> {
+    match object.get("sdpMLineIndex") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|index| u32::try_from(index).ok())
+            .map(Some)
+            .ok_or_else(|| Rejection::invalid("rtc.ice_candidate sdpMLineIndex must be a u32")),
+    }
+}
+
+fn restart(data: &Map<String, Value>) -> Result<bool, Rejection> {
+    match data.get("restart") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(Rejection::invalid("rtc.offer restart must be a boolean")),
+    }
 }
 
 fn generation(data: &Map<String, Value>, command: &str) -> Result<Option<u64>, Rejection> {

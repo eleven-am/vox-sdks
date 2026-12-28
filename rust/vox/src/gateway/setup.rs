@@ -1,68 +1,54 @@
 //! Opening and ending the Vox side of a browser session.
 
-use super::{GatewaySession, GatewayState};
-use crate::error::Error;
-use crate::rtc::{RtcBootstrap, RtcCall, RtcEvents, RtcSessionOptions};
+use super::{GatewaySession, GatewayState, UpgradeRequest};
+use crate::conversation::pump::EVENT_BACKLOG;
+use crate::conversation::{ConversationCommands, SessionConfig};
+use crate::error::Result;
+use crate::error::{BoxError, Error};
+use crate::rtc::{RtcBootstrap, RtcCall, RtcEvents};
 use crate::rtc_event::RtcEvent;
-use axum::http::HeaderMap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
-
-pub(super) struct ActiveGuard(Arc<GatewayState>);
-
-impl ActiveGuard {
-    pub(super) fn enter(state: &Arc<GatewayState>) -> Self {
-        state.active.fetch_add(1, Ordering::AcqRel);
-        Self(state.clone())
-    }
-}
-
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.0.drained.notify_waiters();
-        }
-    }
-}
+use tokio_stream::wrappers::ReceiverStream;
 
 pub(super) struct Attached {
     pub(super) bootstrap: RtcBootstrap,
     pub(super) call: Arc<RtcCall>,
+    pub(super) events: RtcEvents,
 }
 
-pub(super) async fn attach(state: &GatewayState) -> Result<(Attached, RtcEvents), Error> {
-    let options = RtcSessionOptions {
-        browser_events: state.options.browser_events,
-    };
-    let bootstrap = state.client.create_rtc_session(options).await?;
+pub(super) type Tee = mpsc::Sender<Result<RtcEvent>>;
+
+pub(super) async fn attach(state: &GatewayState) -> Result<Attached> {
+    let bootstrap = state
+        .client
+        .create_rtc_session(state.options.session.clone())
+        .await?;
     let mut call = state.client.attach_rtc(&bootstrap.session_id).await?;
     let events = call.events().ok_or(Error::Closed)?;
-    let call = Arc::new(call);
-    Ok((Attached { bootstrap, call }, events))
+    Ok(Attached {
+        bootstrap,
+        call: Arc::new(call),
+        events,
+    })
 }
 
-pub(super) async fn run_hook(
+pub(super) async fn configure(
     state: &GatewayState,
-    headers: HeaderMap,
+    request: UpgradeRequest,
     call: &Arc<RtcCall>,
-) -> Result<Option<mpsc::UnboundedSender<RtcEvent>>, String> {
+) -> std::result::Result<Option<Tee>, BoxError> {
     let Some(hook) = &state.options.on_session else {
+        call.configure(SessionConfig::default()).await?;
         return Ok(None);
     };
-    let (tee, events) = mpsc::unbounded_channel();
+    let (tee, receiver) = mpsc::channel(EVENT_BACKLOG);
     let session = GatewaySession {
-        headers,
+        uri: request.uri,
+        headers: request.headers,
         call: call.clone(),
-        events,
+        events: Box::pin(ReceiverStream::new(receiver)),
     };
-    hook(session).await.map_err(|error| error.to_string())?;
+    hook(session).await?;
     Ok(Some(tee))
-}
-
-pub(super) async fn end_call(state: &GatewayState, call: &RtcCall, reason: &str) {
-    match call.close(reason).await {
-        Ok(()) | Err(Error::Closed) => {}
-        Err(error) => state.report(&error),
-    }
 }

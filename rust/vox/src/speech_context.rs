@@ -76,28 +76,18 @@ impl SpeechContext {
     pub(crate) fn from_wire(wire: Option<prost_types::Struct>) -> Option<Self> {
         let object = from_struct(wire?).ok()?;
         let context: Self = serde_json::from_value(serde_json::Value::Object(object)).ok()?;
-        context.validate().ok()?;
-        Some(context)
+        context.is_valid().then_some(context)
     }
 
-    fn validate(&self) -> std::result::Result<(), &'static str> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err("schema_version must be 2");
-        }
+    fn is_valid(&self) -> bool {
         let spans_valid = spans_are_valid(self.emotions.as_deref())
             && spans_are_valid(self.vocal.as_deref())
             && sounds_are_valid(self.sounds.as_deref());
-        if !spans_valid {
-            return Err("spans need a label, an end after the start, and scores in 0..=1");
-        }
         let unavailable = self.unavailable.as_deref().unwrap_or_default();
-        if has_duplicates(unavailable) {
-            return Err("unavailable lists a track twice");
-        }
-        if !self.shape_matches_status(unavailable) {
-            return Err("tracks present do not match status");
-        }
-        Ok(())
+        self.schema_version == SCHEMA_VERSION
+            && spans_valid
+            && !has_duplicates(unavailable)
+            && self.shape_matches_status(unavailable)
     }
 
     fn shape_matches_status(&self, unavailable: &[SpeechContextTrack]) -> bool {
@@ -160,7 +150,7 @@ mod tests {
     #[test]
     fn the_canonical_fixture_decodes() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../../../fixtures/speech-context-v2.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/speech-context-v2.json")).unwrap();
         let context = decode(fixture).expect("canonical fixture must decode");
         assert_eq!(context.status, SpeechContextStatus::Complete);
         assert_eq!(

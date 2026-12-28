@@ -2,6 +2,7 @@
 
 use crate::client::Client;
 use crate::error::{Error, Result};
+use crate::opening::{Opened, Opening};
 use crate::proto;
 use crate::proto::stream_input::Msg as Input;
 use crate::proto::stream_output::Msg as Output;
@@ -12,10 +13,9 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
-const INPUT_BACKLOG: usize = 64;
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long [`Client::stream_transcription`] waits for Vox's ready signal.
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Stream of transcription events; it ends when Vox ends the stream.
 pub type TranscriptionEvents = BoxStream<'static, Result<TranscriptionEvent>>;
@@ -148,38 +148,65 @@ impl TranscriptionInput {
 }
 
 impl Client {
-    /// Opens `StreamingService.StreamTranscribe`, sends `config` first and waits for Vox's ready signal.
+    /// Opens a transcription stream, waiting up to [`DEFAULT_READY_TIMEOUT`] for Vox's ready signal.
     ///
-    /// Returns the sending half and the ordered event stream. Fails with
-    /// [`Error::Timeout`]`("stream ready")` after ten seconds without a ready signal, with
-    /// [`Error::Protocol`] when the first message is not ready, and with the token and RPC
-    /// errors of any call.
+    /// See [`Client::stream_transcription_within`].
     pub async fn stream_transcription(
         &self,
         config: StreamConfig,
     ) -> Result<(TranscriptionInput, TranscriptionEvents)> {
-        let (frames, backlog) = mpsc::channel(INPUT_BACKLOG);
-        let input = TranscriptionInput { frames };
-        input.send(Input::Config(config_message(config))).await?;
-        let request = self.request(ReceiverStream::new(backlog)).await?;
-        let mut stream = StreamingServiceClient::new(self.channel())
-            .stream_transcribe(request)
-            .await?
-            .into_inner();
-        let first = tokio::time::timeout(READY_TIMEOUT, stream.message())
+        self.stream_transcription_within(config, DEFAULT_READY_TIMEOUT)
             .await
-            .map_err(|_| Error::Timeout("stream ready"))??
-            .ok_or(Error::Closed)?;
-        match first.msg {
-            Some(Output::Ready(_)) => {}
-            other => {
-                return Err(Error::Protocol(format!(
-                    "stream must open with ready, Vox sent {other:?}"
-                )));
-            }
-        }
-        let events = stream.map(|message| event_from(message?)).boxed();
-        Ok((input, events))
+    }
+
+    /// Opens `StreamingService.StreamTranscribe`, sends `config` first and waits up to `timeout`
+    /// for Vox's ready signal, connecting included.
+    ///
+    /// Returns the sending half and the ordered event stream. Fails with [`Error::Timeout`] without
+    /// a ready signal in time, with [`Error::Protocol`] when the first message is not ready, and
+    /// with the token and RPC errors of any call. Messages of a variant this SDK does not know are
+    /// skipped; an interrupted stream yields [`Error::Closed`].
+    pub async fn stream_transcription_within(
+        &self,
+        config: StreamConfig,
+        timeout: Duration,
+    ) -> Result<(TranscriptionInput, TranscriptionEvents)> {
+        let opening = Opening {
+            first_message: proto::StreamInput {
+                msg: Some(Input::Config(config_message(config))),
+            },
+            decode_first: ready_from,
+            within: timeout,
+            step: "stream ready",
+        };
+        let Opened {
+            outbound, stream, ..
+        } = self
+            .open_stream(opening, |channel, request| async move {
+                StreamingServiceClient::new(channel)
+                    .stream_transcribe(request)
+                    .await
+            })
+            .await?;
+        let events = stream
+            .filter_map(|message| async move {
+                match message {
+                    Ok(message) => event_from(message).transpose(),
+                    Err(status) => Some(Err(Error::from_stream(status))),
+                }
+            })
+            .boxed();
+        Ok((TranscriptionInput { frames: outbound }, events))
+    }
+}
+
+fn ready_from(message: proto::StreamOutput) -> Result<Option<()>> {
+    match message.msg {
+        None => Ok(None),
+        Some(Output::Ready(_)) => Ok(Some(())),
+        Some(other) => Err(Error::Protocol(format!(
+            "stream must open with ready, Vox sent {other:?}"
+        ))),
     }
 }
 
@@ -197,23 +224,22 @@ fn config_message(config: StreamConfig) -> proto::StreamConfig {
     }
 }
 
-fn event_from(message: proto::StreamOutput) -> Result<TranscriptionEvent> {
-    match message.msg {
-        Some(Output::SpeechStarted(started)) => Ok(TranscriptionEvent::SpeechStarted {
+fn event_from(message: proto::StreamOutput) -> Result<Option<TranscriptionEvent>> {
+    let event = match message.msg {
+        Some(Output::SpeechStarted(started)) => TranscriptionEvent::SpeechStarted {
             ms: started.timestamp_ms,
-        }),
-        Some(Output::SpeechStopped(stopped)) => Ok(TranscriptionEvent::SpeechStopped {
+        },
+        Some(Output::SpeechStopped(stopped)) => TranscriptionEvent::SpeechStopped {
             ms: stopped.timestamp_ms,
-        }),
-        Some(Output::Transcript(result)) => Ok(transcript_event(result)),
-        Some(Output::Error(error)) => Ok(TranscriptionEvent::Error {
+        },
+        Some(Output::Transcript(result)) => transcript_event(result),
+        Some(Output::Error(error)) => TranscriptionEvent::Error {
             message: error.message,
-        }),
-        Some(Output::Ready(_)) => Err(Error::Protocol("Vox sent ready twice".to_owned())),
-        None => Err(Error::Protocol(
-            "Vox sent an empty stream message".to_owned(),
-        )),
-    }
+        },
+        Some(Output::Ready(_)) => return Err(Error::Protocol("Vox sent ready twice".to_owned())),
+        None => return Ok(None),
+    };
+    Ok(Some(event))
 }
 
 fn transcript_event(result: proto::StreamTranscriptResult) -> TranscriptionEvent {

@@ -8,17 +8,16 @@ mod wire;
 
 use crate::client::Client;
 use crate::error::{BoxError, Error};
-use crate::rtc::RtcCall;
-use crate::rtc_event::RtcEvent;
+use crate::rtc::{RtcCall, RtcEvents, RtcSessionOptions};
 use axum::Router;
 use axum::extract::{State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 
 const DEFAULT_PATH: &str = "/api/vox/rtc";
 
@@ -28,17 +27,26 @@ const DEFAULT_PATH: &str = "/api/vox/rtc";
 /// uses this to configure the session, drive responses and read the events, typically from a
 /// spawned task, because the hook must return before the browser is told the session is ready.
 pub struct GatewaySession {
-    /// Headers of the browser's WebSocket upgrade request, for authenticating the browser.
+    /// The URI of the browser's WebSocket upgrade request, query string included, for identifying the call.
+    pub uri: Uri,
+    /// Headers of the browser's WebSocket upgrade request, for identifying the call.
     pub headers: HeaderMap,
     /// The control stream of the session; the gateway keeps its own handle to relay signaling.
     pub call: Arc<RtcCall>,
-    /// A copy of every event Vox sends; it ends when the session ends.
-    pub events: mpsc::UnboundedReceiver<RtcEvent>,
+    /// A copy of every event and failure of the control stream; it ends when the session ends.
+    ///
+    /// It holds up to 4,096 undelivered items; a hook that stops reading loses the later ones and
+    /// the stream ends early.
+    pub events: RtcEvents,
 }
 
-/// Application callback run once per browser session before the browser is told it is ready.
+/// Application callback run once per browser session, after Vox attached and before the browser is told it is ready.
 ///
-/// Returning an error refuses the browser: it receives `gateway.error` and the session is closed.
+/// It configures the call (it must send `session_update`, or Vox drops the browser's audio) or
+/// refuses the browser: returning an error sends `gateway.error`, closes the call and closes the
+/// socket. Without a hook the gateway sends `session_update` with Vox's defaults. A session exists
+/// at Vox by the time the hook runs, so authenticate browsers with middleware around the router
+/// when unauthenticated sockets must not cost a Vox session.
 pub type SessionHook =
     Arc<dyn Fn(GatewaySession) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
 
@@ -50,9 +58,9 @@ pub type ErrorHook = Arc<dyn Fn(&Error) + Send + Sync>;
 pub struct GatewayOptions {
     /// WebSocket path the router serves; `/api/vox/rtc` by default.
     pub path: String,
-    /// Whether Vox forwards conversation events to the browser's data channel; Vox's default when absent.
-    pub browser_events: Option<bool>,
-    /// Runs for each browser session; see [`GatewaySession`].
+    /// Settings of the Vox session created for each browser.
+    pub session: RtcSessionOptions,
+    /// Runs for each browser session; see [`SessionHook`].
     pub on_session: Option<SessionHook>,
     /// Receives errors the gateway cannot report to a caller, such as a failed session creation.
     pub on_error: Option<ErrorHook>,
@@ -62,7 +70,7 @@ impl Default for GatewayOptions {
     fn default() -> Self {
         Self {
             path: DEFAULT_PATH.to_owned(),
-            browser_events: None,
+            session: RtcSessionOptions::default(),
             on_session: None,
             on_error: None,
         }
@@ -75,6 +83,28 @@ pub(crate) struct GatewayState {
     shutdown: watch::Sender<Option<String>>,
     active: AtomicUsize,
     drained: Notify,
+}
+
+pub(crate) struct ActiveGuard(Arc<GatewayState>);
+
+impl ActiveGuard {
+    fn enter(state: &Arc<GatewayState>) -> Self {
+        state.active.fetch_add(1, Ordering::AcqRel);
+        Self(state.clone())
+    }
+}
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.drained.notify_waiters();
+        }
+    }
+}
+
+pub(crate) struct UpgradeRequest {
+    uri: Uri,
+    headers: HeaderMap,
 }
 
 impl GatewayState {
@@ -114,8 +144,9 @@ impl Gateway {
 
     /// An axum router serving the browser WebSocket at the configured path.
     ///
-    /// The application authenticates browsers itself, from the headers in [`GatewaySession`] or
-    /// with middleware around this router.
+    /// The application authenticates browsers itself, preferably with middleware around this
+    /// router, which runs before any Vox session exists; [`GatewaySession`] carries the request's
+    /// URI and headers for identifying the call.
     pub fn router(&self) -> Router {
         Router::new()
             .route(&normalize_path(&self.state.options.path), get(upgrade))
@@ -147,6 +178,7 @@ impl Gateway {
 
 async fn upgrade(
     State(state): State<Arc<GatewayState>>,
+    uri: Uri,
     headers: HeaderMap,
     socket: WebSocketUpgrade,
 ) -> Response {
@@ -157,7 +189,9 @@ async fn upgrade(
         )
             .into_response();
     }
-    socket.on_upgrade(move |socket| relay::serve(socket, headers, state))
+    let active = ActiveGuard::enter(&state);
+    let request = UpgradeRequest { uri, headers };
+    socket.on_upgrade(move |socket| relay::serve(socket, request, state, active))
 }
 
 fn normalize_path(path: &str) -> String {

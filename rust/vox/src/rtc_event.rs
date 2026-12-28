@@ -1,6 +1,6 @@
 //! Events and signaling types of a WebRTC call.
 
-use crate::conversation::{ErrorCode, Event, event_from};
+use crate::conversation::{ErrorCode, Event, event_from, non_empty};
 use crate::error::{Error, Result};
 use crate::proto;
 use crate::proto::rtc_control_server_message::Msg;
@@ -80,33 +80,35 @@ pub enum RtcEvent {
     },
 }
 
-pub(crate) fn rtc_event_from(message: proto::RtcControlServerMessage) -> Result<RtcEvent> {
+pub(crate) fn rtc_event_from(message: proto::RtcControlServerMessage) -> Result<Option<RtcEvent>> {
     let Some(msg) = message.msg else {
-        return Err(Error::Protocol(
-            "Vox sent an empty control message".to_owned(),
-        ));
+        return Ok(None);
     };
-    match msg {
-        Msg::Attached(_) => Err(Error::Protocol("Vox sent attached twice".to_owned())),
-        Msg::Answer(answer) => answer_event(answer),
-        Msg::Candidate(candidate) => Ok(RtcEvent::Candidate(candidate_from(candidate))),
-        Msg::CandidatesComplete(complete) => Ok(RtcEvent::CandidatesComplete {
+    let event = match msg {
+        Msg::Attached(_) => return Err(Error::Protocol("Vox sent attached twice".to_owned())),
+        Msg::Answer(answer) => answer_event(answer)?,
+        Msg::Candidate(candidate) => RtcEvent::Candidate(candidate_from(candidate)),
+        Msg::CandidatesComplete(complete) => RtcEvent::CandidatesComplete {
             generation: complete.generation,
-        }),
-        Msg::Conversation(message) => Ok(RtcEvent::Conversation(event_from(message)?)),
-        Msg::Error(error) => Ok(RtcEvent::SignalingError(signaling_error(error))),
-        Msg::Closed(closed) => Ok(RtcEvent::Closed {
+        },
+        Msg::Conversation(message) => match event_from(message)? {
+            Some(event) => RtcEvent::Conversation(event),
+            None => return Ok(None),
+        },
+        Msg::Error(error) => RtcEvent::SignalingError(signaling_error(error)),
+        Msg::Closed(closed) => RtcEvent::Closed {
             reason: closed.reason,
-        }),
-        Msg::BrowserEvent(event) => Ok(RtcEvent::BrowserEvent {
+        },
+        Msg::BrowserEvent(event) => RtcEvent::BrowserEvent {
             name: event.event,
             json: event.payload_json,
-        }),
-        Msg::Event(wire) => Ok(RtcEvent::Wire {
+        },
+        Msg::Event(wire) => RtcEvent::Wire {
             kind: wire.r#type,
             payload_json: wire.payload_json,
-        }),
-    }
+        },
+    };
+    Ok(Some(event))
 }
 
 fn answer_event(answer: proto::RtcControlAnswer) -> Result<RtcEvent> {
@@ -140,7 +142,7 @@ fn signaling_error(error: proto::RtcSignalingError) -> SignalingError {
         code: ErrorCode::from_wire(&error.code),
         message: error.message,
         recoverable: error.recoverable,
-        generation_id: Some(error.generation_id).filter(|id| !id.is_empty()),
+        generation_id: non_empty(error.generation_id),
         generation: error.generation,
     }
 }

@@ -1,13 +1,15 @@
 //! Correlation of response starts with Vox's answers, and the closed state of a call.
 
 use super::codes::ErrorCode;
-use super::command::{Command, ResponseOutput};
+use super::command::ResponseOutput;
 use super::event::Event;
 use crate::error::{Error, Result};
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use tokio::sync::oneshot;
+
+const RESPONSE_START_STEP: &str = "response start";
 
 /// Vox accepted a response start.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,17 +57,26 @@ struct StartState {
 }
 
 impl PendingStarts {
-    pub(crate) fn register(&self, generation: &str) -> Result<oneshot::Receiver<StartOutcome>> {
+    pub(crate) fn register(&self, generation: &str) -> Result<Registration<'_>> {
         let mut state = self.state();
         if state.closed {
             return Err(Error::Closed);
         }
-        let (answer, waiter) = oneshot::channel();
+        if state.waiting.contains_key(generation) {
+            return Err(Error::InvalidArgument(format!(
+                "a response start with generation id {generation:?} is already waiting"
+            )));
+        }
+        let (answer, receiver) = oneshot::channel();
         state.waiting.insert(generation.to_owned(), answer);
-        Ok(waiter)
+        Ok(Registration {
+            pending: self,
+            generation: generation.to_owned(),
+            receiver,
+        })
     }
 
-    pub(crate) fn forget(&self, generation: &str) {
+    fn forget(&self, generation: &str) {
         self.state().waiting.remove(generation);
     }
 
@@ -113,11 +124,27 @@ impl PendingStarts {
     }
 }
 
-/// What a call type must provide for the shared conversation commands; not implementable outside this crate.
-pub trait CallCore {
-    /// The call's response-start waiters.
-    fn pending(&self) -> &PendingStarts;
+pub(crate) struct Registration<'a> {
+    pending: &'a PendingStarts,
+    generation: String,
+    receiver: oneshot::Receiver<StartOutcome>,
+}
 
-    /// Sends one command, failing with [`Error::Closed`] once the call has ended.
-    fn send_command(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
+impl Registration<'_> {
+    pub(crate) async fn outcome(&mut self, timeout: Duration) -> Result<StartOutcome> {
+        match tokio::time::timeout(timeout, &mut self.receiver).await {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(_)) => Err(Error::Closed),
+            Err(_) => Err(Error::Timeout {
+                what: RESPONSE_START_STEP,
+                generation_id: Some(self.generation.clone()),
+            }),
+        }
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.pending.forget(&self.generation);
+    }
 }

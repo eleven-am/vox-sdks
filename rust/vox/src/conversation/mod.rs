@@ -1,21 +1,24 @@
 //! The conversation model shared by PCM calls and WebRTC calls: commands, events and response helpers.
 
+mod call_commands;
 mod codes;
 mod command;
-mod commands;
 mod decode;
 mod encode;
 mod event;
+mod link;
 mod pending;
 pub(crate) mod pump;
 
+pub(crate) use call_commands::CallCore;
+pub use call_commands::{ConversationCommands, DEFAULT_RESPONSE_START_TIMEOUT};
 pub use codes::{ErrorCode, TurnState};
 pub use command::{Command, ResponseOutput, ResponseStart, SessionConfig};
-pub use commands::{ConversationCommands, DEFAULT_RESPONSE_START_TIMEOUT};
-pub(crate) use decode::event_from;
+pub(crate) use decode::{event_from, non_empty};
 pub use event::{
     AudioDelta, ErrorEvent, Event, Interruption, PlaybackCandidate, ResponseCreated,
     SessionCreated, TranscriptDone, TurnEouPredicted,
 };
+pub(crate) use link::Link;
+pub(crate) use pending::PendingStarts;
 pub use pending::{Accepted, Rejected, StartOutcome};
-pub(crate) use pending::{CallCore, PendingStarts};

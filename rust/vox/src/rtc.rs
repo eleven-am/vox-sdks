@@ -2,8 +2,11 @@
 
 use crate::client::Client;
 use crate::conversation::pump::{self, EventStream, Pump};
-use crate::conversation::{CallCore, Command, ConversationCommands, PendingStarts};
+use crate::conversation::{
+    CallCore, Command, ConversationCommands, ErrorCode, Link, PendingStarts, non_empty,
+};
 use crate::error::{Error, Result};
+use crate::opening::{Opened, Opening};
 use crate::proto;
 use crate::proto::rtc_control_client_message::Msg;
 use crate::proto::rtc_control_server_message::Msg as ServerMsg;
@@ -11,13 +14,10 @@ use crate::proto::rtc_service_client::RtcServiceClient;
 use crate::rtc_event::{IceCandidate, RtcEvent, rtc_event_from};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 
 /// How long [`Client::attach_rtc`] waits for Vox to confirm the attachment.
 pub const DEFAULT_ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 
-const OUTBOUND_BACKLOG: usize = 64;
 const OFFER_TYPE: &str = "offer";
 
 /// The ordered stream of a WebRTC call's events; it ends when Vox ends the control stream.
@@ -62,8 +62,7 @@ pub struct RtcBootstrap {
 /// of a response, not that the device played it. The commands of [`ConversationCommands`] are
 /// available on this type.
 pub struct RtcCall {
-    outbound: mpsc::Sender<proto::RtcControlClientMessage>,
-    pending: Arc<PendingStarts>,
+    link: Link<proto::RtcControlClientMessage>,
     events: Option<RtcEvents>,
     provider: String,
 }
@@ -101,43 +100,38 @@ impl Client {
             .await
     }
 
-    /// Opens the control stream of `session_id`, waiting up to `timeout` for `attached`.
+    /// Opens the control stream of `session_id`, waiting up to `timeout` for `attached`, connecting included.
     ///
-    /// Sends `attach` first, as Vox requires. Fails with [`Error::Timeout`]`("rtc attached")`,
-    /// [`Error::Protocol`] when the first message is not `attached`, [`Error::Rpc`] when Vox
-    /// refuses the attachment (for instance to a caller that did not create the session),
-    /// [`Error::Closed`] when Vox ends the stream first, and the token errors of any call.
+    /// Sends `attach` first, as Vox requires. Fails with [`Error::Timeout`], [`Error::Rejected`]
+    /// when Vox answers the attach with an error, [`Error::Protocol`] when the first message is
+    /// anything else, [`Error::Rpc`] when Vox refuses the attachment with a status (for instance to
+    /// a caller that did not create the session), [`Error::Closed`] when Vox ends the stream
+    /// first, and the token errors of any call. Messages of a variant this SDK does not know are skipped.
     pub async fn attach_rtc_within(&self, session_id: &str, timeout: Duration) -> Result<RtcCall> {
-        let (outbound, backlog) = mpsc::channel(OUTBOUND_BACKLOG);
         let attach = proto::RtcControlAttach {
             session_id: session_id.to_owned(),
         };
-        let first = proto::RtcControlClientMessage {
-            msg: Some(Msg::Attach(attach)),
+        let opening = Opening {
+            first_message: proto::RtcControlClientMessage {
+                msg: Some(Msg::Attach(attach)),
+            },
+            decode_first: attach_reply,
+            within: timeout,
+            step: "rtc attached",
         };
-        outbound.send(first).await.map_err(|_| Error::Closed)?;
-        let request = self.request(ReceiverStream::new(backlog)).await?;
-        let mut stream = RtcServiceClient::new(self.channel())
-            .control(request)
-            .await?
-            .into_inner();
-        let first = tokio::time::timeout(timeout, stream.message())
-            .await
-            .map_err(|_| Error::Timeout("rtc attached"))??
-            .ok_or(Error::Closed)?;
-        let provider = match first.msg {
-            Some(ServerMsg::Attached(attached)) => attached.provider,
-            other => {
-                return Err(Error::Protocol(format!(
-                    "the control stream must open with attached, Vox sent {other:?}"
-                )));
-            }
-        };
-        let pending = Arc::new(PendingStarts::default());
-        let Pump { events, .. } = pump::spawn(stream, rtc_event_from, pending.clone());
-        Ok(RtcCall {
+        let Opened {
             outbound,
-            pending,
+            stream,
+            first: provider,
+        } = self
+            .open_stream(opening, |channel, request| async move {
+                RtcServiceClient::new(channel).control(request).await
+            })
+            .await?;
+        let pending = Arc::new(PendingStarts::default());
+        let Pump { events, task } = pump::spawn(stream, rtc_event_from, pending.clone());
+        Ok(RtcCall {
+            link: Link::new(outbound, task, pending),
             events: Some(events),
             provider,
         })
@@ -202,44 +196,45 @@ impl RtcCall {
 
     /// Takes the single ordered event stream; returns `None` if it was already taken.
     ///
-    /// Events are queued without limit from the moment the call attaches. Stream items fail
-    /// with [`Error::Rpc`] if the transport breaks and with [`Error::Protocol`] for a message the
-    /// contract forbids; the stream continues after the latter.
+    /// Up to 4,096 undelivered events are buffered from the moment the call attaches. If the
+    /// caller falls further behind, the call ends and the stream finishes with [`Error::Closed`].
+    /// Items fail with [`Error::Closed`] if the transport breaks, with [`Error::Rpc`] for a status
+    /// Vox sent, and with [`Error::Protocol`] for a known message whose payload is malformed,
+    /// which also ends the call. Messages of a variant this SDK does not know are skipped. The
+    /// response helpers never depend on this stream being read.
     pub fn events(&mut self) -> Option<RtcEvents> {
         self.events.take()
     }
 
-    /// Asks Vox to end the session with `reason`.
+    /// Asks Vox to end the session with `reason`, waits up to five seconds for Vox to end the
+    /// stream, then cancels it.
     ///
-    /// Vox answers with [`RtcEvent::Closed`] and ends the stream. Fails with [`Error::Closed`]
-    /// when the call has already ended.
-    pub async fn close(&self, reason: &str) -> Result<()> {
+    /// Vox answers with [`RtcEvent::Closed`] before it ends the stream. Calling it again is safe.
+    pub async fn close(&self, reason: &str) {
         let close = proto::RtcControlClose {
             reason: reason.to_owned(),
         };
-        self.send(Msg::Close(close)).await
+        self.link
+            .end_with(proto::RtcControlClientMessage {
+                msg: Some(Msg::Close(close)),
+            })
+            .await;
     }
 
     async fn send(&self, message: Msg) -> Result<()> {
-        self.transmit(proto::RtcControlClientMessage { msg: Some(message) })
+        self.link
+            .send(proto::RtcControlClientMessage { msg: Some(message) })
             .await
-    }
-
-    async fn transmit(&self, message: proto::RtcControlClientMessage) -> Result<()> {
-        if self.pending.is_closed() {
-            return Err(Error::Closed);
-        }
-        self.outbound.send(message).await.map_err(|_| Error::Closed)
     }
 }
 
 impl CallCore for RtcCall {
     fn pending(&self) -> &PendingStarts {
-        &self.pending
+        self.link.pending()
     }
 
     async fn send_command(&self, command: Command) -> Result<()> {
-        self.transmit(command.into()).await
+        self.link.send(command.into()).await
     }
 }
 
@@ -248,7 +243,22 @@ impl ConversationCommands for RtcCall {}
 fn ice_server_from(server: proto::RtcIceServer) -> IceServer {
     IceServer {
         urls: server.urls,
-        username: Some(server.username).filter(|name| !name.is_empty()),
-        credential: Some(server.credential).filter(|secret| !secret.is_empty()),
+        username: non_empty(server.username),
+        credential: non_empty(server.credential),
+    }
+}
+
+fn attach_reply(message: proto::RtcControlServerMessage) -> Result<Option<String>> {
+    match message.msg {
+        None => Ok(None),
+        Some(ServerMsg::Attached(attached)) => Ok(Some(attached.provider)),
+        Some(ServerMsg::Error(refusal)) => Err(Error::Rejected {
+            code: ErrorCode::from_wire(&refusal.code),
+            message: refusal.message,
+            recoverable: refusal.recoverable,
+        }),
+        Some(other) => Err(Error::Protocol(format!(
+            "the control stream must open with attached, Vox sent {other:?}"
+        ))),
     }
 }

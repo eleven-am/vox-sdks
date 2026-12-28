@@ -198,8 +198,11 @@ async fn conversation_commands_work_on_the_rtc_call() {
         .await
         .unwrap_err();
     assert!(
-        matches!(timeout, Error::Timeout("response start")),
-        "got {timeout:?}"
+        matches!(
+            &timeout,
+            Error::Timeout { what: "response start", generation_id: Some(id) } if id == "silent-2"
+        ),
+        "input: silent-2; got {timeout:?}, want Timeout carrying generation silent-2"
     );
 }
 
@@ -208,7 +211,7 @@ async fn closing_ends_the_session_and_later_commands_fail_with_closed() {
     let vox = start().await;
     let mut call = attached(&vox).await;
     let mut events = call.events().unwrap();
-    call.close("done").await.unwrap();
+    call.close("done").await;
     let Some(Ok(RtcEvent::Closed { reason })) =
         tokio::time::timeout(PATIENCE, events.next()).await.unwrap()
     else {
@@ -223,5 +226,28 @@ async fn closing_ends_the_session_and_later_commands_fail_with_closed() {
     assert!(
         matches!(error, Error::Closed),
         "input: offer after close; got {error:?}, want Closed"
+    );
+}
+
+#[tokio::test]
+async fn an_attach_answered_with_an_error_is_rejected_with_its_code() {
+    let vox = start().await;
+    let error = open_client(&vox)
+        .attach_rtc("sess-refused")
+        .await
+        .err()
+        .expect("attach should fail");
+    let Error::Rejected {
+        code,
+        message,
+        recoverable,
+    } = &error
+    else {
+        panic!("input: refused session; got {error:?}, want Rejected")
+    };
+    assert_eq!(
+        (code.as_str(), message.as_str(), *recoverable),
+        ("command_failed", "session is full", false),
+        "input: refused session"
     );
 }

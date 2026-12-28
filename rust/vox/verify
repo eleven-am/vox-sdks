@@ -3,6 +3,10 @@ set -eu
 
 cd "$(dirname "$0")"
 
+MAX_LINES=500
+RUSTDOCFLAGS="-D warnings"
+export RUSTDOCFLAGS
+
 run() {
     if command -v heavy >/dev/null 2>&1; then
         HEAVY_PROJECT=vox heavy "$@"
@@ -11,19 +15,32 @@ run() {
     fi
 }
 
+too_long=$(find src tests examples build.rs -name '*.rs' -exec wc -l {} + | awk -v max="$MAX_LINES" '$2 != "total" && $1 > max')
+if [ -n "$too_long" ]; then
+    echo "verify: files over $MAX_LINES lines:" >&2
+    echo "$too_long" >&2
+    exit 1
+fi
+
+cargo fmt --check
+run cargo clippy --all-targets --locked -- -D warnings
+run cargo doc --no-deps --locked
 run cargo build --all-targets --locked
 run cargo test --locked --lib
 run cargo test --locked --test suite
+run cargo test --locked --test shared_files
 
 cat <<'REPORT'
 
-verify: built the crate and every example, ran the unit tests, and ran the
-integration suite against the in-process fake Vox (every RPC, both call kinds
-and the browser relay over a real WebSocket).
+verify: checked file lengths, formatting, lints and documentation, built the crate
+and every example, ran the unit tests, ran the integration suite against the
+in-process fake Vox (every RPC, both call kinds and the browser relay over a real
+WebSocket) and checked that the vendored proto and fixture match the repository's.
 
 Not tested here:
 - live Vox: run examples/live_check with VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET
 - https with the system root certificates
 - browser media: the relay is exercised, but no real WebRTC peer connects
 - real ISIS tokens
+- unused dependencies: no dependency checker is installed
 REPORT

@@ -58,7 +58,7 @@ impl Client {
             .await?
             .into_inner();
         Ok(stream
-            .map(|chunk| chunk.map_err(Error::from).and_then(chunk_from))
+            .map(|chunk| chunk.map_err(Error::from_stream).and_then(chunk_from))
             .boxed())
     }
 
@@ -99,7 +99,7 @@ fn synthesize_request(text: &str, options: SynthesizeOptions) -> proto::Synthesi
 }
 
 const BYTES_PER_FLOAT_SAMPLE: usize = 4;
-const PCM16_SCALE: f32 = 32767.0;
+const PCM16_SCALE: f64 = 32767.0;
 
 fn float32_to_pcm16(audio: &[u8]) -> Result<Vec<u8>> {
     if !audio.len().is_multiple_of(BYTES_PER_FLOAT_SAMPLE) {
@@ -109,13 +109,18 @@ fn float32_to_pcm16(audio: &[u8]) -> Result<Vec<u8>> {
         )));
     }
     let (samples, _) = audio.as_chunks::<BYTES_PER_FLOAT_SAMPLE>();
-    Ok(samples
-        .iter()
-        .flat_map(|bytes| {
-            let sample = f32::from_le_bytes(*bytes);
-            ((sample.clamp(-1.0, 1.0) * PCM16_SCALE).round() as i16).to_le_bytes()
-        })
-        .collect())
+    let mut pcm16 = Vec::with_capacity(samples.len() * 2);
+    for bytes in samples {
+        let sample = f32::from_le_bytes(*bytes);
+        if !sample.is_finite() {
+            return Err(Error::Protocol(format!(
+                "Vox sent a non-finite audio sample {sample}"
+            )));
+        }
+        let scaled = f64::from(sample.clamp(-1.0, 1.0)) * PCM16_SCALE;
+        pcm16.extend_from_slice(&(scaled.round() as i16).to_le_bytes());
+    }
+    Ok(pcm16)
 }
 
 fn chunk_from(chunk: proto::AudioChunk) -> Result<AudioChunk> {
@@ -168,13 +173,33 @@ mod tests {
 
     #[test]
     fn samples_round_half_away_from_zero() {
-        let half = 0.5 / PCM16_SCALE;
-        let pcm = float32_to_pcm16(&floats(&[half, -half, 0.25])).unwrap();
+        let pcm = float32_to_pcm16(&floats(&[0.5, -0.5, 0.25])).unwrap();
         assert_eq!(
             samples(&pcm),
-            [1, -1, 8192],
-            "input [0.5/32767, -0.5/32767, 0.25]"
+            [16384, -16384, 8192],
+            "input [0.5, -0.5, 0.25]"
         );
+    }
+
+    #[test]
+    fn scaling_is_done_in_double_precision() {
+        let pcm = float32_to_pcm16(&floats(&[-0.758_217_1, 0.836_527_6])).unwrap();
+        assert_eq!(
+            samples(&pcm),
+            [-24844, 27410],
+            "input [-0.7582170963287354, 0.8365275859832764]"
+        );
+    }
+
+    #[test]
+    fn non_finite_samples_are_a_protocol_error() {
+        for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let error = float32_to_pcm16(&floats(&[sample])).unwrap_err();
+            assert!(
+                matches!(error, Error::Protocol(_)),
+                "input {sample}: got {error:?}, want Protocol"
+            );
+        }
     }
 
     #[test]

@@ -139,8 +139,8 @@ async fn synthesize_streams_chunks_and_synthesize_all_joins_them() {
         model: Some("kokoro".to_owned()),
         voice: Some("af_heart".to_owned()),
         speed: Some(1.5),
+        language: Some("en".to_owned()),
         params: Some(params),
-        ..Default::default()
     };
     let chunks: Vec<_> = client
         .synthesize("hello", options.clone())
@@ -164,7 +164,7 @@ async fn synthesize_streams_chunks_and_synthesize_all_joins_them() {
     assert!(
         vox.log
             .control()
-            .contains(&"synthesize:hello|kokoro|af_heart|1.5|2".to_owned()),
+            .contains(&"synthesize:hello|kokoro|af_heart|1.5|2|en".to_owned()),
         "input: hello with every option; got Vox log {:?}",
         vox.log.control()
     );

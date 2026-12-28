@@ -3,10 +3,12 @@
 use crate::auth::TokenSource;
 use crate::error::{Error, Result};
 use std::net::IpAddr;
+use std::time::Duration;
 use tonic::Request;
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 
 const LOOPBACK_NAME: &str = "localhost";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Handle to a Vox server; cheap to clone and safe to share across tasks.
 ///
@@ -23,7 +25,7 @@ impl Client {
     /// Builds a client for `endpoint`, such as `https://vox.horus.maix.ovh`.
     ///
     /// `https` endpoints use TLS with the system root certificates; `http` endpoints are
-    /// plaintext. Fails with [`Error::Protocol`] when the endpoint is not a valid `http` or
+    /// plaintext. Fails with [`Error::InvalidArgument`] when the endpoint is not a valid `http` or
     /// `https` URL.
     pub fn new(endpoint: &str, tokens: TokenSource) -> Result<Self> {
         Self::connect_lazily(endpoint, Some(tokens))
@@ -32,11 +34,11 @@ impl Client {
     /// Builds a client for an open Vox on this machine, such as `http://127.0.0.1:9090`.
     ///
     /// No `authorization` metadata is ever sent and no token is invented. Fails with
-    /// [`Error::Protocol`] when the endpoint is invalid or its host is not a loopback address.
+    /// [`Error::InvalidArgument`] when the endpoint is invalid or its host is not a loopback address.
     pub fn loopback(endpoint: &str) -> Result<Self> {
         let host = host_of(endpoint)?;
         if !is_loopback(&host) {
-            return Err(Error::Protocol(format!(
+            return Err(Error::InvalidArgument(format!(
                 "endpoint host {host:?} is not loopback; supply a token source with Client::new"
             )));
         }
@@ -58,21 +60,26 @@ impl Client {
     }
 
     fn connect_lazily(endpoint: &str, tokens: Option<TokenSource>) -> Result<Self> {
-        let target = Endpoint::from_shared(endpoint.to_owned())
-            .map_err(|cause| Error::Protocol(format!("invalid endpoint {endpoint:?}: {cause}")))?;
+        let target = Endpoint::from_shared(endpoint.to_owned()).map_err(|cause| {
+            Error::InvalidArgument(format!("invalid endpoint {endpoint:?}: {cause}"))
+        })?;
         let target = match target.uri().scheme_str() {
             Some("https") => target
                 .tls_config(ClientTlsConfig::new().with_native_roots())
-                .map_err(|cause| Error::Protocol(format!("tls setup failed: {cause}")))?,
+                .map_err(|cause| {
+                    Error::InvalidArgument(format!(
+                        "the system root certificates cannot be loaded: {cause}"
+                    ))
+                })?,
             Some("http") => target,
             _ => {
-                return Err(Error::Protocol(format!(
+                return Err(Error::InvalidArgument(format!(
                     "endpoint {endpoint:?} must start with http:// or https://"
                 )));
             }
         };
         Ok(Self {
-            channel: target.connect_lazy(),
+            channel: target.connect_timeout(CONNECT_TIMEOUT).connect_lazy(),
             tokens,
         })
     }
@@ -81,10 +88,10 @@ impl Client {
 fn host_of(endpoint: &str) -> Result<String> {
     let uri: tonic::codegen::http::Uri = endpoint
         .parse()
-        .map_err(|_| Error::Protocol(format!("invalid endpoint {endpoint:?}")))?;
+        .map_err(|_| Error::InvalidArgument(format!("invalid endpoint {endpoint:?}")))?;
     uri.host()
         .map(|host| host.trim_matches(['[', ']']).to_owned())
-        .ok_or_else(|| Error::Protocol(format!("endpoint {endpoint:?} has no host")))
+        .ok_or_else(|| Error::InvalidArgument(format!("endpoint {endpoint:?} has no host")))
 }
 
 fn is_loopback(host: &str) -> bool {

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 const TOKEN_URL: &str = "https://isis.maix.ovh/oauth2/token";
 const RESOURCE: &str = "https://vox.horus.maix.ovh";
+const DEFAULT_LIFETIME_SECONDS: u64 = 60;
 const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
 
 pub struct Credentials {
@@ -59,7 +60,7 @@ impl Issuer {
             return Ok(value);
         }
         let issued = self.request().await.map_err(std::io::Error::other)?;
-        let lifetime = Duration::from_secs(issued.expires_in.unwrap_or(60));
+        let lifetime = Duration::from_secs(issued.expires_in.unwrap_or(DEFAULT_LIFETIME_SECONDS));
         *self
             .cached
             .lock()
@@ -86,8 +87,8 @@ impl Issuer {
             .http
             .post(TOKEN_URL)
             .basic_auth(
-                &self.credentials.client_id,
-                Some(&self.credentials.client_secret),
+                form_encode(&self.credentials.client_id),
+                Some(form_encode(&self.credentials.client_secret)),
             )
             .form(&[("grant_type", "client_credentials"), ("resource", RESOURCE)])
             .send()
@@ -102,4 +103,18 @@ impl Issuer {
             .await
             .map_err(|error| format!("token response unreadable: {}", error.without_url()))
     }
+}
+
+fn form_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'*' => {
+                encoded.push(char::from(byte));
+            }
+            b' ' => encoded.push('+'),
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
 }

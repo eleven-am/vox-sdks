@@ -2,8 +2,9 @@
 
 Rust SDK for [Vox](https://vox.horus.maix.ovh): transcription, speech synthesis,
 voices, models, PCM conversations and Vox-hosted WebRTC conversations, all over
-gRPC. The contract is `proto/vox.proto` at the repository root; the gRPC code is
-generated from it at build time with a pure-Rust parser, so `protoc` is not needed.
+gRPC. The contract is `proto/vox.proto`, a copy of the repository's shared contract that
+a test keeps identical; the gRPC code is generated from it at build time with a pure-Rust
+parser, so `protoc` is not needed.
 
 The library is `eleven_vox`. It reads no environment variables and depends on no
 ISIS library.
@@ -28,13 +29,20 @@ let client = Client::new("https://vox.horus.maix.ovh", tokens)?;
 machine, `Client::loopback("http://127.0.0.1:9090")?` sends no authorization.
 
 Failures are one `Error` type: `TokenUnavailable(cause)`, `InvalidToken`,
-`Rpc { code, message }`, `Closed`, `Timeout(what)` and `Protocol(detail)`. In-call
-conversation `error` events are `Event::Error` values, not `Err`.
+`Rpc { code, message }`, `Closed`, `Rejected { code, message, recoverable }`,
+`Timeout { what, generation_id }`, `InvalidArgument(detail)` and `Protocol(detail)`.
+`Rejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
+as an unknown voice. `InvalidArgument` is a caller mistake: a malformed endpoint, a
+remote endpoint without a token source, audio over the limit. `Closed` is every end of a
+stream the caller did not ask for. In-call conversation `error` events are
+`Event::Error` values, not `Err`. Messages of a variant this SDK does not know are
+skipped, so a newer Vox never ends a call.
 
 ## Transcription and speech
 
 ```rust
 use eleven_vox::{StreamConfig, SynthesizeOptions, TranscribeOptions};
+use futures_util::StreamExt;
 
 let audio = client.synthesize_all("Hello from Vox.", SynthesizeOptions::default()).await?;
 
@@ -97,7 +105,11 @@ while let Some(event) = events.next().await {
 ```
 
 - The call ends with its stream. Afterwards `events` ends and every command fails with
-  `Error::Closed`. There is no reconnect; open a new call.
+  `Error::Closed`. There is no reconnect; open a new call. `close().await` waits up to
+  five seconds for Vox to end the stream, then cancels it, and is safe to repeat.
+- `events()` buffers up to 4,096 undelivered events. A consumer that falls further behind
+  ends the call and its stream finishes with `Error::Closed`. The response helpers never
+  depend on the stream being read.
 - You are the audio player: obey `AudioSuspend`, `AudioResume` and `AudioClear`.
 - The device must do acoustic echo cancellation before audio is sent to Vox.
 
@@ -108,10 +120,12 @@ The commands below exist on both call kinds through the `ConversationCommands` t
 `start_response_and_wait`, `supersede_response_and_wait` and `speak_text`.
 
 `start_response_and_wait(start, timeout)` resolves on `ResponseCreated` or on an `Error`
-event with the same generation id. It returns `StartOutcome::Accepted` or
-`StartOutcome::Rejected { code, message, recoverable }`, or fails with
-`Timeout("response start")`. A generation id (UUID v4) is generated when none is given
-and is returned in both outcomes.
+event with the same generation id. It returns `StartOutcome::Accepted(accepted)` or
+`StartOutcome::Rejected(rejected)`, where `rejected` carries `generation_id`, `code`,
+`message` and `recoverable`, or fails with `Timeout { what: "response start",
+generation_id }` so the response can still be cancelled. A generation id (UUID v4) is
+generated when none is given and is returned in both outcomes. `speak_text` returns the
+same outcome and sends the text only after Vox accepted the start.
 
 ## WebRTC conversation
 
@@ -122,6 +136,7 @@ reconnect. `ResponseDone` means Vox sent the last packet, not that the device pl
 
 ```rust
 use eleven_vox::{ConversationCommands, RtcEvent, RtcSessionOptions, SessionConfig};
+use futures_util::StreamExt;
 
 let bootstrap = client.create_rtc_session(RtcSessionOptions::default()).await?;
 let mut call = client.attach_rtc(&bootstrap.session_id).await?;
@@ -134,7 +149,7 @@ while let Some(event) = events.next().await {
         send_to_browser(sdp);
     }
 }
-call.close("done").await?;
+call.close("done").await;
 ```
 
 `send_candidate`, `send_candidates_complete` and `send_client_event(name, &json)` cover
@@ -148,38 +163,53 @@ creates the Vox session, attaches over gRPC and relays SDP, ICE and events. The 
 never sees an access token.
 
 ```rust
-use eleven_vox::{Gateway, GatewayOptions, GatewaySession, SessionHook};
+use eleven_vox::{
+    ConversationCommands, ErrorHook, Gateway, GatewayOptions, GatewaySession, SessionConfig,
+    SessionHook,
+};
+use futures_util::StreamExt;
 use std::sync::Arc;
 
 let on_session: SessionHook = Arc::new(|mut session: GatewaySession| {
     Box::pin(async move {
-        authenticate(&session.headers)?;
+        let room = room_from(session.uri.query())?;
+        session.call.configure(SessionConfig::default()).await?;
         tokio::spawn(async move {
-            if session.call.configure(SessionConfig::default()).await.is_err() {
-                return;
-            }
-            while let Some(event) = session.events.recv().await {
-                drive_my_agent(&session.call, event).await;
+            while let Some(Ok(event)) = session.events.next().await {
+                drive_my_agent(&session.call, room, event).await;
             }
         });
         Ok(())
     })
 });
+let on_error: ErrorHook = Arc::new(|error| eprintln!("gateway: {error}"));
 let gateway = Gateway::new(
     client,
-    GatewayOptions { on_session: Some(on_session), ..Default::default() },
+    GatewayOptions {
+        on_session: Some(on_session),
+        on_error: Some(on_error),
+        ..Default::default()
+    },
 );
 let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
 axum::serve(listener, gateway.router()).await?;
 ```
 
-The hook runs once per browser before the browser is told the session is ready; an `Err`
-refuses the browser. Call `gateway.close("shutdown").await` to say goodbye to open
-browsers and wait for their sessions to end.
+The hook runs once per browser, after Vox attached and before the browser is told the
+session is ready. It receives the upgrade request's `uri` and `headers` to identify the
+call, the shared `RtcCall`, and the call's events and failures as an `RtcEvents` stream.
+It must configure the call; without a hook the gateway sends `session_update` with Vox's
+defaults. An `Err` refuses the browser: it receives `gateway.error` and the call and socket
+are closed. A Vox session already exists when the hook runs, so authenticate browsers with
+middleware around `gateway.router()` when unauthenticated sockets must not cost a session.
+`on_error` receives the failures the gateway cannot report to a caller, and `path` changes
+the WebSocket path from `/api/vox/rtc`. The gateway forwards the conversation events the
+browser client reads, never audio. Call `gateway.close("shutdown").await` to say goodbye to
+open browsers and wait for their sessions to end.
 
 ## Live check
 
-`examples/live_check` runs every RPC against the real Vox. It reads
+`examples/live_check` runs nine steps against the real Vox. It reads
 `VOX_LIVE_CLIENT_ID` and `VOX_LIVE_CLIENT_SECRET`, fetches a client-credentials token
 itself, and prints one PASS or FAIL line per step:
 
@@ -192,9 +222,18 @@ Set `VOX_LIVE_ADMIN=1` to also create and delete a cloned voice.
 ## Development
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+./verify
 ```
 
-The tests run against an in-process fake Vox generated from the same proto.
+`verify` checks file lengths, `cargo fmt`, `cargo clippy -D warnings` and `cargo doc`,
+builds every target and runs the tests. The tests run against an in-process fake Vox
+generated from the same proto. `proto/vox.proto` and `fixtures/speech-context-v2.json`
+are copies of the repository's shared files; `tests/shared_files.rs` fails when they
+differ, and the files are copied over with `cp ../../proto/vox.proto proto/` and
+`cp ../../fixtures/speech-context-v2.json fixtures/`.
+
+### Dependency dates
+
+Every third-party crate version in `Cargo.lock` was published at least 14 days before
+the lock was written. `cargo update` can raise versions past that rule; check the lock
+afterwards with `tools/audit-lock-dates.py`, which lists any crate published too recently.

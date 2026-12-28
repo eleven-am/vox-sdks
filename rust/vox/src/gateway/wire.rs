@@ -6,9 +6,9 @@ use serde_json::{Map, Value, json};
 
 pub(super) const KIND_READY: &str = "gateway.ready";
 pub(super) const KIND_ERROR: &str = "gateway.error";
-pub(super) const KIND_ANSWER: &str = "rtc.answer";
-pub(super) const KIND_SIGNALING_ERROR: &str = "rtc.signaling_error";
-pub(super) const KIND_SESSION_CLOSED: &str = "rtc.session.closed";
+const KIND_ANSWER: &str = "rtc.answer";
+const KIND_SIGNALING_ERROR: &str = "rtc.signaling_error";
+const KIND_SESSION_CLOSED: &str = "rtc.session.closed";
 const KIND_ICE_CANDIDATE: &str = "rtc.ice_candidate";
 
 pub(super) struct Frame {
@@ -73,7 +73,13 @@ fn frame(kind: &str, data: Value) -> Translation {
 }
 
 fn conversation_frame(event: &Event) -> Translation {
-    if matches!(event, Event::AudioDelta(_)) {
+    if matches!(
+        event,
+        Event::AudioDelta(_)
+            | Event::TurnPreview { .. }
+            | Event::TurnPreviewRevoked { .. }
+            | Event::TurnEouPredicted(_)
+    ) {
         return Translation::Skip;
     }
     match serde_json::to_value(event) {
@@ -81,13 +87,29 @@ fn conversation_frame(event: &Event) -> Translation {
             let kind = envelope
                 .remove("type")
                 .and_then(|kind| kind.as_str().map(ToOwned::to_owned));
-            let data = envelope.remove("data").unwrap_or(Value::Null);
+            let data = without_nulls(envelope.remove("data").unwrap_or(Value::Null));
             match kind {
-                Some(kind) => Translation::Forward(Frame { kind, data }),
+                Some(kind) if matches!(event, Event::SessionCreated(_)) => {
+                    frame(&kind, json!({"session": data}))
+                }
+                Some(kind) => frame(&kind, data),
                 None => Translation::Malformed("conversation event has no type".to_owned()),
             }
         }
         _ => Translation::Malformed("conversation event is not an object".to_owned()),
+    }
+}
+
+fn without_nulls(value: Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .filter(|(_, field)| !field.is_null())
+                .map(|(key, field)| (key, without_nulls(field)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -167,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_and_browser_events_are_not_forwarded() {
+    fn audio_preview_and_browser_events_are_not_forwarded() {
         let audio = RtcEvent::Conversation(Event::AudioDelta(crate::AudioDelta {
             audio: vec![1],
             sample_rate: 24_000,
@@ -178,7 +200,8 @@ mod tests {
             name: "x".to_owned(),
             json: "{}".to_owned(),
         };
-        for event in [audio, browser] {
+        let preview = RtcEvent::Conversation(Event::TurnPreviewRevoked { preview_id: 1 });
+        for event in [audio, browser, preview] {
             assert!(
                 matches!(translate(&event), Translation::Skip),
                 "input {event:?}: got a frame, want skip"

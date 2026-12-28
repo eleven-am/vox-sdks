@@ -2,7 +2,7 @@
 
 use super::proto::*;
 use super::reaction::{Command, Reaction, react, transcript_for_audio};
-use super::{FakeVox, Log, SESSION_ID};
+use super::{FakeVox, Log, REFUSED_SESSION_ID, SESSION_ID};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -29,8 +29,10 @@ impl conversation_service_server::ConversationService for FakeVox {
         self.log.note("Converse", &request);
         let mut inbound = request.into_inner();
         let (sender, outgoing) = pipe();
+        let log = self.log.clone();
         tokio::spawn(async move {
             while let Some(Ok(message)) = inbound.next().await {
+                log.record_control(format!("converse:{message:?}"));
                 let Some(reaction) = converse_reaction(message) else {
                     continue;
                 };
@@ -95,6 +97,19 @@ pub fn control(
             Some(rtc_control_client_message::Msg::Attach(attach)) => attach,
             _ => return,
         };
+        if attach.session_id == REFUSED_SESSION_ID {
+            let refusal = RtcSignalingError {
+                code: "command_failed".to_owned(),
+                message: "session is full".to_owned(),
+                recoverable: false,
+                ..Default::default()
+            };
+            let message = RtcControlServerMessage {
+                msg: Some(rtc_control_server_message::Msg::Error(refusal)),
+            };
+            drop(sender.send(Ok(message)).await);
+            return;
+        }
         if attach.session_id != SESSION_ID {
             drop(
                 sender
@@ -237,9 +252,11 @@ impl streaming_service_server::StreamingService for FakeVox {
         self.log.note("StreamTranscribe", &request);
         let mut inbound = request.into_inner();
         let (sender, outgoing) = pipe();
+        let log = self.log.clone();
         tokio::spawn(async move {
             let mut heard = 0usize;
             while let Some(Ok(message)) = inbound.next().await {
+                log.record_control(format!("stream:{message:?}"));
                 if is_hangup(&message) {
                     return;
                 }

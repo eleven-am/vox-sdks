@@ -1,17 +1,27 @@
 //! The command and response helpers every call type offers.
 
 use super::command::{Command, ResponseStart, SessionConfig};
-use super::pending::{CallCore, StartOutcome};
-use crate::error::{Error, Result};
+use super::pending::{PendingStarts, StartOutcome};
+use crate::error::Result;
+use std::future::Future;
 use std::time::Duration;
 use uuid::Uuid;
 
 /// How long [`ConversationCommands::speak_text`] waits for Vox to accept a response.
 pub const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// What a call type must provide for the shared conversation commands; not implementable outside this crate.
+pub trait CallCore {
+    /// The call's response-start waiters.
+    fn pending(&self) -> &PendingStarts;
+
+    /// Sends one command, failing with [`crate::Error::Closed`] once the call has ended.
+    fn send_command(&self, command: Command) -> impl Future<Output = Result<()>> + Send;
+}
+
 /// Commands available on both [`crate::Conversation`] and [`crate::RtcCall`].
 ///
-/// Every method fails with [`Error::Closed`] once the call's stream has ended. Vox answers
+/// Every method fails with [`crate::Error::Closed`] once the call's stream has ended. Vox answers
 /// commands with events on the call's event stream; in-call `error` events are events, not
 /// failures of these methods, except where a method says it returns a rejection.
 #[allow(
@@ -28,10 +38,10 @@ pub trait ConversationCommands: CallCore {
     ///
     /// The id is `start.generation_id`, or a new UUID v4 when none was given.
     async fn start_response(&self, start: ResponseStart) -> Result<String> {
-        let start = with_generation(start);
-        let generation = start.generation_id.clone().unwrap_or_default();
-        self.send_command(Command::StartResponse(start)).await?;
-        Ok(generation)
+        let started = assign_generation(start);
+        self.send_command(Command::StartResponse(started.start))
+            .await?;
+        Ok(started.generation_id)
     }
 
     /// Adds `text` to the response of `generation`, or to the active one when `None`.
@@ -63,28 +73,20 @@ pub trait ConversationCommands: CallCore {
     ///
     /// Resolves on `ResponseCreated` ([`StartOutcome::Accepted`]) or on an `Error` event with the
     /// same generation id ([`StartOutcome::Rejected`]). A generation id is generated when none is
-    /// given and is returned in either outcome. Fails with [`Error::Timeout`]`("response start")`
-    /// when neither arrives within `timeout`, and with [`Error::Closed`] if the call ends first.
+    /// given and is returned in either outcome. Fails with [`crate::Error::Timeout`] when neither arrives
+    /// within `timeout`; its `generation_id` names the start, so the caller can still cancel it.
+    /// Fails with [`crate::Error::Closed`] if the call ends first and with [`crate::Error::InvalidArgument`]
+    /// when the same generation id is already waiting.
     async fn start_response_and_wait(
         &self,
         start: ResponseStart,
         timeout: Duration,
     ) -> Result<StartOutcome> {
-        let start = with_generation(start);
-        let generation = start.generation_id.clone().unwrap_or_default();
-        let waiter = self.pending().register(&generation)?;
-        if let Err(failure) = self.send_command(Command::StartResponse(start)).await {
-            self.pending().forget(&generation);
-            return Err(failure);
-        }
-        match tokio::time::timeout(timeout, waiter).await {
-            Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(_)) => Err(Error::Closed),
-            Err(_) => {
-                self.pending().forget(&generation);
-                Err(Error::Timeout("response start"))
-            }
-        }
+        let started = assign_generation(start);
+        let mut registration = self.pending().register(&started.generation_id)?;
+        self.send_command(Command::StartResponse(started.start))
+            .await?;
+        registration.outcome(timeout).await
     }
 
     /// Like [`ConversationCommands::start_response_and_wait`], replacing the response of `old_generation`.
@@ -119,13 +121,22 @@ pub trait ConversationCommands: CallCore {
     }
 }
 
-fn with_generation(start: ResponseStart) -> ResponseStart {
-    ResponseStart {
-        generation_id: Some(
-            start
-                .generation_id
-                .unwrap_or_else(|| Uuid::new_v4().to_string()),
-        ),
-        ..start
+struct Started {
+    generation_id: String,
+    start: ResponseStart,
+}
+
+fn assign_generation(start: ResponseStart) -> Started {
+    let generation_id = start
+        .generation_id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    Started {
+        start: ResponseStart {
+            generation_id: Some(generation_id.clone()),
+            ..start
+        },
+        generation_id,
     }
 }

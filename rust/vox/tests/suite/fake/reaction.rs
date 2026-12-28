@@ -7,6 +7,7 @@ pub const BAD_MODEL: &str = "bad-model";
 pub const REJECT_PREFIX: &str = "reject-";
 pub const SILENT_PREFIX: &str = "silent-";
 pub const END_STREAM: &str = "end-stream";
+pub const UNKNOWN_VARIANT_VOICE: &str = "unknown-variant";
 
 pub enum Command {
     SessionUpdate(proto::ConversationSessionUpdate),
@@ -34,6 +35,13 @@ fn reply(msg: Msg) -> Reaction {
 
 pub fn react(command: Command) -> Reaction {
     match command {
+        Command::SessionUpdate(update) if update.voice == UNKNOWN_VARIANT_VOICE => Reaction {
+            messages: vec![
+                proto::ConverseServerMessage { msg: None },
+                message(session_update(update)),
+            ],
+            end: false,
+        },
         Command::SessionUpdate(update) => reply(session_update(update)),
         Command::Start(start) => start_response(start),
         Command::Delta(delta) => reply(Msg::AudioDelta(proto::ConversationAudioDelta {

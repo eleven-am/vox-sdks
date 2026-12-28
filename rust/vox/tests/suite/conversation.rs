@@ -49,12 +49,18 @@ async fn a_refused_configuration_fails_the_open_with_the_reason() {
         .await
         .err()
         .expect("open should fail");
-    let Error::Protocol(detail) = &error else {
-        panic!("input: bad model; got {error:?}, want Protocol")
+    let Error::Rejected {
+        code,
+        message,
+        recoverable,
+    } = &error
+    else {
+        panic!("input: bad model; got {error:?}, want Rejected")
     };
-    assert!(
-        detail.contains("command_invalid") && detail.contains("unknown model"),
-        "got detail {detail:?}"
+    assert_eq!(
+        (code, message.contains("unknown model"), *recoverable),
+        (&ErrorCode::CommandInvalid, true, true),
+        "input: bad model; got message {message:?}"
     );
 }
 
@@ -153,8 +159,11 @@ async fn start_response_and_wait_times_out_when_vox_stays_silent() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, Error::Timeout("response start")),
-        "input: silent-1; got {error:?}, want Timeout(\"response start\")"
+        matches!(
+            &error,
+            Error::Timeout { what: "response start", generation_id: Some(id) } if id == "silent-1"
+        ),
+        "input: silent-1; got {error:?}, want Timeout carrying generation silent-1"
     );
 }
 
@@ -162,6 +171,8 @@ async fn start_response_and_wait_times_out_when_vox_stays_silent() {
 async fn supersede_sets_the_old_generation_on_the_wire() {
     let vox = start().await;
     let call = opened(&vox).await;
+    let mut call = call;
+    let mut events = call.events().unwrap();
     let outcome = call
         .supersede_response_and_wait("gen-1", start_with("gen-2"), PATIENCE)
         .await
@@ -170,6 +181,14 @@ async fn supersede_sets_the_old_generation_on_the_wire() {
         panic!("got {outcome:?}, want Accepted")
     };
     assert_eq!(accepted.generation_id, "gen-2");
+    let Some(Ok(Event::ResponseCreated(created))) = events.next().await else {
+        panic!("input: supersede gen-1 by gen-2; want ResponseCreated")
+    };
+    assert_eq!(
+        created.supersedes_generation_id.as_deref(),
+        Some("gen-1"),
+        "input: supersede gen-1 by gen-2; got {created:?}"
+    );
 }
 
 #[tokio::test]
@@ -225,7 +244,8 @@ async fn speak_text_starts_sends_one_delta_and_commits() {
 #[tokio::test]
 async fn speak_text_does_not_send_text_after_a_rejection() {
     let vox = start().await;
-    let call = opened(&vox).await;
+    let mut call = opened(&vox).await;
+    let mut events = call.events().unwrap();
     let outcome = call
         .speak_text("ignored", start_with("reject-9"))
         .await
@@ -233,6 +253,77 @@ async fn speak_text_does_not_send_text_after_a_rejection() {
     assert!(
         matches!(outcome, StartOutcome::Rejected(_)),
         "input: reject-9; got {outcome:?}, want Rejected"
+    );
+    call.start_response_and_wait(start_with("gen-after"), PATIENCE)
+        .await
+        .unwrap();
+    let mut kinds = Vec::new();
+    while kinds.len() < 2 {
+        let event = tokio::time::timeout(PATIENCE, events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        kinds.push(match event {
+            Event::Error(_) => "error",
+            Event::ResponseCreated(_) => "created",
+            Event::AudioDelta(_) => "audio",
+            other => panic!("unexpected event {other:?}"),
+        });
+    }
+    assert_eq!(
+        kinds,
+        ["error", "created"],
+        "input: speak_text rejected, then a start; got {kinds:?}, want no audio in between"
+    );
+}
+
+#[tokio::test]
+async fn messages_of_an_unknown_variant_are_skipped() {
+    let vox = start().await;
+    let config = SessionConfig {
+        voice: Some("unknown-variant".to_owned()),
+        ..Default::default()
+    };
+    let call = open_client(&vox).converse(config).await.unwrap();
+    assert_eq!(
+        call.session().voice,
+        "unknown-variant",
+        "input: an empty message before session_created; want it skipped"
+    );
+}
+
+#[tokio::test]
+async fn a_consumer_that_falls_too_far_behind_ends_the_call_with_closed() {
+    const OVERFLOW: usize = 5_000;
+    let vox = start().await;
+    let mut call = opened(&vox).await;
+    call.start_response_and_wait(start_with("gen-flood"), PATIENCE)
+        .await
+        .unwrap();
+    for _ in 0..OVERFLOW {
+        if call.append_text("x", Some("gen-flood")).await.is_err() {
+            break;
+        }
+    }
+    let mut events = call.events().unwrap();
+    let mut delivered = 0usize;
+    let last = loop {
+        match tokio::time::timeout(PATIENCE, events.next()).await.unwrap() {
+            Some(Ok(_)) => delivered += 1,
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(last, Some(Err(Error::Closed))) && delivered == 4096,
+        "input: {OVERFLOW} unread events; got {delivered} events then {last:?}, want 4096 then Closed"
+    );
+    assert!(
+        matches!(
+            call.append_text("late", None).await.unwrap_err(),
+            Error::Closed
+        ),
+        "input: command after the stall; want Closed"
     );
 }
 
@@ -268,11 +359,9 @@ async fn when_the_stream_ends_events_end_and_commands_return_closed() {
 }
 
 #[tokio::test]
-async fn close_half_closes_and_drains() {
+async fn close_is_bounded_and_safe_to_repeat() {
     let vox = start().await;
     let call = opened(&vox).await;
-    tokio::time::timeout(PATIENCE, call.close())
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(PATIENCE, call.close()).await.unwrap();
+    tokio::time::timeout(PATIENCE, call.close()).await.unwrap();
 }

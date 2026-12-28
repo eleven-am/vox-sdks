@@ -1,4 +1,6 @@
 //! Conversion of Vox's `ConverseServerMessage` into typed [`Event`] values.
+//!
+//! A message whose variant this SDK does not know decodes to `None` and is skipped.
 
 use super::codes::{ErrorCode, TurnState};
 use super::command::ResponseOutput;
@@ -6,20 +8,18 @@ use super::event::{
     AudioDelta, ErrorEvent, Event, Interruption, PlaybackCandidate, ResponseCreated,
     SessionCreated, TranscriptDone, TurnEouPredicted,
 };
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::json::from_struct;
 use crate::proto;
 use crate::proto::converse_server_message::Msg;
 use crate::speech_context::SpeechContext;
 use crate::transcription::word_from;
 
-pub(crate) fn event_from(message: proto::ConverseServerMessage) -> Result<Event> {
+pub(crate) fn event_from(message: proto::ConverseServerMessage) -> Result<Option<Event>> {
     let Some(msg) = message.msg else {
-        return Err(Error::Protocol(
-            "Vox sent an empty conversation message".to_owned(),
-        ));
+        return Ok(None);
     };
-    Ok(match msg {
+    Ok(Some(match msg {
         Msg::SessionCreated(created) => Event::SessionCreated(session_created(created)),
         Msg::SpeechStarted(started) => Event::SpeechStarted {
             timestamp_ms: started.timestamp_ms,
@@ -47,7 +47,7 @@ pub(crate) fn event_from(message: proto::ConverseServerMessage) -> Result<Event>
         Msg::ResponseSpokenText(spoken) => response_spoken_text(spoken),
         Msg::ResponseDone(done) => response_done(done),
         Msg::Error(error) => Event::Error(error_event(error)),
-    })
+    }))
 }
 
 fn transcript_delta(delta: proto::ConversationTranscriptDelta) -> Event {
@@ -229,6 +229,6 @@ fn error_event(error: proto::ConversationError) -> ErrorEvent {
     }
 }
 
-fn non_empty(text: String) -> Option<String> {
+pub(crate) fn non_empty(text: String) -> Option<String> {
     Some(text).filter(|value| !value.is_empty())
 }

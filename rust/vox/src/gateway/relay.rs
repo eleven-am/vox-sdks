@@ -1,86 +1,121 @@
 //! One browser connection: session setup, the message loop and teardown.
 
-use super::GatewayState;
-use super::browser::{Browser, CLOSE_GOING_AWAY, CLOSE_NORMAL};
-use super::protocol::{
-    BrowserCandidate, BrowserCommand, BrowserOffer, Envelope, Rejection, parse_envelope,
-};
-use super::setup::{ActiveGuard, attach, end_call, run_hook};
+use super::browser::{Browser, CLOSE_GOING_AWAY, CLOSE_INTERNAL_ERROR, CLOSE_NORMAL};
+use super::protocol::{BrowserCommand, BrowserOffer, Envelope, Rejection, parse_envelope};
+use super::setup::{Attached, Tee, attach, configure};
 use super::wire::{self, Translation};
-use crate::error::Error;
+use super::{ActiveGuard, GatewayState, UpgradeRequest};
+use crate::error::{Error, Result};
 use crate::rtc::{RtcCall, RtcEvents};
 use crate::rtc_event::{IceCandidate, RtcEvent};
 use axum::extract::ws::{Message, WebSocket};
-use axum::http::HeaderMap;
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
+use tokio::sync::watch::error::RecvError;
 
 const REASON_BROWSER_GONE: &str = "browser_disconnected";
 const REASON_HOOK_FAILED: &str = "session_hook_failed";
 const REASON_READY_FAILED: &str = "gateway_ready_failed";
+const REASON_VOX_ENDED: &str = "vox_stream_ended";
 
 enum Flow {
     Continue,
     Stop,
 }
 
-pub(super) async fn serve(socket: WebSocket, headers: HeaderMap, state: Arc<GatewayState>) {
-    let _active = ActiveGuard::enter(&state);
+pub(super) async fn serve(
+    socket: WebSocket,
+    request: UpgradeRequest,
+    state: Arc<GatewayState>,
+    _active: ActiveGuard,
+) {
     let (sender, receiver) = socket.split();
     let mut browser = Browser::new(sender);
-    let shutdown = state.shutdown.subscribe();
+    let mut shutdown = state.shutdown.subscribe();
+    let Some(attached) = start_session(&state, &mut browser, &shutdown).await else {
+        return;
+    };
+    let Attached {
+        bootstrap,
+        call,
+        events,
+    } = attached;
+    let admitted = tokio::select! {
+        admitted = configure(&state, request, &call) => admitted,
+        reason = shutdown_reason(&mut shutdown) => {
+            browser.close(CLOSE_GOING_AWAY, &reason).await;
+            call.close(&reason).await;
+            return;
+        }
+    };
+    let tee = match admitted {
+        Ok(tee) => tee,
+        Err(failure) => {
+            browser.refuse(&failure.to_string()).await;
+            call.close(REASON_HOOK_FAILED).await;
+            return;
+        }
+    };
+    let ready = wire::ready_data(&bootstrap);
+    if browser.send(None, wire::KIND_READY, ready).await.is_err() {
+        call.close(REASON_READY_FAILED).await;
+        return;
+    }
+    let relay = Relay {
+        state,
+        call,
+        browser,
+        tee,
+        pending_offer: None,
+        generated_offer: false,
+        reason: REASON_BROWSER_GONE.to_owned(),
+    };
+    relay.run(receiver, events, shutdown).await;
+}
+
+async fn start_session(
+    state: &GatewayState,
+    browser: &mut Browser,
+    shutdown: &watch::Receiver<Option<String>>,
+) -> Option<Attached> {
     let pending_shutdown = shutdown.borrow().clone();
     if let Some(reason) = pending_shutdown {
         browser.close(CLOSE_GOING_AWAY, &reason).await;
-        return;
+        return None;
     }
-    let (attached, events) = match attach(&state).await {
-        Ok(opened) => opened,
+    match attach(state).await {
+        Ok(attached) => Some(attached),
         Err(error) => {
             state.report(&error);
             browser
                 .refuse("RTC gateway could not start a session")
                 .await;
-            return;
+            None
         }
-    };
-    let tee = match run_hook(&state, headers, &attached.call).await {
-        Ok(tee) => tee,
-        Err(message) => {
-            browser.refuse(&message).await;
-            end_call(&state, &attached.call, REASON_HOOK_FAILED).await;
-            return;
-        }
-    };
-    let ready = wire::ready_data(&attached.bootstrap);
-    if browser.send(None, wire::KIND_READY, ready).await.is_err() {
-        end_call(&state, &attached.call, REASON_READY_FAILED).await;
-        return;
     }
-    let relay = Relay {
-        state,
-        call: attached.call,
-        browser,
-        tee,
-        pending_offer: None,
-        generated_offer: false,
-        close_requested: false,
-        reason: REASON_BROWSER_GONE.to_owned(),
-    };
-    relay.run(receiver, events, shutdown).await;
+}
+
+async fn shutdown_reason(shutdown: &mut watch::Receiver<Option<String>>) -> String {
+    let reason = shutdown
+        .wait_for(Option::is_some)
+        .await
+        .map(|reason| reason.clone().unwrap_or_default());
+    match reason {
+        Ok(reason) => reason,
+        Err(_) => std::future::pending().await,
+    }
 }
 
 struct Relay {
     state: Arc<GatewayState>,
     call: Arc<RtcCall>,
     browser: Browser,
-    tee: Option<mpsc::UnboundedSender<RtcEvent>>,
+    tee: Option<Tee>,
     pending_offer: Option<String>,
     generated_offer: bool,
-    close_requested: bool,
     reason: String,
 }
 
@@ -93,7 +128,7 @@ impl Relay {
     ) {
         loop {
             let flow = tokio::select! {
-                changed = shutdown.changed() => self.on_shutdown(changed.is_ok(), &shutdown).await,
+                changed = shutdown.changed() => self.on_shutdown(changed, &shutdown).await,
                 message = receiver.next() => self.on_browser(message).await,
                 event = events.next() => self.on_vox(event).await,
             };
@@ -101,25 +136,30 @@ impl Relay {
                 break;
             }
         }
-        if !self.close_requested {
-            end_call(&self.state, &self.call, &self.reason).await;
-        }
+        self.call.close(&self.reason).await;
     }
 
     async fn on_shutdown(
         &mut self,
-        changed: bool,
+        changed: std::result::Result<(), RecvError>,
         shutdown: &watch::Receiver<Option<String>>,
     ) -> Flow {
-        let Some(reason) = shutdown.borrow().clone().filter(|_| changed) else {
-            return Flow::Continue;
+        let reason = match changed {
+            Ok(()) => shutdown.borrow().clone(),
+            Err(_) => None,
+        };
+        let Some(reason) = reason else {
+            return Flow::Stop;
         };
         self.browser.close(CLOSE_GOING_AWAY, &reason).await;
         self.reason = reason;
         Flow::Stop
     }
 
-    async fn on_browser(&mut self, message: Option<Result<Message, axum::Error>>) -> Flow {
+    async fn on_browser(
+        &mut self,
+        message: Option<std::result::Result<Message, axum::Error>>,
+    ) -> Flow {
         match message {
             Some(Ok(Message::Text(text))) => self.on_text(text.as_str()).await,
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => Flow::Continue,
@@ -147,7 +187,7 @@ impl Relay {
         }
     }
 
-    async fn execute(&mut self, envelope: &Envelope) -> Result<(), Rejection> {
+    async fn execute(&mut self, envelope: &Envelope) -> std::result::Result<(), Rejection> {
         match envelope.command()? {
             BrowserCommand::Offer(offer) => self.offer(envelope.id.clone(), offer).await,
             BrowserCommand::Candidate {
@@ -155,13 +195,17 @@ impl Relay {
                 generation,
             } => self.candidate(candidate, generation).await,
             BrowserCommand::Close { reason } => {
-                self.close_requested = true;
-                self.call.close(&reason).await.map_err(rejection_from)
+                self.call.close(&reason).await;
+                Ok(())
             }
         }
     }
 
-    async fn offer(&mut self, id: String, offer: BrowserOffer) -> Result<(), Rejection> {
+    async fn offer(
+        &mut self,
+        id: String,
+        offer: BrowserOffer,
+    ) -> std::result::Result<(), Rejection> {
         if self.pending_offer.is_some() {
             return Err(Rejection::plain("An RTC offer is already pending"));
         }
@@ -176,9 +220,9 @@ impl Relay {
 
     async fn candidate(
         &self,
-        candidate: Option<BrowserCandidate>,
+        candidate: Option<IceCandidate>,
         generation: Option<u64>,
-    ) -> Result<(), Rejection> {
+    ) -> std::result::Result<(), Rejection> {
         if self.generated_offer && generation.is_none() {
             return Err(Rejection::invalid(
                 "rtc.ice_candidate requires generation for a generated RTC negotiation",
@@ -191,69 +235,67 @@ impl Relay {
                 .await
                 .map_err(rejection_from);
         };
-        let candidate = IceCandidate {
-            candidate: candidate.candidate,
-            sdp_mid: candidate.sdp_mid,
-            sdp_m_line_index: candidate.sdp_m_line_index,
-            username_fragment: candidate.username_fragment,
-            generation,
-        };
         self.call
-            .send_candidate(candidate)
+            .send_candidate(IceCandidate {
+                generation,
+                ..candidate
+            })
             .await
             .map_err(rejection_from)
     }
 
-    async fn on_vox(&mut self, item: Option<Result<RtcEvent, Error>>) -> Flow {
+    async fn on_vox(&mut self, item: Option<Result<RtcEvent>>) -> Flow {
         let Some(item) = item else {
+            self.browser
+                .close(CLOSE_INTERNAL_ERROR, REASON_VOX_ENDED)
+                .await;
             return Flow::Stop;
         };
-        let event = match item {
-            Ok(event) => event,
+        if let Some(tee) = &self.tee
+            && tee.try_send(item.clone()).is_err()
+        {
+            self.tee = None;
+        }
+        match item {
+            Ok(event) => self.relay_event(event).await,
             Err(error) => {
                 self.state.report(&error);
-                return self.reply_malformed(&error.to_string()).await;
+                self.browser
+                    .close(CLOSE_INTERNAL_ERROR, &error.to_string())
+                    .await;
+                Flow::Stop
             }
-        };
-        if let Some(tee) = &self.tee {
-            drop(tee.send(event.clone()));
-        }
-        match wire::translate(&event) {
-            Translation::Forward(frame) => self.forward(frame).await,
-            Translation::Skip => Flow::Continue,
-            Translation::Malformed(detail) => self.reply_malformed(&detail).await,
         }
     }
 
-    async fn forward(&mut self, frame: wire::Frame) -> Flow {
-        let correlated =
-            frame.kind == wire::KIND_ANSWER || frame.kind == wire::KIND_SIGNALING_ERROR;
-        let id = if correlated {
-            self.pending_offer.take()
-        } else {
-            None
+    async fn relay_event(&mut self, event: RtcEvent) -> Flow {
+        let correlated = match &event {
+            RtcEvent::Answer { .. } | RtcEvent::SignalingError(_) => self.pending_offer.take(),
+            _ => None,
         };
-        let ended = frame.kind == wire::KIND_SESSION_CLOSED;
-        let reason = frame
-            .data
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
+        let ended = match &event {
+            RtcEvent::Closed { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        let frame = match wire::translate(&event) {
+            Translation::Forward(frame) => frame,
+            Translation::Skip => return Flow::Continue,
+            Translation::Malformed(detail) => return self.reply_malformed(&detail).await,
+        };
         if self
             .browser
-            .send(id.as_deref(), &frame.kind, frame.data)
+            .send(correlated.as_deref(), &frame.kind, frame.data)
             .await
             .is_err()
         {
             return Flow::Stop;
         }
-        if ended {
-            self.close_requested = true;
-            self.reason = reason.unwrap_or_else(|| "session_closed".to_owned());
-            self.browser.close(CLOSE_NORMAL, &self.reason).await;
-            return Flow::Stop;
-        }
-        Flow::Continue
+        let Some(reason) = ended else {
+            return Flow::Continue;
+        };
+        self.browser.close(CLOSE_NORMAL, &reason).await;
+        self.reason = reason;
+        Flow::Stop
     }
 
     async fn reply_rejection(&mut self, id: Option<&str>, rejection: &Rejection) -> Flow {

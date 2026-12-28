@@ -3,26 +3,21 @@
 use crate::client::Client;
 use crate::conversation::pump::{self, EventStream, Pump};
 use crate::conversation::{
-    CallCore, Command, ConversationCommands, Event, PendingStarts, SessionConfig, SessionCreated,
-    event_from,
+    CallCore, Command, ConversationCommands, ErrorEvent, Event, Link, PendingStarts, SessionConfig,
+    SessionCreated, event_from,
 };
 use crate::error::{Error, Result};
+use crate::opening::{Opened, Opening};
 use crate::proto;
 use crate::proto::conversation_service_client::ConversationServiceClient;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
-use tokio_stream::wrappers::ReceiverStream;
 
 /// How long [`Client::converse`] waits for `SessionCreated`.
 pub const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-const OUTBOUND_BACKLOG: usize = 64;
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// The ordered stream of a call's events; it ends when Vox ends the call.
-pub type Events = EventStream<Event>;
+pub type ConversationEvents = EventStream<Event>;
 
 /// A PCM conversation with Vox over one gRPC stream.
 ///
@@ -34,10 +29,8 @@ pub type Events = EventStream<Event>;
 /// must also do acoustic echo cancellation before sending microphone audio, or Vox hears its own
 /// voice. The commands of [`ConversationCommands`] are available on this type.
 pub struct Conversation {
-    outbound: mpsc::Sender<proto::ConverseClientMessage>,
-    pending: Arc<PendingStarts>,
-    events: Option<Events>,
-    reader: JoinHandle<()>,
+    link: Link<proto::ConverseClientMessage>,
+    events: Option<ConversationEvents>,
     session: SessionCreated,
 }
 
@@ -49,37 +42,41 @@ impl Client {
         self.converse_within(config, DEFAULT_SESSION_TIMEOUT).await
     }
 
-    /// Opens a PCM call, waiting up to `timeout` for `SessionCreated`.
+    /// Opens a PCM call, waiting up to `timeout` for `SessionCreated`, connecting included.
     ///
-    /// Fails with [`Error::Timeout`]`("session created")` when it does not arrive in time,
-    /// [`Error::Protocol`] when the first event is anything else (including an `Error` event for a
-    /// refused configuration, whose code and message the detail repeats), [`Error::Closed`] when
-    /// Vox ends the stream first, and the token and RPC errors of any call.
+    /// Fails with [`Error::Rejected`] when Vox answers the configuration with an `error` event (an
+    /// unknown model or voice, for instance), [`Error::Timeout`] when `SessionCreated` does not
+    /// arrive in time, [`Error::Protocol`] when the first event is anything else,
+    /// [`Error::Closed`] when Vox ends the stream first, and the token and RPC errors of any call.
+    /// Messages of a variant this SDK does not know are skipped.
     pub async fn converse_within(
         &self,
         config: SessionConfig,
         timeout: Duration,
     ) -> Result<Conversation> {
-        let (outbound, backlog) = mpsc::channel(OUTBOUND_BACKLOG);
-        let first = proto::ConverseClientMessage::from(Command::Configure(config));
-        outbound.send(first).await.map_err(|_| Error::Closed)?;
-        let request = self.request(ReceiverStream::new(backlog)).await?;
-        let mut stream = ConversationServiceClient::new(self.channel())
-            .converse(request)
-            .await?
-            .into_inner();
-        let created = tokio::time::timeout(timeout, stream.message())
-            .await
-            .map_err(|_| Error::Timeout("session created"))??
-            .ok_or(Error::Closed)?;
-        let session = expect_session_created(event_from(created)?)?;
+        let opening = Opening {
+            first_message: proto::ConverseClientMessage::from(Command::Configure(config)),
+            decode_first: event_from,
+            within: timeout,
+            step: "session created",
+        };
+        let Opened {
+            outbound,
+            stream,
+            first,
+        } = self
+            .open_stream(opening, |channel, request| async move {
+                ConversationServiceClient::new(channel)
+                    .converse(request)
+                    .await
+            })
+            .await?;
+        let session = expect_session_created(first)?;
         let pending = Arc::new(PendingStarts::default());
         let Pump { events, task } = pump::spawn(stream, event_from, pending.clone());
         Ok(Conversation {
-            outbound,
-            pending,
+            link: Link::new(outbound, task, pending),
             events: Some(events),
-            reader: task,
             session,
         })
     }
@@ -99,49 +96,40 @@ impl Conversation {
             pcm16,
             sample_rate: sample_rate.unwrap_or_default(),
         };
-        self.send(proto::ConverseClientMessage {
-            msg: Some(proto::converse_client_message::Msg::AudioAppend(append)),
-        })
-        .await
+        self.link
+            .send(proto::ConverseClientMessage {
+                msg: Some(proto::converse_client_message::Msg::AudioAppend(append)),
+            })
+            .await
     }
 
     /// Takes the single ordered event stream; returns `None` if it was already taken.
     ///
-    /// Events are queued without limit from the moment the call opens, so none are lost before
-    /// this is called. Stream items fail with [`Error::Rpc`] if the transport breaks and with
-    /// [`Error::Protocol`] for a message the contract forbids; the stream continues after the
-    /// latter.
-    pub fn events(&mut self) -> Option<Events> {
+    /// Up to 4,096 undelivered events are buffered from the moment the call opens, so none are
+    /// lost before this is called. If the caller falls further behind, the call ends and the
+    /// stream finishes with [`Error::Closed`]. Items fail with [`Error::Closed`] if the transport
+    /// breaks, with [`Error::Rpc`] for a status Vox sent, and with [`Error::Protocol`] for a
+    /// known message whose payload is malformed, which also ends the call. Messages of a variant
+    /// this SDK does not know are skipped. The response helpers never depend on this stream being read.
+    pub fn events(&mut self) -> Option<ConversationEvents> {
         self.events.take()
     }
 
-    /// Half-closes the call and waits for Vox to finish and end the stream.
+    /// Half-closes the call, waits up to five seconds for Vox to end the stream, then cancels it.
     ///
-    /// Events not yet read stay readable from a stream taken earlier. Fails with
-    /// [`Error::Timeout`]`("conversation close")` if Vox does not end the stream in time.
-    pub async fn close(self) -> Result<()> {
-        drop(self.outbound);
-        tokio::time::timeout(CLOSE_TIMEOUT, self.reader)
-            .await
-            .map_err(|_| Error::Timeout("conversation close"))?
-            .map_err(|_| Error::Closed)
-    }
-
-    async fn send(&self, message: proto::ConverseClientMessage) -> Result<()> {
-        if self.pending.is_closed() {
-            return Err(Error::Closed);
-        }
-        self.outbound.send(message).await.map_err(|_| Error::Closed)
+    /// Events already received stay readable from a stream taken earlier. Calling it again is safe.
+    pub async fn close(&self) {
+        self.link.end().await;
     }
 }
 
 impl CallCore for Conversation {
     fn pending(&self) -> &PendingStarts {
-        &self.pending
+        self.link.pending()
     }
 
     async fn send_command(&self, command: Command) -> Result<()> {
-        self.send(command.into()).await
+        self.link.send(command.into()).await
     }
 }
 
@@ -150,11 +138,16 @@ impl ConversationCommands for Conversation {}
 fn expect_session_created(first: Event) -> Result<SessionCreated> {
     match first {
         Event::SessionCreated(created) => Ok(created),
-        Event::Error(error) => Err(Error::Protocol(format!(
-            "Vox refused the session configuration with {}: {}",
-            error.code.as_str(),
-            error.message
-        ))),
+        Event::Error(ErrorEvent {
+            code,
+            message,
+            recoverable,
+            ..
+        }) => Err(Error::Rejected {
+            code,
+            message,
+            recoverable,
+        }),
         other => Err(Error::Protocol(format!(
             "the call must open with session_created, Vox sent {other:?}"
         ))),

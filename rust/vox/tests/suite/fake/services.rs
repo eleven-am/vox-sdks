@@ -179,8 +179,8 @@ impl synthesis_service_server::SynthesisService for FakeVox {
         }
         let params = call.params.map(|params| params.fields.len()).unwrap_or(0);
         let tag = format!(
-            "{}|{}|{}|{}|{}",
-            call.input, call.model, call.voice, call.speed, params
+            "{}|{}|{}|{}|{}|{}",
+            call.input, call.model, call.voice, call.speed, params, call.language
         );
         self.log.record_control(format!("synthesize:{tag}"));
         let chunks = vec![
