@@ -49,18 +49,73 @@ func TestBadSpeechContextIsOmitted(t *testing.T) {
 }
 
 func TestSpeechContextIgnoresUnknownNaN(t *testing.T) {
-	data, err := os.ReadFile("../../fixtures/speech-context-v2.json")
-	must(t, err)
-	var context structpb.Struct
-	must(t, protojson.Unmarshal(data, &context))
-	want := speechContext(&context)
+	context := contextFixture(t)
+	want := speechContext(context)
 	span := context.Fields["sounds"].GetListValue().Values[0].GetStructValue()
-	for name, object := range map[string]*structpb.Struct{"root": &context, "sound": span} {
+	for name, object := range map[string]*structpb.Struct{"root": context, "sound": span} {
 		object.Fields["future"] = structpb.NewNumberValue(math.NaN())
-		got := speechContext(&context)
+		got := speechContext(context)
 		if want == nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("NaN in unknown %s field: got %+v, want %+v", name, got, want)
 		}
 		delete(object.Fields, "future")
+	}
+}
+
+func contextFixture(t *testing.T) *structpb.Struct {
+	t.Helper()
+	data, err := os.ReadFile("../../fixtures/speech-context-v2.json")
+	must(t, err)
+	var sc structpb.Struct
+	must(t, protojson.Unmarshal(data, &sc))
+	return &sc
+}
+
+func TestSpeakerScoresAreIgnored(t *testing.T) {
+	for _, track := range []string{"emotions", "vocal"} {
+		sc := contextFixture(t)
+		want := speechContext(sc)
+		span := sc.Fields[track].GetListValue().Values[0].GetStructValue()
+		for _, score := range []*structpb.Value{{}, structpb.NewNumberValue(math.NaN()), structpb.NewNumberValue(math.Inf(1))} {
+			span.Fields["score"] = score
+			if got := speechContext(sc); want == nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s score %v: got %+v, want %+v", track, score, got, want)
+			}
+		}
+	}
+}
+
+func TestUnaryTranscriptSurvivesInvalidSoundScore(t *testing.T) {
+	for _, score := range []*structpb.Value{{}, structpb.NewNumberValue(math.NaN()), structpb.NewNumberValue(math.Inf(1)), structpb.NewNumberValue(math.Inf(-1))} {
+		sc := contextFixture(t)
+		sc.Fields["sounds"].GetListValue().Values[0].GetStructValue().Fields["score"] = score
+		client := scenario{unaryContext: sc}.client(t)
+		got, err := client.Transcribe(t.Context(), []byte("heard"), TranscribeOptions{SpeechContext: true})
+		must(t, err)
+		if got.Text != "heard" || got.SpeechContext != nil {
+			t.Errorf("sound score %v: got %+v, want heard with nil context", score, got)
+		}
+	}
+}
+
+func TestUnaryTranscriptIncludesValidSoundScores(t *testing.T) {
+	sc := contextFixture(t)
+	for i, span := range sc.Fields["sounds"].GetListValue().Values {
+		span.GetStructValue().Fields["score"] = structpb.NewNumberValue(float64(i))
+	}
+	client := scenario{unaryContext: sc}.client(t)
+	got, err := client.Transcribe(t.Context(), []byte("heard"), TranscribeOptions{SpeechContext: true})
+	must(t, err)
+	if got.SpeechContext == nil || len(got.SpeechContext.Sounds) != 2 {
+		t.Fatalf("scores 0 and 1: got %+v, want two sounds", got.SpeechContext)
+	}
+	for i, want := range []float64{0, 1} {
+		score := got.SpeechContext.Sounds[i].Score
+		if score == nil {
+			t.Fatalf("sound %d: got nil score, want %v", i, want)
+		}
+		if *score != want {
+			t.Errorf("sound %d: got score %v, want %v", i, *score, want)
+		}
 	}
 }

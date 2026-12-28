@@ -58,6 +58,7 @@ type ConversationError struct {
 }
 
 // TranscriptDone commits the final transcript for a user turn.
+// SpeechContext is nil for absent, malformed or unsupported enrichment.
 type TranscriptDone struct {
 	Transcript, Language string
 	StartMS, EndMS       uint32

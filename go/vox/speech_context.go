@@ -7,13 +7,37 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+// Span identifies a labeled interval in milliseconds.
+type Span struct {
+	Label   string   `json:"label"`
+	StartMS int64    `json:"start_ms"`
+	EndMS   int64    `json:"end_ms"`
+	Score   *float64 `json:"score,omitempty"`
+}
+
+// SpeechContext contains optional v2 analysis tracks.
+// Transcripts retain their text with nil context for absent, malformed or unsupported enrichment.
+type SpeechContext struct {
+	SchemaVersion int      `json:"schema_version"`
+	Status        string   `json:"status"`
+	Emotions      []Span   `json:"emotions,omitempty"`
+	Vocal         []Span   `json:"vocal,omitempty"`
+	Sounds        []Span   `json:"sounds,omitempty"`
+	Unavailable   []string `json:"unavailable,omitempty"`
+}
+
 // speechContext returns valid v2 enrichment or nil for absent, unsupported or malformed input.
 func speechContext(v *structpb.Struct) *SpeechContext {
 	fields := v.GetFields()
-	if fields["schema_version"].GetNumberValue() != 2 {
+	version, ok := fields["schema_version"].GetKind().(*structpb.Value_NumberValue)
+	if !ok || version.NumberValue != 2 {
 		return nil
 	}
-	sc := &SpeechContext{SchemaVersion: 2, Status: fields["status"].GetStringValue()}
+	status, ok := contextString(fields["status"])
+	if !ok {
+		return nil
+	}
+	sc := &SpeechContext{SchemaVersion: 2, Status: status}
 	if !sc.readTracks(fields) || !sc.readUnavailable(fields) {
 		return nil
 	}
@@ -64,7 +88,11 @@ func (sc *SpeechContext) readUnavailable(fields map[string]*structpb.Value) bool
 	}
 	sc.Unavailable = make([]string, len(list.Values))
 	for i, item := range list.Values {
-		sc.Unavailable[i] = item.GetStringValue()
+		track, ok := contextString(item)
+		if !ok {
+			return false
+		}
+		sc.Unavailable[i] = track
 	}
 	return true
 }
@@ -85,10 +113,21 @@ func (sc *SpeechContext) validShape() bool {
 	return false
 }
 
+func contextString(value *structpb.Value) (string, bool) {
+	text, ok := value.GetKind().(*structpb.Value_StringValue)
+	if !ok {
+		return "", false
+	}
+	return text.StringValue, true
+}
+
 func readSpan(fields map[string]*structpb.Value, track string) (Span, bool) {
-	label := fields["label"].GetStringValue()
-	start, ok := spanTime(fields["start_ms"])
+	label, ok := contextString(fields["label"])
 	if !ok || label == "" {
+		return Span{}, false
+	}
+	start, ok := spanTime(fields["start_ms"])
+	if !ok {
 		return Span{}, false
 	}
 	end, ok := spanTime(fields["end_ms"])

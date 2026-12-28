@@ -7,24 +7,6 @@ import (
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
 )
 
-// Span identifies a labeled interval in milliseconds.
-type Span struct {
-	Label   string   `json:"label"`
-	StartMS int64    `json:"start_ms"`
-	EndMS   int64    `json:"end_ms"`
-	Score   *float64 `json:"score,omitempty"`
-}
-
-// SpeechContext contains optional v2 analysis tracks.
-type SpeechContext struct {
-	SchemaVersion int      `json:"schema_version"`
-	Status        string   `json:"status"`
-	Emotions      []Span   `json:"emotions,omitempty"`
-	Vocal         []Span   `json:"vocal,omitempty"`
-	Sounds        []Span   `json:"sounds,omitempty"`
-	Unavailable   []string `json:"unavailable,omitempty"`
-}
-
 // TranscribeOptions selects recognition hints and output detail.
 type TranscribeOptions struct {
 	Model, Language, FormatHint   string
@@ -32,6 +14,7 @@ type TranscribeOptions struct {
 }
 
 // Transcript holds the supported unary recognition result.
+// SpeechContext is nil for absent, malformed or unsupported enrichment.
 type Transcript struct {
 	Model, Text, Language    string
 	DurationMS, ProcessingMS int32
@@ -148,6 +131,7 @@ type Partial struct {
 }
 
 // Final adds timing and context to a committed interval.
+// SpeechContext is nil for absent, malformed or unsupported enrichment.
 type Final struct {
 	Partial
 	AudioDurationMS, ProcessingDurationMS uint32
