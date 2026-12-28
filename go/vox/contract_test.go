@@ -157,7 +157,7 @@ func (f scenario) fakeCall(s grpc.ServerStream) error {
 	if f.rejectConfig {
 		return s.SendMsg(rejectStart(""))
 	}
-	if err := sendOpening(s, max(1, f.openingCount)); err != nil || f.endAfterOpening {
+	if err := sendOpening(s, max(1, f.openingCount), first.GetSessionUpdate().SampleRate); err != nil || f.endAfterOpening {
 		return err
 	}
 	if f.invalidEvent {
@@ -442,9 +442,12 @@ func TestStartTimeoutBehindSender(t *testing.T) {
 	must(t, a.Close())
 }
 
-func sendOpening(s grpc.ServerStream, count int) error {
+func sendOpening(s grpc.ServerStream, count int, rate uint32) error {
+	if rate == 0 {
+		rate = 16000
+	}
 	for range count {
-		err := s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}})
+		err := s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{SampleRate: rate}}})
 		if err != nil {
 			return err
 		}
