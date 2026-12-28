@@ -158,6 +158,10 @@ pub fn control(
         if sender.send(Ok(first)).await.is_err() {
             return;
         }
+        if log.expiry() == Expiry::AfterAttachAtOnce {
+            expire(&sender, std::time::Duration::ZERO).await;
+            return;
+        }
         while let Some(Ok(message)) = inbound.next().await {
             if !serve_control(&log, &sender, message).await {
                 return;
@@ -194,7 +198,7 @@ async fn serve_control(
         match log.expiry() {
             Expiry::OnUpdateAfterDelay => return expire(sender, EXPIRY_END_DELAY).await,
             Expiry::OnUpdateAtOnce => return expire(sender, std::time::Duration::ZERO).await,
-            Expiry::Never => {}
+            Expiry::Never | Expiry::AfterAttachAtOnce => {}
         }
     }
     let command = match msg {

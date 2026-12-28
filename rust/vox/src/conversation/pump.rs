@@ -3,13 +3,13 @@
 use super::event::Event;
 use super::pending::PendingStarts;
 use crate::error::{CloseReason, Error, Result};
-use futures_util::Stream;
+use futures_util::{FutureExt, Stream, StreamExt};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinHandle;
-use tonic::Streaming;
+use tonic::{Status, Streaming};
 
 pub(crate) const EVENT_BACKLOG: usize = 4096;
 
@@ -117,16 +117,27 @@ impl<Message, Item: Incoming> Reader<Message, Item> {
         self.pending.close_with(reason, failure);
     }
 
+    async fn next_message(&mut self) -> Option<std::result::Result<Message, Status>> {
+        let pending = &self.pending;
+        let mut next = self.stream.next();
+        std::future::poll_fn(|context| {
+            let polled = next.poll_unpin(context);
+            pending.reader_is_idle(polled.is_pending());
+            polled
+        })
+        .await
+    }
+
     async fn next_decoded(&mut self) -> Option<Result<Item>> {
         loop {
-            match self.stream.message().await {
-                Ok(Some(message)) => match (self.decode)(message) {
+            match self.next_message().await {
+                Some(Ok(message)) => match (self.decode)(message) {
                     Ok(Some(item)) => return Some(Ok(item)),
                     Ok(None) => {}
                     Err(error) => return Some(Err(error)),
                 },
-                Ok(None) => return None,
-                Err(status) => return Some(Err(Error::from_stream(status))),
+                None => return None,
+                Some(Err(status)) => return Some(Err(Error::from_stream(status))),
             }
         }
     }

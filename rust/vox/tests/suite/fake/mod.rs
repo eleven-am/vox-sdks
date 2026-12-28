@@ -34,6 +34,7 @@ pub enum Expiry {
     Never,
     OnUpdateAfterDelay,
     OnUpdateAtOnce,
+    AfterAttachAtOnce,
 }
 
 #[derive(Default)]

@@ -260,3 +260,76 @@ async fn an_end_right_behind_closed_keeps_the_closed_reason_with_a_hook() {
         "input: Closed(expired) and the stream end back to back, hook pending; want no frames and reason expired"
     );
 }
+
+async fn return_at_once(_session: GatewaySession) -> Result<(), eleven_vox::BoxError> {
+    Ok(())
+}
+
+async fn count_then_return(
+    started: Arc<std::sync::atomic::AtomicUsize>,
+    session: GatewaySession,
+) -> Result<(), eleven_vox::BoxError> {
+    started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    return_at_once(session).await
+}
+
+async fn ended_after_attach(hooked: bool) -> (Ended, usize) {
+    let vox = start().await;
+    vox.log.set_expiry(Expiry::AfterAttachAtOnce);
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = started.clone();
+    let hook: eleven_vox::SessionHook =
+        Arc::new(move |session| Box::pin(count_then_return(counter.clone(), session)));
+    let options = GatewayOptions {
+        on_session: hooked.then_some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    let ended = ended(&mut socket).await;
+    (ended, started.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn a_hook_that_returns_before_the_pump_read_closed_gets_no_ready() {
+    let mut runs = Vec::new();
+    for _ in 0..30 {
+        let (ended, _) = ended_after_attach(true).await;
+        runs.push((ended.kinds, ended.reason));
+    }
+    let want = (Vec::<String>::new(), "expired".to_owned());
+    let bad: Vec<_> = runs.iter().filter(|run| **run != want).collect();
+    assert!(
+        bad.is_empty(),
+        "input: Closed and EOF right after attach, hook returns at once, 30 runs; got {} bad runs {bad:?}, want every run {want:?}",
+        bad.len()
+    );
+}
+
+#[tokio::test]
+async fn the_default_path_keeps_the_reason_of_a_call_that_ended_after_attach() {
+    let mut runs = Vec::new();
+    for _ in 0..30 {
+        let (ended, _) = ended_after_attach(false).await;
+        runs.push((ended.kinds, ended.reason));
+    }
+    let want = (Vec::<String>::new(), "expired".to_owned());
+    let bad: Vec<_> = runs.iter().filter(|run| **run != want).collect();
+    assert!(
+        bad.is_empty(),
+        "input: Closed and EOF right after attach, no hook, 30 runs; got {} bad runs {bad:?}, want every run {want:?}",
+        bad.len()
+    );
+}
+
+#[tokio::test]
+async fn the_hook_does_not_start_for_a_call_that_ended_after_attach() {
+    let mut starts = 0;
+    for _ in 0..30 {
+        starts += ended_after_attach(true).await.1;
+    }
+    assert_eq!(
+        starts, 0,
+        "input: Closed and EOF right after attach, 30 runs; got {starts} hook starts, want 0"
+    );
+}

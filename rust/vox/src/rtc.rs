@@ -143,6 +143,10 @@ impl RtcCall {
         self.link.pending().closed().is_some()
     }
 
+    pub(crate) async fn reader_caught_up(&self) {
+        self.link.pending().reader_caught_up().await;
+    }
+
     /// The media provider Vox reported when attaching.
     pub fn provider(&self) -> &str {
         &self.provider

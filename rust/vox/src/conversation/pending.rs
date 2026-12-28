@@ -8,7 +8,7 @@ use crate::error::{CloseReason, Error, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use tokio::sync::{Mutex as TurnLock, OwnedMutexGuard as Turn, oneshot};
+use tokio::sync::{Mutex as TurnLock, OwnedMutexGuard as Turn, oneshot, watch};
 use tokio::time::Instant;
 
 const RESPONSE_START_STEP: &str = "response start";
@@ -52,6 +52,17 @@ pub enum StartOutcome {
 pub struct PendingStarts {
     state: Mutex<StartState>,
     configure_turn: Arc<TurnLock<()>>,
+    reader: ReaderProgress,
+}
+
+/// Whether the reader has consumed everything the transport has delivered so far.
+#[derive(Debug)]
+struct ReaderProgress(watch::Sender<bool>);
+
+impl Default for ReaderProgress {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -200,6 +211,8 @@ impl PendingStarts {
         }
         state.waiting.clear();
         state.configuring = None;
+        drop(state);
+        self.reader_is_idle(true);
     }
 
     fn terminal_error(&self) -> Error {
@@ -208,6 +221,15 @@ impl PendingStarts {
             .failure
             .clone()
             .unwrap_or(Error::Closed(state.closed.unwrap_or(CloseReason::Ended)))
+    }
+
+    pub(crate) fn reader_is_idle(&self, idle: bool) {
+        self.reader.0.send_replace(idle);
+    }
+
+    pub(crate) async fn reader_caught_up(&self) {
+        let mut progress = self.reader.0.subscribe();
+        drop(progress.wait_for(|idle| *idle).await);
     }
 
     pub(crate) fn closed(&self) -> Option<CloseReason> {

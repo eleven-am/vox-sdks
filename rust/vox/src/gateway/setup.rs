@@ -64,14 +64,20 @@ pub(super) async fn configure(
     events: &mut RtcEvents,
 ) -> std::result::Result<Admitted, BoxError> {
     let hooked = state.options.on_session.is_some();
+    call.reader_caught_up().await;
+    let already_ended = call.has_ended();
     let (mut tee, mut running) = match &state.options.on_session {
+        _ if already_ended => (Tee(None), Box::pin(std::future::ready(Ok(()))) as Running),
         Some(hook) => hooked_session(hook, request, call),
         None => (Tee(None), default_update(call.clone())),
     };
     let mut held = Vec::new();
-    let mut finished = false;
-    let mut rejected_by_end = false;
+    let mut finished = already_ended;
+    let mut rejected_by_end = already_ended;
     loop {
+        if finished && !rejected_by_end {
+            rejected_by_end = ended_once_caught_up(call).await;
+        }
         if finished && !rejected_by_end {
             return Ok(Admitted {
                 tee,
@@ -82,31 +88,51 @@ pub(super) async fn configure(
         tokio::select! {
             outcome = &mut running, if !finished => {
                 finished = true;
-                if let Err(failure) = outcome {
-                    if hooked || !call.has_ended() {
-                        return Err(failure);
-                    }
-                    rejected_by_end = true;
-                }
+                rejected_by_end = refusal_is_the_end(outcome, hooked, call)?;
             }
-            item = events.next() => match item {
-                Some(_) if held.len() >= EVENT_BACKLOG => return Err(SETUP_OVERFLOW.into()),
-                Some(item) => {
-                    let failed = item.is_err();
-                    tee.deliver(&item);
-                    held.push(item);
-                    if failed {
-                        tee.close();
-                        return Ok(Admitted { tee, held, ended: true });
-                    }
-                }
-                None => {
+            item = events.next() => {
+                let ended = match item {
+                    Some(item) => hold(&mut tee, &mut held, item)?,
+                    None => true,
+                };
+                if ended {
                     tee.close();
                     return Ok(Admitted { tee, held, ended: true });
                 }
-            },
+            }
         }
     }
+}
+
+async fn ended_once_caught_up(call: &RtcCall) -> bool {
+    call.reader_caught_up().await;
+    call.has_ended()
+}
+
+fn refusal_is_the_end(
+    outcome: std::result::Result<(), BoxError>,
+    hooked: bool,
+    call: &RtcCall,
+) -> std::result::Result<bool, BoxError> {
+    match outcome {
+        Ok(()) => Ok(false),
+        Err(failure) if hooked || !call.has_ended() => Err(failure),
+        Err(_) => Ok(true),
+    }
+}
+
+fn hold(
+    tee: &mut Tee,
+    held: &mut Vec<Result<RtcEvent>>,
+    item: Result<RtcEvent>,
+) -> std::result::Result<bool, BoxError> {
+    if held.len() >= EVENT_BACKLOG {
+        return Err(SETUP_OVERFLOW.into());
+    }
+    let failed = item.is_err();
+    tee.deliver(&item);
+    held.push(item);
+    Ok(failed)
 }
 
 type Running = BoxFuture<'static, std::result::Result<(), BoxError>>;
