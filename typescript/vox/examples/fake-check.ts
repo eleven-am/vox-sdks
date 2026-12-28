@@ -19,7 +19,7 @@ function serveFake(fake: FakeVox): void {
     if (memberOf(message) === "response_start") {
       const start = message["response_start"] as { generation_id: string };
       scripted.send({
-        response_created: { response_id: "r1", generation_id: start.generation_id },
+        response_created: { response_id: "r1", generation_id: start.generation_id, output: {} },
       });
     }
   });
