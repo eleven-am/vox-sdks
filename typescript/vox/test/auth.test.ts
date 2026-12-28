@@ -11,7 +11,7 @@ before(async () => {
   fake.unary("HealthService.Health", () => ({ status: "ok" }));
   fake.unary("ModelService.List", () => ({ models: [] }));
   fake.serverStream("SynthesisService.Synthesize", (_request, call) => {
-    call.write({ audio: Buffer.from([1, 0]), sample_rate: 24000, is_final: true });
+    call.write({ audio: Buffer.alloc(4), sample_rate: 24000, is_final: true });
     call.end();
   });
 });

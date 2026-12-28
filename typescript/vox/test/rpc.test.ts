@@ -18,6 +18,12 @@ after(async () => {
   await fake.stop();
 });
 
+function float32Bytes(samples: number[]): Buffer {
+  const bytes = Buffer.alloc(samples.length * 4);
+  samples.forEach((sample, index) => bytes.writeFloatLE(sample, index * 4));
+  return bytes;
+}
+
 test("health maps status and optional detail", async () => {
   fake.unary("HealthService.Health", () => ({ status: "ok", detail: "warm" }));
   expectEqual("health with detail", "Health", await client.health(), {
@@ -170,8 +176,8 @@ test("synthesize streams chunks and synthesizeAll concatenates them with the sam
   let seen: Record<string, unknown> = {};
   fake.serverStream("SynthesisService.Synthesize", (request: Record<string, unknown>, call) => {
     seen = request;
-    call.write({ audio: Buffer.from([1, 2]), sample_rate: 24000, is_final: false });
-    call.write({ audio: Buffer.from([3, 4]), sample_rate: 24000, is_final: true });
+    call.write({ audio: float32Bytes([0, 1]), sample_rate: 24000, is_final: false });
+    call.write({ audio: float32Bytes([-1]), sample_rate: 24000, is_final: true });
     call.end();
   });
   const options = {
@@ -188,8 +194,8 @@ test("synthesize streams chunks and synthesizeAll concatenates them with the sam
     "hello",
     chunks.map((chunk) => [Array.from(chunk.pcm16), chunk.sampleRate, chunk.isFinal]),
     [
-      [[1, 2], 24000, false],
-      [[3, 4], 24000, true],
+      [[0, 0, 255, 127], 24000, false],
+      [[1, 128], 24000, true],
     ],
   );
   expectEqual(
@@ -215,8 +221,18 @@ test("synthesize streams chunks and synthesizeAll concatenates them with the sam
     "synthesizeAll",
     "hello",
     [Array.from(all.pcm16), all.sampleRate],
-    [[1, 2, 3, 4], 24000],
+    [[0, 0, 255, 127, 1, 128], 24000],
   );
+});
+
+test("synthesize fails with protocol when a chunk is not whole float32 samples", async () => {
+  fake.serverStream("SynthesisService.Synthesize", (_request, call) => {
+    call.write({ audio: Buffer.from([1, 2, 3, 4, 5]), sample_rate: 24000, is_final: true });
+    call.end();
+  });
+  await expectVoxError("5-byte chunk", [1, 2, 3, 4, 5], () => client.synthesizeAll("hello"), {
+    kind: "protocol",
+  });
 });
 
 test("synthesize passes params as a protobuf struct", async () => {

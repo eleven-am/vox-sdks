@@ -2,18 +2,21 @@ import { protocolError } from "../errors.js";
 import { jsonToStruct } from "../json.js";
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
+import { float32ToPcm16 } from "./pcm.js";
 import type { AudioChunk, SynthesizedAudio, SynthesizeOptions } from "./types.js";
 
 /**
  * Synthesizes speech with `SynthesisService.Synthesize`.
  *
- * The call opens when iteration starts and is cancelled if the consumer stops early.
+ * Vox sends float32 samples; each chunk is converted to PCM16 before it is yielded. The call
+ * opens when iteration starts and is cancelled if the consumer stops early.
  *
  * @param transport - The Vox channel.
  * @param text - The text to speak.
  * @param options - Model, voice, language, speed and model-specific parameters.
  * @yields The audio chunks, in order.
- * @throws {VoxError} `token_unavailable`, `invalid_token` or `rpc`, raised while iterating.
+ * @throws {VoxError} `protocol` for a chunk that is not whole float32 samples;
+ *   `token_unavailable`, `invalid_token` or `rpc`, raised while iterating.
  */
 export async function* synthesize(
   transport: Transport,
@@ -29,7 +32,11 @@ export async function* synthesize(
     ...(options.params === undefined ? {} : { params: jsonToStruct(options.params) }),
   };
   for await (const chunk of transport.serverStream(methods.synthesize, request)) {
-    yield { pcm16: chunk.audio, sampleRate: chunk.sample_rate, isFinal: chunk.is_final };
+    yield {
+      pcm16: float32ToPcm16(chunk.audio),
+      sampleRate: chunk.sample_rate,
+      isFinal: chunk.is_final,
+    };
   }
 }
 
