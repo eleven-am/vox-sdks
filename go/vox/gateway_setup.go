@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
@@ -61,8 +62,8 @@ func (g Gateway) configure(req *http.Request, call *RTCCall) error {
 func (g Gateway) runHook(req *http.Request, call *RTCCall, result chan<- error) {
 	var outcome error = SessionRefusal("session refused")
 	defer func() {
-		if recover() != nil {
-			log.Print("vox: Gateway.OnSession panicked")
+		if recovered := recover(); recovered != nil {
+			log.Printf("vox: Gateway.OnSession panicked: %v\n%s", recovered, debug.Stack())
 			outcome = SessionRefusal("session refused")
 		}
 		result <- outcome

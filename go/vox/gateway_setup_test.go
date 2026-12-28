@@ -1,6 +1,8 @@
 package vox
 
 import (
+	"bytes"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,5 +104,24 @@ func TestClosedBeforePumpCleanup(t *testing.T) {
 	<-received
 	if got := setupResult(&RTCCall{a}, nil); got != SessionRefusal("expired") {
 		t.Errorf("Closed received before cleanup: got %v want expired", got)
+	}
+}
+
+func TestHookPanicDiagnostics(t *testing.T) {
+	var output bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(original)
+	req := httptest.NewRequest(http.MethodGet, "/private-path", nil)
+	hook := Gateway{OnSession: func(*http.Request, *RTCCall) error { panic("fixture panic") }}
+	call := &RTCCall{&receiver[Event]{Call: &Call{done: make(chan struct{})}}}
+	result := make(chan error, 1)
+	hook.runHook(req, call, result)
+	if got := <-result; got != SessionRefusal("session refused") {
+		t.Fatalf("panic: got %v want generic refusal", got)
+	}
+	got := output.String()
+	if !strings.Contains(got, "fixture panic") || !strings.Contains(got, "TestHookPanicDiagnostics") || strings.Contains(got, "private-path") {
+		t.Fatalf("panic: got %q want value and stack without request", got)
 	}
 }
