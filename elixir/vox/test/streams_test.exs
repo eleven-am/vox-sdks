@@ -2,6 +2,28 @@ defmodule ElevenVox.StreamsTest do
   use ExUnit.Case, async: true
   alias ElevenVox, as: V
 
+  @tag :empty_end
+  test "a waiting reader consumes the only clean end", %{client: client} do
+    {:ok, call} = V.stream_transcription(client)
+    pid = V.Call.pid(call)
+    ref = Process.monitor(pid)
+    reader = Task.async(fn -> Enum.to_list(V.events(call)) end)
+    wait_for_reader(pid, 100)
+    assert :ok = V.finish(call)
+    assert [] = Task.await(reader)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1000
+    assert %{kind: :closed} = assert_raise(V.Error, fn -> Enum.to_list(V.events(call)) end)
+  end
+
+  defp wait_for_reader(_, 0), do: flunk("expected an event reader to be waiting")
+
+  defp wait_for_reader(pid, tries) do
+    unless :sys.get_state(pid).waiting do
+      Process.sleep(5)
+      wait_for_reader(pid, tries - 1)
+    end
+  end
+
   test "configure reports refusal and retains both accepted snapshots", %{client: c} do
     {:ok, call} = V.attach_rtc(c, "room")
     assert :ok = V.configure(call, speech_context: true)
@@ -29,8 +51,19 @@ defmodule ElevenVox.StreamsTest do
     assert :ok = V.close(call)
   end
 
-  setup do
-    {_, url} = V.Fake.start(self())
+  defp routes(%{empty_end: true}) do
+    %{
+      "StreamTranscribe" => fn
+        %{msg: {:config, _}} -> {[%Vox.StreamOutput{msg: {:ready, %Vox.StreamReady{}}}], :open}
+        _ -> {[], :done}
+      end
+    }
+  end
+
+  defp routes(_), do: %{}
+
+  setup context do
+    {_, url} = V.Fake.start(self(), routes(context))
     {:ok, c} = V.connect(url, fn -> "service" end)
     on_exit(fn -> V.close(c) end)
     %{client: c}

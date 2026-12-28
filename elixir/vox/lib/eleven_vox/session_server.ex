@@ -70,7 +70,8 @@ defmodule ElevenVox.SessionServer do
         {:noreply, %{s | phase: {:closing, [from], watcher}, config: config, stream: stream}}
 
       _ ->
-        {:reply, :ok, finish(%{s | config: config}, nil)}
+        GenServer.reply(from, :ok)
+        terminate_stream(%{s | config: config}, nil)
     end
   end
 
@@ -96,10 +97,12 @@ defmodule ElevenVox.SessionServer do
   defp open_stream(s, method, first, phase) do
     case Client.open(s.private, method) do
       {:ok, stream, token} -> start_reader(%{s | stream: stream, phase: phase}, first, token)
-      {:error, %Error{kind: :closed}} = failure -> {:stop, :shutdown, failure, s}
+      {:error, %Error{kind: :closed}} = failure -> shutdown_linked_response_worker(s, failure)
       failure -> {:stop, :normal, failure, s}
     end
   end
+
+  defp shutdown_linked_response_worker(s, failure), do: {:stop, :shutdown, failure, s}
 
   defp start_reader(s, first, token) do
     case write(s.stream, first) do
@@ -227,7 +230,7 @@ defmodule ElevenVox.SessionServer do
     do: {:noreply, %{s | pending: PendingStarts.expire(s.pending, id, from)}}
 
   def handle_info(:close_timeout, %{phase: {:draining, _, _}} = s) do
-    {:noreply, finish(s, nil)}
+    terminate_stream(s, nil)
   end
 
   def handle_info(:close_timeout, %{phase: {:closing, _, _}} = s),
@@ -247,6 +250,9 @@ defmodule ElevenVox.SessionServer do
 
   defp terminate_stream(%{phase: {:opening, _, _}} = s, failure),
     do: {:stop, :normal, finish(s, failure)}
+
+  defp terminate_stream(%{waiting: reader} = s, nil) when not is_nil(reader),
+    do: {:stop, :normal, finish(s, nil)}
 
   defp terminate_stream(s, failure), do: {:noreply, finish(s, failure)}
 
