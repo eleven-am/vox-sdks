@@ -12,6 +12,7 @@ on:
       - ".github/actions/check-release-tag/**"
       - ".github/actions/npm-exists/**"
       - ".github/actions/npm-pack/**"
+      - ".github/actions/npm-publish/**"
   pull_request:
     paths:
       - "typescript/vox-rtc-client/**"
@@ -22,6 +23,7 @@ on:
       - ".github/actions/check-release-tag/**"
       - ".github/actions/npm-exists/**"
       - ".github/actions/npm-pack/**"
+      - ".github/actions/npm-publish/**"
   workflow_call:
 
 permissions:
@@ -30,6 +32,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ["", 20]
     defaults:
       run:
         working-directory: typescript/vox-rtc-client
@@ -39,6 +44,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-node
         with:
+          node-version: ${{ matrix.node-version }}
           cache-dependency-path: typescript/vox-rtc-client/package-lock.json
       - run: npm ci
       - run: npm run verify

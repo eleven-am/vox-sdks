@@ -12,6 +12,7 @@ const STEPS = [
 
 const NOT_TESTED = [
   "lint: this package has no linter configured",
+  "test type checking: tsc covers src only; the tests run through tsx",
   "real WebRTC media: the client is tested with mock peer connections only",
   "a live Vox server: no test connects to one",
 ];

@@ -37,11 +37,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: rust
-        uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust
       - run: ./verify
-      - env:
-          MINIMUM: ${{ steps.rust.outputs.minimum }}
-        run: |
-          cargo "+$MINIMUM" build --all-targets --locked
-          cargo "+$MINIMUM" test --locked
+      - run: |
+          minimum="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')"
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" build --all-targets --locked
+          cargo "+$minimum" test --locked

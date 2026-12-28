@@ -1,5 +1,5 @@
 name: Check npm release
-description: Report whether a package version is on npm; fail on anything but a found version or a 404. Needs the setup-node action first.
+description: Report whether a package version is on npm; fail on anything but a found version or a 404.
 inputs:
   name:
     description: npm package name
@@ -14,6 +14,7 @@ outputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/setup-node
     - id: lookup
       shell: bash
       env:
