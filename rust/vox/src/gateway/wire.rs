@@ -22,7 +22,28 @@ pub(super) enum Translation {
     Malformed(String),
 }
 
-pub(super) fn translate(event: &RtcEvent) -> Translation {
+const OUTPUT_AUDIO_FORMAT: &str = "pcm16";
+const SESSION_SCOPE_KEY: &str = "session_id";
+const NULLABLE_KEYS: [&str; 2] = ["candidate", "payload"];
+
+pub(super) fn translate(event: &RtcEvent, session_id: &str) -> Translation {
+    match unscoped(event) {
+        Translation::Forward(mut frame) => {
+            scope(&mut frame.data, session_id);
+            Translation::Forward(frame)
+        }
+        other => other,
+    }
+}
+
+fn scope(data: &mut Value, session_id: &str) {
+    if let Value::Object(fields) = data {
+        fields.insert(SESSION_SCOPE_KEY.to_owned(), json!(session_id));
+        fields.retain(|key, value| !value.is_null() || NULLABLE_KEYS.contains(&key.as_str()));
+    }
+}
+
+fn unscoped(event: &RtcEvent) -> Translation {
     match event {
         RtcEvent::Conversation(conversation) => conversation_frame(conversation),
         RtcEvent::Answer { sdp, generation } => frame(
@@ -87,10 +108,10 @@ fn conversation_frame(event: &Event) -> Translation {
             let kind = envelope
                 .remove("type")
                 .and_then(|kind| kind.as_str().map(ToOwned::to_owned));
-            let data = without_nulls(envelope.remove("data").unwrap_or(Value::Null));
+            let data = envelope.remove("data").unwrap_or(Value::Null);
             match kind {
                 Some(kind) if matches!(event, Event::SessionCreated(_)) => {
-                    frame(&kind, json!({"session": data}))
+                    frame(&kind, json!({"session": session_object(data)}))
                 }
                 Some(kind) => frame(&kind, data),
                 None => Translation::Malformed("conversation event has no type".to_owned()),
@@ -100,17 +121,13 @@ fn conversation_frame(event: &Event) -> Translation {
     }
 }
 
-fn without_nulls(value: Value) -> Value {
-    match value {
-        Value::Object(object) => Value::Object(
-            object
-                .into_iter()
-                .filter(|(_, field)| !field.is_null())
-                .map(|(key, field)| (key, without_nulls(field)))
-                .collect(),
-        ),
-        other => other,
+fn session_object(mut session: Value) -> Value {
+    if let Value::Object(fields) = &mut session {
+        let rate = fields.get("sample_rate").cloned().unwrap_or(Value::Null);
+        fields.insert("output_sample_rate".to_owned(), rate);
+        fields.insert("output_audio_format".to_owned(), json!(OUTPUT_AUDIO_FORMAT));
     }
+    session
 }
 
 fn candidate_data(candidate: &IceCandidate) -> Value {
@@ -149,8 +166,10 @@ mod tests {
     use super::*;
     use crate::conversation::{ErrorCode, ErrorEvent, TurnState};
 
+    const SESSION: &str = "sess-1";
+
     fn forwarded(event: &RtcEvent) -> Frame {
-        match translate(event) {
+        match translate(event, SESSION) {
             Translation::Forward(frame) => frame,
             _ => panic!("input {event:?}: got no frame, want one"),
         }
@@ -166,7 +185,7 @@ mod tests {
         assert_eq!(frame.kind, "turn.state_changed");
         assert_eq!(
             frame.data,
-            json!({"state": "speaking", "previous_state": "dreaming"}),
+            json!({"state": "speaking", "previous_state": "dreaming", "session_id": "sess-1"}),
             "input {event:?}"
         );
     }
@@ -183,7 +202,7 @@ mod tests {
         assert_eq!(frame.kind, "error");
         assert_eq!(
             frame.data,
-            json!({"message": "busy", "code": "response_already_active", "recoverable": true, "generation_id": "g1"}),
+            json!({"message": "busy", "code": "response_already_active", "recoverable": true, "generation_id": "g1", "session_id": "sess-1"}),
             "input {event:?}"
         );
     }
@@ -203,7 +222,7 @@ mod tests {
         let preview = RtcEvent::Conversation(Event::TurnPreviewRevoked { preview_id: 1 });
         for event in [audio, browser, preview] {
             assert!(
-                matches!(translate(&event), Translation::Skip),
+                matches!(translate(&event, SESSION), Translation::Skip),
                 "input {event:?}: got a frame, want skip"
             );
         }
@@ -215,14 +234,75 @@ mod tests {
             kind: "rtc.connection_state".to_owned(),
             payload_json: r#"{"state":"connected"}"#.to_owned(),
         };
-        assert_eq!(forwarded(&good).data, json!({"state": "connected"}));
+        assert_eq!(
+            forwarded(&good).data,
+            json!({"state": "connected", "session_id": "sess-1"})
+        );
         let bad = RtcEvent::Wire {
             kind: "rtc.connection_state".to_owned(),
             payload_json: "[1]".to_owned(),
         };
         assert!(
-            matches!(translate(&bad), Translation::Malformed(_)),
+            matches!(translate(&bad, SESSION), Translation::Malformed(_)),
             "input {bad:?}: want Malformed"
+        );
+    }
+
+    #[test]
+    fn session_created_keeps_its_nested_session_object_and_the_session_id() {
+        let event = RtcEvent::Conversation(Event::SessionCreated(crate::SessionCreated {
+            turn_profile: "balanced".to_owned(),
+            turn_previews: false,
+            turn_detector: "smart".to_owned(),
+            stt_model: "parakeet".to_owned(),
+            tts_model: "kokoro".to_owned(),
+            voice: "af_heart".to_owned(),
+            language: "en".to_owned(),
+            sample_rate: 24_000,
+            vad_backend: "silero".to_owned(),
+        }));
+        let frame = forwarded(&event);
+        assert_eq!(frame.kind, "session.created", "input {event:?}");
+        assert_eq!(
+            frame.data,
+            json!({
+                "session": {
+                    "turn_profile": "balanced",
+                    "turn_previews": false,
+                    "turn_detector": "smart",
+                    "stt_model": "parakeet",
+                    "tts_model": "kokoro",
+                    "voice": "af_heart",
+                    "language": "en",
+                    "sample_rate": 24000,
+                    "vad_backend": "silero",
+                    "output_sample_rate": 24000,
+                    "output_audio_format": "pcm16"
+                },
+                "session_id": "sess-1"
+            }),
+            "input {event:?}"
+        );
+    }
+
+    #[test]
+    fn signaling_frames_are_scoped_and_keep_a_null_candidate() {
+        let event = RtcEvent::CandidatesComplete {
+            generation: Some(2),
+        };
+        assert_eq!(
+            forwarded(&event).data,
+            json!({"candidate": null, "generation": 2, "session_id": "sess-1"}),
+            "input {event:?}"
+        );
+        let answer = RtcEvent::Answer {
+            sdp: "s".to_owned(),
+            generation: None,
+        };
+        assert_eq!(
+            forwarded(&answer).data,
+            json!({"answer": {"type": "answer", "sdp": "s"}, "session_id": "sess-1"}),
+            "input {answer:?}: a null generation is left out"
         );
     }
 }

@@ -2,7 +2,7 @@
 //! for Vox's first meaningful message, all inside one deadline.
 
 use crate::client::Client;
-use crate::error::{Error, Result};
+use crate::error::{CloseReason, Error, Result};
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -58,7 +58,7 @@ impl Client {
         outbound
             .send(opening.first_message)
             .await
-            .map_err(|_| Error::Closed)?;
+            .map_err(|_| Error::Closed(CloseReason::Ended))?;
         let request = self.request(ReceiverStream::new(backlog)).await?;
         let mut stream = call(self.channel(), request).await?.into_inner();
         let first = loop {
@@ -66,7 +66,7 @@ impl Client {
                 .message()
                 .await
                 .map_err(Error::from_stream)?
-                .ok_or(Error::Closed)?;
+                .ok_or(Error::Closed(CloseReason::Ended))?;
             if let Some(first) = (opening.decode_first)(message)? {
                 break first;
             }

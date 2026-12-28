@@ -1,7 +1,8 @@
 use super::fake::{Running, start};
 use super::open_client;
 use eleven_vox::{
-    ConversationCommands, Event, Gateway, GatewayOptions, GatewaySession, RtcEvent, SessionConfig,
+    ConversationCommands, Event, Gateway, GatewayOptions, GatewaySession, ResponseStart, RtcEvent,
+    SessionConfig,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -122,7 +123,7 @@ async fn relay_round_trip_speaks_the_browser_protocol_unchanged() {
     let complete = next_frame(&mut socket).await;
     assert_eq!(
         complete["data"],
-        json!({"candidate": null, "generation": 1}),
+        json!({"candidate": null, "generation": 1, "session_id": "sess-1"}),
         "input: end of candidates; got {complete}"
     );
 
@@ -331,4 +332,91 @@ async fn closing_the_gateway_says_goodbye_to_open_browsers_and_waits_for_them() 
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_default_session_created_frame_keeps_vox_s_shape() {
+    let vox = start().await;
+    let (_gateway, url) = serve(&vox, GatewayOptions::default()).await;
+    let mut socket = browser(&url).await;
+    next_frame(&mut socket).await;
+    let created = next_frame(&mut socket).await;
+    assert_eq!(
+        (
+            created["type"].as_str(),
+            created["data"]["session_id"].as_str(),
+            created["data"]["session"]["output_audio_format"].as_str(),
+            created["data"].get("voice").is_none(),
+        ),
+        (Some("session.created"), Some("sess-1"), Some("pcm16"), true),
+        "input: default session_update; got {created}"
+    );
+}
+
+#[tokio::test]
+async fn a_later_conversation_event_is_forwarded_with_its_session_id() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|session: GatewaySession| {
+        Box::pin(async move {
+            session.call.configure(SessionConfig::default()).await?;
+            tokio::spawn(async move {
+                let start = ResponseStart {
+                    generation_id: Some("gen-w".to_owned()),
+                    ..Default::default()
+                };
+                drop(session.call.start_response_and_wait(start, PATIENCE).await);
+            });
+            Ok(())
+        })
+    });
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    loop {
+        let frame = next_frame(&mut socket).await;
+        if frame["type"] == "response.created" {
+            assert_eq!(
+                frame["data"],
+                json!({"response_id": "resp-gen-w", "generation_id": "gen-w", "session_id": "sess-1"}),
+                "input: start_response gen-w; got {frame}"
+            );
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_slow_hook_that_refuses_lets_nothing_reach_vox_or_the_browser() {
+    let vox = start().await;
+    let hook: eleven_vox::SessionHook = Arc::new(|_session: GatewaySession| {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Err("not allowed".into())
+        })
+    });
+    let options = GatewayOptions {
+        on_session: Some(hook),
+        ..Default::default()
+    };
+    let (_gateway, url) = serve(&vox, options).await;
+    let mut socket = browser(&url).await;
+    send(&mut socket, offer("early-1", json!(1))).await;
+    let refusal = next_frame(&mut socket).await;
+    assert_eq!(
+        (
+            refusal["type"].as_str(),
+            refusal["data"]["message"].as_str()
+        ),
+        (Some("gateway.error"), Some("not allowed")),
+        "input: an offer sent while the hook runs; got {refusal}, want the refusal first"
+    );
+    expect_close(&mut socket).await;
+    let log = vox.log.control();
+    assert!(
+        log.iter().all(|entry| !entry.starts_with("offer:")),
+        "input: an offer sent while the hook runs; got Vox log {log:?}, want no offer"
+    );
 }

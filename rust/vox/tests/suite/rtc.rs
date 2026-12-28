@@ -1,8 +1,8 @@
 use super::fake::{Running, start};
 use super::open_client;
 use eleven_vox::{
-    ConversationCommands, Error, Event, IceCandidate, RtcCall, RtcEvent, RtcSessionOptions,
-    SessionConfig, StartOutcome,
+    CloseReason, ConversationCommands, Error, Event, IceCandidate, RtcCall, RtcEvent,
+    RtcSessionOptions, SessionConfig, StartOutcome,
 };
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -224,7 +224,7 @@ async fn closing_ends_the_session_and_later_commands_fail_with_closed() {
     );
     let error = call.send_offer("late", false, None).await.unwrap_err();
     assert!(
-        matches!(error, Error::Closed),
+        matches!(error, Error::Closed(_)),
         "input: offer after close; got {error:?}, want Closed"
     );
 }
@@ -249,5 +249,83 @@ async fn an_attach_answered_with_an_error_is_rejected_with_its_code() {
         (code.as_str(), message.as_str(), *recoverable),
         ("command_failed", "session is full", false),
         "input: refused session"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_message_before_attached_fails_the_attach_with_protocol() {
+    let vox = start().await;
+    let error = open_client(&vox)
+        .attach_rtc("sess-malformed")
+        .await
+        .err()
+        .expect("attach should fail");
+    assert!(
+        matches!(error, Error::Protocol(_)),
+        "input: an answer before attached; got {error:?}, want Protocol"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_closes_send_one_close_and_both_return() {
+    let vox = start().await;
+    let call = attached(&vox).await;
+    tokio::time::timeout(PATIENCE, async {
+        tokio::join!(call.close("first"), call.close("second"));
+    })
+    .await
+    .unwrap();
+    let closes: Vec<String> = vox
+        .log
+        .control()
+        .into_iter()
+        .filter(|entry| entry.starts_with("close:"))
+        .collect();
+    assert_eq!(
+        closes.len(),
+        1,
+        "input: two concurrent closes; got {closes:?}, want one close message"
+    );
+}
+
+struct Proxy {
+    endpoint: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn proxy_to(vox: &Running) -> Proxy {
+    let target = vox.endpoint.trim_start_matches("http://").to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut tunnels = tokio::task::JoinSet::new();
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            let target = target.clone();
+            tunnels.spawn(async move {
+                let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await else {
+                    return;
+                };
+                drop(tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await);
+            });
+        }
+    });
+    Proxy { endpoint, task }
+}
+
+#[tokio::test]
+async fn a_broken_transport_gives_closed_to_a_pending_read() {
+    let vox = start().await;
+    let proxy = proxy_to(&vox).await;
+    let client = eleven_vox::Client::loopback(&proxy.endpoint).unwrap();
+    let bootstrap = client.create_rtc_session(Default::default()).await.unwrap();
+    let mut call = client.attach_rtc(&bootstrap.session_id).await.unwrap();
+    let mut events = call.events().unwrap();
+    let read = tokio::spawn(async move { events.next().await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    proxy.task.abort();
+    let item = tokio::time::timeout(PATIENCE, read).await.unwrap().unwrap();
+    assert!(
+        matches!(item, Some(Err(Error::Closed(CloseReason::Interrupted)))),
+        "input: transport cut while a read was pending; got {item:?}, want Closed(Interrupted)"
     );
 }

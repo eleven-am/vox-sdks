@@ -125,7 +125,7 @@ async fn sending_after_vox_ended_the_stream_fails_with_closed() {
         }
     }
     assert!(
-        matches!(failure, Some(Error::Closed)),
+        matches!(failure, Some(Error::Closed(_))),
         "input: send after the stream ended; got {failure:?}, want Closed"
     );
 }

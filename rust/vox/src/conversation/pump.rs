@@ -2,7 +2,7 @@
 
 use super::event::Event;
 use super::pending::PendingStarts;
-use crate::error::{Error, Result};
+use crate::error::{CloseReason, Error, Result};
 use futures_util::Stream;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -69,7 +69,9 @@ async fn next_item<Item>(
     let mut backlog = state?;
     match backlog.receiver.recv().await {
         Some(item) => Some((item, Some(backlog))),
-        None if backlog.stalled.load(Ordering::Acquire) => Some((Err(Error::Closed), None)),
+        None if backlog.stalled.load(Ordering::Acquire) => {
+            Some((Err(Error::Closed(CloseReason::ConsumerStalled)), None))
+        }
         None => None,
     }
 }
@@ -84,20 +86,25 @@ struct Reader<Message, Item> {
 
 impl<Message, Item: Incoming> Reader<Message, Item> {
     async fn run(mut self) {
+        let mut reason = CloseReason::Ended;
         while let Some(item) = self.next_decoded().await {
             if let Some(event) = item.as_ref().ok().and_then(Incoming::conversation_event) {
                 self.pending.observe(event);
             }
             let failed = item.is_err();
+            if let Err(Error::Closed(why)) = &item {
+                reason = *why;
+            }
             if matches!(self.queue.try_send(item), Err(TrySendError::Full(_))) {
                 self.stalled.store(true, Ordering::Release);
+                reason = CloseReason::ConsumerStalled;
                 break;
             }
             if failed {
                 break;
             }
         }
-        self.pending.close();
+        self.pending.close(reason);
     }
 
     async fn next_decoded(&mut self) -> Option<Result<Item>> {

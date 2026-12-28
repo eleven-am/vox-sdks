@@ -56,7 +56,7 @@ pub use conversation::{
     TurnState,
 };
 pub use converse::{Conversation, ConversationEvents, DEFAULT_SESSION_TIMEOUT};
-pub use error::{BoxError, Error, Result};
+pub use error::{BoxError, CloseReason, Error, Result};
 pub use gateway::{ErrorHook, Gateway, GatewayOptions, GatewaySession, SessionHook};
 pub use json::JsonObject;
 pub use models::{Health, Model, ModelDetails, ModelLayer};

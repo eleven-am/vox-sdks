@@ -8,6 +8,7 @@ pub const REJECT_PREFIX: &str = "reject-";
 pub const SILENT_PREFIX: &str = "silent-";
 pub const END_STREAM: &str = "end-stream";
 pub const UNKNOWN_VARIANT_VOICE: &str = "unknown-variant";
+pub const MALFORMED_FIRST_VOICE: &str = "malformed-first";
 
 pub enum Command {
     SessionUpdate(proto::ConversationSessionUpdate),
@@ -42,6 +43,9 @@ pub fn react(command: Command) -> Reaction {
             ],
             end: false,
         },
+        Command::SessionUpdate(update) if update.voice == MALFORMED_FIRST_VOICE => {
+            reply(Msg::ResponseCreated(malformed_response_created()))
+        }
         Command::SessionUpdate(update) => reply(session_update(update)),
         Command::Start(start) => start_response(start),
         Command::Delta(delta) => reply(Msg::AudioDelta(proto::ConversationAudioDelta {
@@ -120,5 +124,22 @@ fn cancel_response(cancel: proto::ConversationResponseCancel) -> Reaction {
                 superseded_by_generation_id: String::new(),
             },
         ))],
+    }
+}
+
+fn malformed_response_created() -> proto::ConversationResponseCreated {
+    let not_a_number = prost_types::Value {
+        kind: Some(prost_types::value::Kind::NumberValue(f64::NAN)),
+    };
+    proto::ConversationResponseCreated {
+        response_id: "resp".to_owned(),
+        generation_id: "gen".to_owned(),
+        output: Some(proto::ConversationResponseOutput {
+            params: Some(prost_types::Struct {
+                fields: [("x".to_owned(), not_a_number)].into(),
+            }),
+            ..Default::default()
+        }),
+        supersedes_generation_id: String::new(),
     }
 }

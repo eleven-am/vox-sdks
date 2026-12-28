@@ -1,8 +1,8 @@
 use super::fake::start;
 use super::open_client;
 use eleven_vox::{
-    Conversation, ConversationCommands, Error, ErrorCode, Event, ResponseOutput, ResponseStart,
-    SessionConfig, StartOutcome,
+    CloseReason, Conversation, ConversationCommands, Error, ErrorCode, Event, ResponseOutput,
+    ResponseStart, SessionConfig, StartOutcome,
 };
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -315,15 +315,15 @@ async fn a_consumer_that_falls_too_far_behind_ends_the_call_with_closed() {
         }
     };
     assert!(
-        matches!(last, Some(Err(Error::Closed))) && delivered == 4096,
+        matches!(last, Some(Err(Error::Closed(CloseReason::ConsumerStalled)))) && delivered == 4096,
         "input: {OVERFLOW} unread events; got {delivered} events then {last:?}, want 4096 then Closed"
     );
     assert!(
         matches!(
             call.append_text("late", None).await.unwrap_err(),
-            Error::Closed
+            Error::Closed(CloseReason::ConsumerStalled)
         ),
-        "input: command after the stall; want Closed"
+        "input: command after the stall; want Closed(ConsumerStalled)"
     );
 }
 
@@ -352,7 +352,7 @@ async fn when_the_stream_ends_events_end_and_commands_return_closed() {
         ("start_response_and_wait", wait),
     ] {
         assert!(
-            matches!(error, Error::Closed),
+            matches!(error, Error::Closed(_)),
             "input: {what} after the stream ended; got {error:?}, want Closed"
         );
     }
@@ -364,4 +364,51 @@ async fn close_is_bounded_and_safe_to_repeat() {
     let call = opened(&vox).await;
     tokio::time::timeout(PATIENCE, call.close()).await.unwrap();
     tokio::time::timeout(PATIENCE, call.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_malformed_message_before_session_created_fails_the_open_with_protocol() {
+    let vox = start().await;
+    let config = SessionConfig {
+        voice: Some("malformed-first".to_owned()),
+        ..Default::default()
+    };
+    let error = open_client(&vox)
+        .converse(config)
+        .await
+        .err()
+        .expect("open should fail");
+    assert!(
+        matches!(error, Error::Protocol(_)),
+        "input: a malformed response_created before session_created; got {error:?}, want Protocol"
+    );
+}
+
+#[tokio::test]
+async fn exactly_the_backlog_of_events_is_kept_without_ending_the_call() {
+    const BACKLOG: usize = 4096;
+    let vox = start().await;
+    let mut call = opened(&vox).await;
+    call.start_response_and_wait(start_with("gen-full"), PATIENCE)
+        .await
+        .unwrap();
+    for _ in 0..BACKLOG - 1 {
+        call.append_text("x", Some("gen-full")).await.unwrap();
+    }
+    let mut events = call.events().unwrap();
+    for read in 0..BACKLOG {
+        let item = tokio::time::timeout(PATIENCE, events.next()).await.unwrap();
+        assert!(
+            matches!(item, Some(Ok(_))),
+            "input: exactly {BACKLOG} events; got {item:?} at read {read}, want an event"
+        );
+    }
+    call.append_text("one more", Some("gen-full"))
+        .await
+        .unwrap();
+    let next = tokio::time::timeout(PATIENCE, events.next()).await.unwrap();
+    assert!(
+        matches!(next, Some(Ok(Event::AudioDelta(_)))),
+        "input: one event after a drained backlog; got {next:?}, want an audio delta"
+    );
 }

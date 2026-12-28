@@ -29,12 +29,13 @@ let client = Client::new("https://vox.horus.maix.ovh", tokens)?;
 machine, `Client::loopback("http://127.0.0.1:9090")?` sends no authorization.
 
 Failures are one `Error` type: `TokenUnavailable(cause)`, `InvalidToken`,
-`Rpc { code, message }`, `Closed`, `CommandRejected { code, message, recoverable }`,
+`Rpc { code, message }`, `Closed(reason)`, `CommandRejected { code, message, recoverable }`,
 `Timeout { what, generation_id }`, `InvalidArgument(detail)` and `Protocol(detail)`.
 `CommandRejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
 as an unknown voice. `InvalidArgument` is a caller mistake: a malformed endpoint, a
 remote endpoint without a token source, audio over the limit. `Closed` is every end of a
-stream the caller did not ask for. In-call conversation `error` events are
+stream the caller did not ask for; its `CloseReason` says whether the stream ended, the
+transport was interrupted or the event consumer stalled. In-call conversation `error` events are
 `Event::Error` values, not `Err`. Messages of a variant this SDK does not know are
 skipped, so a newer Vox never ends a call.
 
@@ -105,10 +106,10 @@ while let Some(event) = events.next().await {
 ```
 
 - The call ends with its stream. Afterwards `events` ends and every command fails with
-  `Error::Closed`. There is no reconnect; open a new call. `close().await` waits up to
+  `Error::Closed(_)`. There is no reconnect; open a new call. `close().await` waits up to
   five seconds for Vox to end the stream, then cancels it, and is safe to repeat.
 - `events()` buffers up to 4,096 undelivered events. A consumer that falls further behind
-  ends the call and its stream finishes with `Error::Closed`. The response helpers never
+  ends the call and its stream finishes with `Error::Closed(CloseReason::ConsumerStalled)`. The response helpers never
   depend on the stream being read.
 - You are the audio player: obey `AudioSuspend`, `AudioResume` and `AudioClear`.
 - The device must do acoustic echo cancellation before audio is sent to Vox.
@@ -237,3 +238,6 @@ differ, and the files are copied over with `cp ../../proto/vox.proto proto/` and
 Every third-party crate version in `Cargo.lock` was published at least 14 days before
 the lock was written. `cargo update` can raise versions past that rule; check the lock
 afterwards with `tools/audit-lock-dates.py`, which lists any crate published too recently.
+`tools/replay-lock-pins.py` shows the lock contains no hand edit: it resolves a fresh lock,
+lowers the same crates with `cargo update --precise` and compares the result byte for byte
+with the committed `Cargo.lock`.

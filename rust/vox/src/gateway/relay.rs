@@ -69,6 +69,7 @@ pub(super) async fn serve(
         call,
         browser,
         tee,
+        session_id: bootstrap.session_id,
         pending_offer: None,
         generated_offer: false,
         reason: REASON_BROWSER_GONE.to_owned(),
@@ -114,6 +115,7 @@ struct Relay {
     call: Arc<RtcCall>,
     browser: Browser,
     tee: Option<Tee>,
+    session_id: String,
     pending_offer: Option<String>,
     generated_offer: bool,
     reason: String,
@@ -277,7 +279,7 @@ impl Relay {
             RtcEvent::Closed { reason } => Some(reason.clone()),
             _ => None,
         };
-        let frame = match wire::translate(&event) {
+        let frame = match wire::translate(&event, &self.session_id) {
             Translation::Forward(frame) => frame,
             Translation::Skip => return Flow::Continue,
             Translation::Malformed(detail) => return self.reply_malformed(&detail).await,

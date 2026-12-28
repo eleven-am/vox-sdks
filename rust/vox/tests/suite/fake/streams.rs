@@ -2,7 +2,7 @@
 
 use super::proto::*;
 use super::reaction::{Command, Reaction, react, transcript_for_audio};
-use super::{FakeVox, Log, REFUSED_SESSION_ID, SESSION_ID};
+use super::{FakeVox, Log, MALFORMED_SESSION_ID, REFUSED_SESSION_ID, SESSION_ID};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -97,6 +97,15 @@ pub fn control(
             Some(rtc_control_client_message::Msg::Attach(attach)) => attach,
             _ => return,
         };
+        if attach.session_id == MALFORMED_SESSION_ID {
+            let message = RtcControlServerMessage {
+                msg: Some(rtc_control_server_message::Msg::Answer(
+                    RtcControlAnswer::default(),
+                )),
+            };
+            drop(sender.send(Ok(message)).await);
+            return;
+        }
         if attach.session_id == REFUSED_SESSION_ID {
             let refusal = RtcSignalingError {
                 code: "command_failed".to_owned(),

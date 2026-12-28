@@ -1,7 +1,7 @@
 //! Live transcription through `StreamingService.StreamTranscribe`.
 
 use crate::client::Client;
-use crate::error::{Error, Result};
+use crate::error::{CloseReason, Error, Result};
 use crate::opening::{Opened, Opening};
 use crate::proto;
 use crate::proto::stream_input::Msg as Input;
@@ -143,7 +143,7 @@ impl TranscriptionInput {
         self.frames
             .send(proto::StreamInput { msg: Some(message) })
             .await
-            .map_err(|_| Error::Closed)
+            .map_err(|_| Error::Closed(CloseReason::Ended))
     }
 }
 

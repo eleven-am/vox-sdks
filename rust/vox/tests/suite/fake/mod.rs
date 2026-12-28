@@ -26,6 +26,7 @@ pub mod proto {
 
 pub const SESSION_ID: &str = "sess-1";
 pub const REFUSED_SESSION_ID: &str = "sess-refused";
+pub const MALFORMED_SESSION_ID: &str = "sess-malformed";
 
 #[derive(Default)]
 pub struct Log {

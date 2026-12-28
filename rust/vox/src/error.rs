@@ -11,6 +11,20 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// Result alias used across the SDK.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Why a stream or call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum CloseReason {
+    /// Vox ended the stream, or the caller closed it.
+    #[error("ended")]
+    Ended,
+    /// The transport broke while the stream was open.
+    #[error("interrupted")]
+    Interrupted,
+    /// The caller fell more than the event backlog behind, so the call was ended.
+    #[error("event consumer stalled")]
+    ConsumerStalled,
+}
+
 /// Failure of an SDK operation.
 ///
 /// Conversation `error` events are delivered as [`crate::Event::Error`] values, never as this type.
@@ -35,8 +49,8 @@ pub enum Error {
     },
 
     /// The stream or session has ended, so the operation can no longer be carried out.
-    #[error("the stream or session has ended")]
-    Closed,
+    #[error("the stream or session has ended: {0}")]
+    Closed(CloseReason),
 
     /// Vox refused to start a call: it answered the opening `session_update` or `attach` with an
     /// `error` event, which is a normal answer and not a contract violation.
@@ -81,7 +95,7 @@ impl Error {
     /// a status Vox itself sent stays [`Error::Rpc`].
     pub(crate) fn from_stream(status: tonic::Status) -> Self {
         if status.code() == Code::Cancelled || std::error::Error::source(&status).is_some() {
-            return Self::Closed;
+            return Self::Closed(CloseReason::Interrupted);
         }
         Self::from(status)
     }
@@ -92,6 +106,31 @@ impl From<tonic::Status> for Error {
         Self::Rpc {
             code: status.code(),
             message: status.message().to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_reads_are_closed_and_vox_statuses_stay_typed() {
+        let transport = tonic::Status::from_error(Box::new(std::io::Error::other("reset")));
+        let cases = [
+            (transport, "closed"),
+            (tonic::Status::cancelled("local"), "closed"),
+            (tonic::Status::unavailable("sent by Vox"), "rpc"),
+            (tonic::Status::internal("sent by Vox"), "rpc"),
+        ];
+        for (status, want) in cases {
+            let described = format!("{status:?}");
+            let got = match Error::from_stream(status) {
+                Error::Closed(CloseReason::Interrupted) => "closed",
+                Error::Rpc { .. } => "rpc",
+                _ => "other",
+            };
+            assert_eq!(got, want, "input {described}");
         }
     }
 }

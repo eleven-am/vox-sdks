@@ -4,7 +4,7 @@ use super::{GatewaySession, GatewayState, UpgradeRequest};
 use crate::conversation::pump::EVENT_BACKLOG;
 use crate::conversation::{ConversationCommands, SessionConfig};
 use crate::error::Result;
-use crate::error::{BoxError, Error};
+use crate::error::{BoxError, CloseReason, Error};
 use crate::rtc::{RtcBootstrap, RtcCall, RtcEvents};
 use crate::rtc_event::RtcEvent;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub(super) async fn attach(state: &GatewayState) -> Result<Attached> {
         .create_rtc_session(state.options.session.clone())
         .await?;
     let mut call = state.client.attach_rtc(&bootstrap.session_id).await?;
-    let events = call.events().ok_or(Error::Closed)?;
+    let events = call.events().ok_or(Error::Closed(CloseReason::Ended))?;
     Ok(Attached {
         bootstrap,
         call: Arc::new(call),

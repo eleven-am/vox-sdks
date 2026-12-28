@@ -3,7 +3,7 @@
 use super::codes::ErrorCode;
 use super::command::ResponseOutput;
 use super::event::Event;
-use crate::error::{Error, Result};
+use crate::error::{CloseReason, Error, Result};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -52,15 +52,15 @@ pub struct PendingStarts {
 
 #[derive(Debug, Default)]
 struct StartState {
-    closed: bool,
+    closed: Option<CloseReason>,
     waiting: HashMap<String, oneshot::Sender<StartOutcome>>,
 }
 
 impl PendingStarts {
     pub(crate) fn register(&self, generation: &str) -> Result<Registration<'_>> {
         let mut state = self.state();
-        if state.closed {
-            return Err(Error::Closed);
+        if let Some(reason) = state.closed {
+            return Err(Error::Closed(reason));
         }
         if state.waiting.contains_key(generation) {
             return Err(Error::InvalidArgument(format!(
@@ -109,13 +109,13 @@ impl PendingStarts {
         }
     }
 
-    pub(crate) fn close(&self) {
+    pub(crate) fn close(&self, reason: CloseReason) {
         let mut state = self.state();
-        state.closed = true;
+        state.closed.get_or_insert(reason);
         state.waiting.clear();
     }
 
-    pub(crate) fn is_closed(&self) -> bool {
+    pub(crate) fn closed(&self) -> Option<CloseReason> {
         self.state().closed
     }
 
@@ -134,7 +134,9 @@ impl Registration<'_> {
     pub(crate) async fn outcome(&mut self, timeout: Duration) -> Result<StartOutcome> {
         match tokio::time::timeout(timeout, &mut self.receiver).await {
             Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(_)) => Err(Error::Closed),
+            Ok(Err(_)) => Err(Error::Closed(
+                self.pending.closed().unwrap_or(CloseReason::Ended),
+            )),
             Err(_) => Err(Error::Timeout {
                 what: RESPONSE_START_STEP,
                 generation_id: Some(self.generation.clone()),
