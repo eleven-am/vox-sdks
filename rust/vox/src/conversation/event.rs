@@ -194,7 +194,8 @@ pub struct TranscriptDone {
     pub eou_probability: Option<f32>,
     /// Word timings; empty unless requested.
     pub words: Vec<Word>,
-    /// Present when requested and produced.
+    /// Present when requested, produced and well formed; malformed context is
+    /// omitted and the transcript is still delivered.
     pub speech_context: Option<SpeechContext>,
     /// The preview this final matches, when an eligible draft existed.
     pub preview_id: Option<u64>,

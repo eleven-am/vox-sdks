@@ -65,7 +65,8 @@ pub struct FinalTranscript {
     pub words: Vec<Word>,
     /// Segments in order.
     pub segments: Vec<Segment>,
-    /// Present when requested and produced.
+    /// Present when requested, produced and well formed; malformed context is
+    /// omitted and the transcript is still delivered.
     pub speech_context: Option<SpeechContext>,
 }
 

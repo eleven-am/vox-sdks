@@ -63,7 +63,7 @@ pub struct SpeechContextSoundSpan {
 /// Emotions, vocal style and sounds detected in a transcript's audio.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SpeechContext {
-    /// Always 2; any other version is rejected.
+    /// Always 2; a context with any other version is omitted.
     pub schema_version: u8,
     /// Which tracks are present.
     pub status: SpeechContextStatus,
@@ -317,6 +317,47 @@ mod tests {
             SpeechContext::from_wire(Some(wire)).is_some(),
             "input: a valid partial context whose emotion span has a score holding NaN; got none, want a context"
         );
+    }
+
+    #[test]
+    fn an_unset_value_in_a_known_field_omits_the_context() {
+        let valid = json!({"schema_version": 2, "status": "complete", "emotions": [], "vocal": [], "sounds": []});
+        for key in ["status", "emotions", "sounds"] {
+            let mut wire = to_struct(valid.as_object().unwrap());
+            wire.fields
+                .insert(key.to_owned(), prost_types::Value { kind: None });
+            assert!(
+                SpeechContext::from_wire(Some(wire)).is_none(),
+                "input: a complete context whose {key} holds an unset Value; got a context, want none"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_finite_sound_score_omits_the_context() {
+        let valid = json!({"schema_version": 2, "status": "complete", "emotions": [], "vocal": [], "sounds": [{"label": "bang", "start_ms": 0, "end_ms": 5, "score": 0.5}]});
+        for number in [f64::NAN, f64::INFINITY] {
+            let mut wire = to_struct(valid.as_object().unwrap());
+            let Some(prost_types::value::Kind::ListValue(list)) = wire
+                .fields
+                .get_mut("sounds")
+                .and_then(|value| value.kind.as_mut())
+            else {
+                panic!("sounds must be a list");
+            };
+            let Some(prost_types::value::Kind::StructValue(sound)) = list.values[0].kind.as_mut()
+            else {
+                panic!("the sound must be an object");
+            };
+            let score = prost_types::Value {
+                kind: Some(prost_types::value::Kind::NumberValue(number)),
+            };
+            sound.fields.insert("score".to_owned(), score);
+            assert!(
+                SpeechContext::from_wire(Some(wire)).is_none(),
+                "input: a complete context whose sound score is {number}; got a context, want none"
+            );
+        }
     }
 
     #[test]
