@@ -23,7 +23,6 @@ jobs:
       matrix:
         package:
           - typescript/vox-rtc-client
-          - typescript/vox-rtc-server
     defaults:
       run:
         working-directory: ${{ matrix.package }}

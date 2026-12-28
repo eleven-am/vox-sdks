@@ -1,0 +1,34 @@
+name: Verify TypeScript Vox SDK
+
+on:
+  pull_request:
+    paths:
+      - "typescript/vox/**"
+      - "typescript/vox-rtc-client/**"
+      - "proto/**"
+      - ".github/workflows/verify-typescript-vox.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 24]
+    defaults:
+      run:
+        working-directory: typescript/vox
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: typescript/vox/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run verify
