@@ -65,8 +65,8 @@ pub struct Transcript {
     pub processing_ms: i32,
     /// Segments in order.
     pub segments: Vec<Segment>,
-    /// Present when requested, produced and well formed; malformed context is
-    /// omitted and the transcript is still delivered.
+    /// Present when requested, produced, well formed and of a supported version;
+    /// otherwise omitted, and the transcript is still delivered.
     pub speech_context: Option<SpeechContext>,
 }
 

@@ -361,6 +361,21 @@ mod tests {
     }
 
     #[test]
+    fn sound_scores_of_exactly_zero_and_one_are_accepted() {
+        for score in [0.0, 1.0] {
+            let input = json!({"schema_version": 2, "status": "complete", "emotions": [], "vocal": [], "sounds": [{"label": "bang", "start_ms": 0, "end_ms": 5, "score": score}]});
+            let context = decode(input.clone());
+            assert_eq!(
+                context
+                    .and_then(|context| context.sounds)
+                    .map(|sounds| sounds[0].score),
+                Some(score),
+                "input {input}: want a context whose sound score is {score}"
+            );
+        }
+    }
+
+    #[test]
     fn partial_and_failed_shapes_decode() {
         let partial = json!({"schema_version": 2, "status": "partial", "sounds": [], "unavailable": ["speaker"]});
         let failed =
