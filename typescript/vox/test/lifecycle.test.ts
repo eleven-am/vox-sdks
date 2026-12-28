@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { Client } from "../src/index.js";
 import { expectEqual, expectVoxError } from "./expect.js";
+import { methods } from "../src/rpc.js";
+import { Transport } from "../src/transport.js";
 import { FakeVox } from "./fake-vox.js";
 import { recordUncaughtExceptions } from "./process-events.js";
 import { memberOf, ScriptedStream, until } from "./scripted-stream.js";
@@ -146,4 +148,18 @@ test("closing a conversation twice is safe", async () => {
   stream.end();
   await Promise.all([first, second]);
   await conversation.close();
+});
+
+test("draining a call Vox never ends cancels it after the timeout and resolves normally", async () => {
+  const transport = new Transport({ endpoint: fake.endpoint });
+  const ends: unknown[] = [];
+  const call = await transport.duplex(methods.converse, {
+    message: () => undefined,
+    end: (failure) => void ends.push(failure),
+  });
+  await call.write({});
+  await call.drain(50);
+  expectEqual("end notifications", "drain(50) on a silent Vox", ends, [undefined]);
+  await call.drain(50);
+  transport.close();
 });

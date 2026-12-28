@@ -78,7 +78,8 @@ export class Client {
    * @param audio - The encoded recording, at most 64 MiB.
    * @param options - Model, language, word timestamps, container hint and speech context.
    * @returns The transcript.
-   * @throws {VoxError} `protocol` over 64 MiB, or `token_unavailable`, `invalid_token`, `rpc`.
+   * @throws {RangeError} Over 64 MiB.
+   * @throws {VoxError} `token_unavailable`, `invalid_token` or `rpc`.
    */
   transcribe(audio: Uint8Array, options?: TranscribeOptions): Promise<Transcript> {
     return transcribe(this.#transport, audio, options);

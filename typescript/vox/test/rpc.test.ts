@@ -164,9 +164,11 @@ test("transcribe rejects audio over 64 MiB locally and accepts exactly 64 MiB", 
   fake.calls.length = 0;
   fake.unary("TranscriptionService.Transcribe", () => ({ model: "m", text: "ok", language: "en" }));
   const tooBig = new Uint8Array(64 * 1024 * 1024 + 1);
-  await expectVoxError("65 MiB", tooBig.byteLength, () => client.transcribe(tooBig), {
-    kind: "protocol",
-  });
+  await assert.rejects(
+    () => client.transcribe(tooBig),
+    RangeError,
+    `input: ${tooBig.byteLength} bytes, want RangeError`,
+  );
   expectEqual("network calls", tooBig.byteLength, fake.calls.length, 0);
   const exact = await client.transcribe(new Uint8Array(64 * 1024 * 1024));
   expectEqual("64 MiB text", 64 * 1024 * 1024, exact.text, "ok");

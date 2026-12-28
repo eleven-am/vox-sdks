@@ -1,4 +1,3 @@
-import { protocolError } from "../errors.js";
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
 import { decodeOptionalSpeechContext } from "../speech-context.js";
@@ -15,8 +14,8 @@ const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
  * @param audio - The encoded recording, at most 64 MiB.
  * @param options - Model, language, word timestamps, container hint and speech context.
  * @returns The transcript; Vox's retired `entities` and `topics` are left out.
- * @throws {VoxError} `protocol` when the audio exceeds 64 MiB (use the HTTP route instead);
- *   `token_unavailable`, `invalid_token` or `rpc` otherwise.
+ * @throws {RangeError} When the audio exceeds 64 MiB (use the HTTP route instead).
+ * @throws {VoxError} `token_unavailable`, `invalid_token` or `rpc`.
  */
 export async function transcribe(
   transport: Transport,
@@ -24,7 +23,7 @@ export async function transcribe(
   options: TranscribeOptions = {},
 ): Promise<Transcript> {
   if (audio.byteLength > MAX_AUDIO_BYTES) {
-    throw protocolError(
+    throw new RangeError(
       `audio is ${audio.byteLength} bytes; gRPC accepts at most 64 MiB, use the HTTP route for larger recordings`,
     );
   }
