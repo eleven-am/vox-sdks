@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-elixir-vox
+  group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -81,9 +81,16 @@ jobs:
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
-          status="$(curl -sS -o /dev/null -w '%{http_code}' "https://hex.pm/api/packages/eleven_vox/releases/$VERSION")"
+          body="$(mktemp)"
+          status="$(curl -sS -o "$body" -w '%{http_code}' "https://hex.pm/api/packages/eleven_vox/releases/$VERSION")"
           case "$status" in
-            200) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            200)
+              if ! jq -e '.has_docs == true' "$body" >/dev/null; then
+                echo "Version exists but could not verify Hex documentation. Check the registry before retrying." >&2
+                exit 1
+              fi
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
             404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unexpected registry status $status" >&2; exit 1 ;;
           esac
@@ -107,5 +114,15 @@ jobs:
         working-directory: elixir/vox
         run: mix deps.get --check-locked
       - if: steps.exists.outputs.published == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: elixir-package
+          path: checked
+      - if: steps.exists.outputs.published == 'false'
         working-directory: elixir/vox
-        run: mix hex.publish --yes
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          mix hex.build
+          cmp "../../checked/eleven_vox-$VERSION.tar" "eleven_vox-$VERSION.tar"
+          mix hex.publish --yes

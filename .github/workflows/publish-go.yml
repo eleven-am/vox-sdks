@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-go-vox
+  group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

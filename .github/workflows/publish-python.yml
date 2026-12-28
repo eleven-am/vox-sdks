@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-python-vox
+  group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -74,9 +74,16 @@ jobs:
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
-          status="$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/eleven-vox/$VERSION/json")"
+          body="$(mktemp)"
+          status="$(curl -sS -o "$body" -w '%{http_code}' "https://pypi.org/pypi/eleven-vox/$VERSION/json")"
           case "$status" in
-            200) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            200)
+              if ! jq -e '([.urls[].packagetype] | index("sdist") != null and index("bdist_wheel") != null)' "$body" >/dev/null; then
+                echo "Version exists but could not verify wheel and source distribution. Check the registry before retrying." >&2
+                exit 1
+              fi
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
             404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unexpected registry status $status" >&2; exit 1 ;;
           esac
