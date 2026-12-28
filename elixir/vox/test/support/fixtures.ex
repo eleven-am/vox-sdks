@@ -101,10 +101,12 @@ defmodule ElevenVox.Fixtures do
     {[%Vox.ConverseServerMessage{msg: {:error, e}}], :open}
   end
 
-  defp control(%{msg: {:session_update, %{voice: "expire"}}}),
-    do:
-      {[%Vox.RtcControlServerMessage{msg: {:closed, %Vox.RtcControlClosed{reason: "expired"}}}],
-       :hold}
+  defp expired(status) do
+    closed = %Vox.RtcControlClosed{reason: "expired"}
+    {[%Vox.RtcControlServerMessage{msg: {:closed, closed}}], status}
+  end
+
+  defp control(%{msg: {:session_update, %{voice: "expire"}}}), do: expired(:hold)
 
   defp control(%{msg: {:attach, m}}),
     do: rtc(:attached, %Vox.RtcSessionAttached{session_id: m.session_id})
@@ -119,13 +121,8 @@ defmodule ElevenVox.Fixtures do
   defp control(%{msg: {:candidate, m}}), do: rtc(:candidate, m)
   defp control(%{msg: {:candidates_complete, m}}), do: rtc(:candidates_complete, m)
 
-  defp control(%{msg: {:close, %{reason: "no trailers"}}}),
-    do: control(%{msg: {:session_update, %{voice: "expire"}}})
-
-  defp control(%{msg: {:close, %{reason: "trailers"}}}),
-    do:
-      {[%Vox.RtcControlServerMessage{msg: {:closed, %Vox.RtcControlClosed{reason: "expired"}}}],
-       14}
+  defp control(%{msg: {:close, %{reason: "no trailers"}}}), do: expired(:hold)
+  defp control(%{msg: {:close, %{reason: "trailers"}}}), do: expired(14)
 
   defp control(%{msg: {:close, m}}),
     do:
