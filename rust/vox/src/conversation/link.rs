@@ -122,4 +122,28 @@ mod tests {
             "input: two concurrent closes; got messages {messages:?}, want one"
         );
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_closes_with_a_full_queue_send_one_closing_message() {
+        let (outbound, mut received) = mpsc::channel(1);
+        outbound.send(0u8).await.unwrap();
+        let reader = tokio::spawn(async {});
+        let link = Link::new(outbound, reader, Arc::new(PendingStarts::default()));
+        let closing = async {
+            tokio::join!(link.end_with(1), link.end_with(2));
+        };
+        let collecting = async {
+            let mut messages = Vec::new();
+            while let Some(message) = received.recv().await {
+                messages.push(message);
+            }
+            messages
+        };
+        let ((), messages) = tokio::join!(closing, collecting);
+        let closing_messages = messages.iter().filter(|message| **message > 0).count();
+        assert_eq!(
+            closing_messages, 1,
+            "input: two concurrent closes while the queue is full; got messages {messages:?}, want one closing message"
+        );
+    }
 }
