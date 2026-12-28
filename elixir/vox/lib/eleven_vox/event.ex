@@ -45,8 +45,14 @@ defmodule ElevenVox.Event do
     end
   end
 
-  def decode(%{msg: {:answer, %{answer: nil}}}),
-    do: raise(Error, kind: :protocol, message: "missing SDP answer")
+  def decode(%{msg: {:answer, %{answer: %{type: "answer", sdp: sdp}}} = pair})
+      when is_binary(sdp) do
+    if String.trim(sdp) == "", do: raise(Error, kind: :protocol, message: "empty SDP answer")
+    pair
+  end
+
+  def decode(%{msg: {:answer, _}}),
+    do: raise(Error, kind: :protocol, message: "invalid SDP answer")
 
   def decode(%{msg: pair}), do: pair
 

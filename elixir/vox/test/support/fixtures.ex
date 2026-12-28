@@ -25,6 +25,11 @@ defmodule ElevenVox.Fixtures do
   end
 
   defp synthesize(%{input: "missing-message"}), do: {[], 7}
+
+  defp synthesize(%{input: "partial"}),
+    do: {[%Vox.AudioChunk{audio: <<0::32>>, sample_rate: 24000}], :hold}
+
+  defp synthesize(%{input: "bad-wire"}), do: {[{:raw, <<255>>}], :done}
   defp synthesize(%{input: "stall"}), do: {[], :hold}
   defp synthesize(%{input: "disconnect"}), do: {[], :drop}
 

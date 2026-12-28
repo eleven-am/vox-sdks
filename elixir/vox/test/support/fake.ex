@@ -2,21 +2,27 @@ defmodule ElevenVox.Fake do
   @moduledoc "Small in-process HTTP/2 gRPC test server for the generated Vox messages."
   import Bitwise
 
-  @doc "Serve one loopback connection and report each request to the test process."
+  @doc "Serve loopback connections and report each request to the test process."
   def start(owner) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listener)
 
     pid =
-      spawn_link(fn ->
-        with {:ok, socket} <- :gen_tcp.accept(listener),
-             {:ok, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"} <- :gen_tcp.recv(socket, 24) do
-          frame(socket, {4, 0, 0}, <<>>)
-          loop(socket, %{table: HPAX.new(4096), paths: %{}, owner: owner})
-        end
-      end)
+      spawn_link(fn -> accept(listener, owner) end)
 
     {pid, "http://127.0.0.1:#{port}"}
+  end
+
+  defp accept(listener, owner) do
+    with {:ok, socket} <- :gen_tcp.accept(listener) do
+      spawn_link(fn -> accept(listener, owner) end)
+
+      with {:ok, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"} <- :gen_tcp.recv(socket, 24) do
+        frame(socket, {4, 0, 0}, <<>>)
+        loop(socket, %{table: HPAX.new(4096), paths: %{}, owner: owner})
+        send(owner, {:disconnected, self()})
+      end
+    end
   end
 
   defp loop(socket, state) do
@@ -38,6 +44,7 @@ defmodule ElevenVox.Fake do
     {:ok, headers, table} = HPAX.decode(data, state.table)
     metadata = Map.new(headers)
     path = metadata[":path"] |> String.split("/") |> List.last()
+    send(state.owner, {:connection, path, self()})
     send(state.owner, {:headers, path, metadata["authorization"]})
     headers(socket, id, 4, [{":status", "200"}, {"content-type", "application/grpc"}])
     %{state | table: table, paths: Map.put(state.paths, id, path)}
@@ -70,7 +77,7 @@ defmodule ElevenVox.Fake do
     {frames, status} = reply.(msg)
 
     Enum.each(frames, fn value ->
-      bytes = Protobuf.encode(value)
+      bytes = encode(value)
       frame(socket, {0, 0, id}, <<0, byte_size(bytes)::32, bytes::binary>>)
     end)
 
@@ -81,6 +88,9 @@ defmodule ElevenVox.Fake do
     {data, _} = HPAX.encode(:no_store, list, HPAX.new(4096))
     frame(socket, {1, flags, id}, IO.iodata_to_binary(data))
   end
+
+  defp encode({:raw, bytes}), do: bytes
+  defp encode(value), do: Protobuf.encode(value)
 
   defp frame(socket, {type, flags, id}, data) do
     :gen_tcp.send(socket, <<byte_size(data)::24, type, flags, 0::1, id::31, data::binary>>)

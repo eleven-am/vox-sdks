@@ -28,7 +28,7 @@ defmodule ElevenVox.Gateway.Setup do
   defp await_hook(%Task{ref: ref} = task, tag) do
     receive do
       {^ref, outcome} ->
-        Process.demonitor(ref, [:flush])
+        Task.ignore(task)
         outcome
 
       {^tag, reason} ->

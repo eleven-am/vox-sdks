@@ -1,24 +1,60 @@
 defmodule ElevenVox.Response do
   @moduledoc false
-  alias ElevenVox.Error
+  alias ElevenVox.{Error, Client}
 
   @doc "Read one item per demand and interrupt blocked reads when the Mint connection exits."
-  def stream(items, connection, decode) do
-    Stream.resource(fn -> start(items, connection, decode) end, &next/1, &stop/1)
+  def stream(client, open, decode) do
+    Stream.resource(fn -> start(client, open, decode) end, &next/1, &stop/1)
   end
 
-  defp start(items, connection, decode) do
+  defp start(client, open, decode) do
     owner = self()
     ref = make_ref()
-    channel = Process.monitor(connection)
+    channel = Process.monitor(Client.connection(client))
 
     {pid, reader} =
       spawn_monitor(fn ->
-        monitor = Process.monitor(owner)
-        Enum.each(items, fn item -> deliver({owner, monitor, ref}, decode.(item)) end)
+        recipient = {owner, Process.monitor(owner), ref}
+        run(client, recipient, open, decode)
       end)
 
     %{channel: channel, reader: reader, pid: pid, ref: ref}
+  end
+
+  defp run(client, recipient, open, decode) do
+    reader = self()
+    {guard, ref} = spawn_monitor(fn -> guard(client, elem(recipient, 0), reader) end)
+
+    receive do
+      {^guard, {:ok, private}} ->
+        case Client.open(private, open) do
+          {:ok, items} -> Enum.each(items, fn item -> deliver(recipient, decode.(item)) end)
+          failure -> deliver(recipient, failure)
+        end
+
+      {^guard, failure} ->
+        deliver(recipient, failure)
+
+      {:DOWN, ^ref, _, _, _} ->
+        deliver(recipient, Error.fail(:closed, "channel closed"))
+    end
+  end
+
+  defp guard(client, owner, reader) do
+    read = Process.monitor(reader)
+    caller = Process.monitor(owner)
+    channel = Process.monitor(Client.connection(client))
+    result = Client.connect(client.endpoint, client.source)
+    send(reader, {self(), result})
+
+    with {:ok, private} <- result do
+      receive do
+        {:DOWN, watch, _, _, _} when watch in [caller, channel] -> Process.exit(reader, :kill)
+        {:DOWN, ^read, _, _, _} -> :ok
+      end
+
+      Client.close(private)
+    end
   end
 
   defp deliver({owner, monitor, ref}, item) do
@@ -56,7 +92,7 @@ defmodule ElevenVox.Response do
   defp stop(:done), do: :ok
 
   defp stop(s) do
-    Process.exit(s.pid, :shutdown)
+    Process.exit(s.pid, :kill)
     Process.demonitor(s.reader, [:flush])
     Process.demonitor(s.channel, [:flush])
   end

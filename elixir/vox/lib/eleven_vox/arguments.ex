@@ -12,7 +12,12 @@ defmodule ElevenVox.Arguments do
            do: raise(ArgumentError, "unsupported command")
 
     validate(field, payload)
-    Protobuf.encode(msg)
+    encode!(msg)
+  end
+
+  @doc "Check protobuf types without exposing field values in transport diagnostics."
+  def encode!(msg) do
+    Protobuf.encode_to_iodata(msg)
     :ok
   rescue
     _ in Protobuf.EncodeError -> raise ArgumentError, "invalid command field"

@@ -226,10 +226,8 @@ defmodule ElevenVox.Session do
   defp write(stream, nil), do: {:ok, stream}
 
   defp write(stream, msg) do
-    case GRPC.Stub.send_request(stream, msg) do
-      %GRPC.Client.Stream{} = next -> {:ok, next}
-      _ -> closed()
-    end
+    next = %GRPC.Client.Stream{} = GRPC.Stub.send_request(stream, msg)
+    {:ok, next}
   rescue
     _ -> closed()
   catch
@@ -239,6 +237,10 @@ defmodule ElevenVox.Session do
   defp opened(s, {kind, m}) when kind in [:error, :signaling_error] do
     error = struct(Error, Map.put(m, :kind, :rejected))
     {:stop, :normal, :ok, finish(s, {:error, error})}
+  end
+
+  defp opened(s, {:session_created, %{sample_rate: rate}}) when rate not in 8000..48000 do
+    {:stop, :normal, :ok, finish(s, Error.fail(:protocol, "invalid opening audio rate"))}
   end
 
   defp opened(s, {kind, _} = event) do

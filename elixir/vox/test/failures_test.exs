@@ -58,4 +58,41 @@ defmodule ElevenVox.FailuresTest do
     assert :ok = V.configure(call, [])
     assert :ok = V.close(call)
   end
+
+  test "halting playback closes the synthesis request and keeps the client usable", %{client: c} do
+    {:ok, chunks} = V.synthesize(c, "partial")
+    assert [{:ok, _}] = Enum.take(chunks, 1)
+    assert_receive {:connection, "Synthesize", pid}
+    assert_receive {:disconnected, ^pid}, 1000
+    assert {:ok, _} = V.health(c)
+  end
+
+  test "public API rejects bad field types before transport", %{client: c} do
+    assert_raise ArgumentError, fn -> V.show_model(c, 123) end
+    assert_raise ArgumentError, fn -> V.synthesize(c, 123) end
+    refute_receive {:headers, _, _}
+  end
+
+  test "empty structured SDP cannot become an answer" do
+    msg = %Vox.RtcControlAnswer{answer: %Vox.RtcSessionDescription{}}
+    assert_raise V.Error, fn -> V.Event.decode(%{msg: {:answer, msg}}) end
+  end
+
+  test "malformed protobuf ends synthesis with a protocol error", %{client: c} do
+    assert {:error, %{kind: :protocol}} = V.synthesize_all(c, "bad-wire")
+  end
+
+  test "connecting preserves the caller exit policy" do
+    {_, url} = V.Fake.start(self())
+
+    result =
+      Task.async(fn ->
+        Process.flag(:trap_exit, false)
+        {:ok, client} = V.connect(url)
+        V.close(client)
+        Process.info(self(), :trap_exit)
+      end)
+
+    assert {:trap_exit, false} = Task.await(result)
+  end
 end

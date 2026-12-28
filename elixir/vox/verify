@@ -8,6 +8,7 @@ mix format --check-formatted
 mix compile --force --warnings-as-errors
 mix xref graph --format cycles --fail-above 0
 mix run tools/profile.exs
+elixir tools/typecheck.exs
 mix test --warnings-as-errors
 mix hex.build
 MIX_ENV=test mix run examples/fake_check

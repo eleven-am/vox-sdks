@@ -17,30 +17,16 @@ defmodule ElevenVox.Gateway.Socket do
 
   defp start(opts, bootstrap, call) do
     ready = Wire.ready(bootstrap)
-    result = with :ok <- V.Gateway.Setup.run(opts, call), do: V.Session.admit(call)
 
-    case result do
+    with :ok <- V.Gateway.Setup.run(opts, call),
+         {:ok, state} <- prepare_reader(call, bootstrap, opts) do
+      {:push, ready, state}
+    else
       {:ended, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
         {:stop, :normal, {1000, reason}, %{}}
 
       {:ended, _} ->
         {:stop, :normal, {1000, "control_stream_ended"}, %{}}
-
-      :ok ->
-        owner = self()
-        {reader, ref} = spawn_monitor(fn -> read(owner, call) end)
-
-        state = %{
-          call: call,
-          session_id: bootstrap.session_id,
-          reader: reader,
-          ref: ref,
-          pending: %{},
-          generated: false,
-          on_event: opts[:on_event]
-        }
-
-        {:push, ready, state}
 
       {:error, reason} when is_binary(reason) and byte_size(reason) in 1..123 ->
         V.close(call, reason)
@@ -52,9 +38,42 @@ defmodule ElevenVox.Gateway.Socket do
     end
   end
 
-  defp read(owner, call) do
+  defp prepare_reader(call, bootstrap, opts) do
+    owner = self()
+    {reader, ref} = spawn_monitor(fn -> await_admission(owner, call) end)
+
+    state = %{
+      call: call,
+      session_id: bootstrap.session_id,
+      reader: reader,
+      ref: ref,
+      pending: %{},
+      generated: false,
+      on_event: opts[:on_event]
+    }
+
+    case V.Session.admit(call) do
+      :ok ->
+        send(reader, :admitted)
+        {:ok, state}
+
+      failure ->
+        Process.exit(reader, :kill)
+        Process.demonitor(ref, [:flush])
+        failure
+    end
+  end
+
+  defp await_admission(owner, call) do
     monitor = Process.monitor(owner)
 
+    receive do
+      :admitted -> read(owner, call, monitor)
+      {:DOWN, ^monitor, _, _, _} -> :ok
+    end
+  end
+
+  defp read(owner, call, monitor) do
     Enum.each(V.events(call), fn event ->
       send(owner, {:vox_event, self(), event})
 

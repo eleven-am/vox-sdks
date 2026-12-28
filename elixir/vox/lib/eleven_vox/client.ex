@@ -3,21 +3,23 @@ defmodule ElevenVox.Client do
   alias ElevenVox.Error
   @derive {Inspect, except: [:channel, :source]}
   @enforce_keys [:channel, :source]
-  defstruct [:channel, :source]
+  defstruct [:channel, :source, :endpoint]
 
   @doc "Connect to an origin using system roots. Only loopback permits no source."
   def connect(endpoint, source) do
     url = URI.new!(endpoint)
     validate!(url, source)
-    options = [adapter: GRPC.Client.Adapters.Mint] ++ tls(url.scheme)
+    options = [adapter: GRPC.Client.Adapters.Mint, codec: ElevenVox.Codec] ++ tls(url.scheme)
 
     address =
       if String.contains?(url.host, ":"),
         do: "ipv6:[#{url.host}]:#{url.port}",
         else: endpoint
 
-    case GRPC.Stub.connect(address, options) do
-      {:ok, ch} -> {:ok, %__MODULE__{channel: ch, source: source}}
+    connection = Task.async(fn -> GRPC.Stub.connect(address, options) end)
+
+    case Task.await(connection, :infinity) do
+      {:ok, ch} -> {:ok, %__MODULE__{channel: ch, source: source, endpoint: endpoint}}
       {:error, reason} -> Error.rpc(reason, nil)
     end
   end
@@ -65,11 +67,10 @@ defmodule ElevenVox.Client do
 
   @doc "Start an authorized unary RPC, translating transport failures."
   def request(client, method, message) do
+    ElevenVox.Arguments.encode!(message)
+
     with {:ok, token} <- resolve(client.source) do
-      case method.(client.channel, message, options(token)) do
-        {:ok, _} = ok -> ok
-        {:error, e} -> Error.rpc(e, token)
-      end
+      method.(client.channel, message, options(token)) |> result(token)
     end
   catch
     :exit, _ -> Error.fail(:closed, "channel closed")
@@ -92,6 +93,7 @@ defmodule ElevenVox.Client do
   defp options(token), do: [metadata: %{"authorization" => "Bearer " <> token}]
 
   @doc "Translate one gRPC response, redacting sensitive diagnostics."
+  def result({:ok, :malformed_protobuf}, _), do: Error.fail(:protocol, "malformed protobuf")
   def result({:ok, _} = ok, _), do: ok
   def result({:error, %{status: _} = e}, token), do: Error.rpc(e, token)
   def result({:error, _}, _), do: Error.fail(:closed, "stream interrupted")
