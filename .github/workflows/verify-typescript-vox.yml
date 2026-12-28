@@ -5,15 +5,19 @@ on:
     branches: [main]
     paths:
       - "typescript/vox/**"
-      - "typescript/vox-rtc-client/**"
       - "proto/**"
+      - "fixtures/**"
       - ".github/workflows/verify-typescript-vox.yml"
+      - ".github/workflows/publish-typescript.yml"
+      - ".github/actions/setup-node/**"
   pull_request:
     paths:
       - "typescript/vox/**"
-      - "typescript/vox-rtc-client/**"
       - "proto/**"
+      - "fixtures/**"
       - ".github/workflows/verify-typescript-vox.yml"
+      - ".github/workflows/publish-typescript.yml"
+      - ".github/actions/setup-node/**"
   workflow_call:
 
 permissions:
@@ -30,10 +34,11 @@ jobs:
         working-directory: typescript/vox
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
         with:
           node-version: ${{ matrix.node-version }}
-          cache: npm
           cache-dependency-path: typescript/vox/package-lock.json
       - run: npm ci
       - run: npm run typecheck

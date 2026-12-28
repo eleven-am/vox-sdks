@@ -20,13 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - uses: ./.github/actions/require-main-ancestry
       - id: package
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ ! "$REF_NAME" =~ ^go/vox/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected go/vox/vX.Y.Z, got $REF_NAME" >&2
+          if [[ ! "$REF_NAME" =~ ^go/vox/v(0|1)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected go/vox/v0.Y.Z or go/vox/v1.Y.Z, got $REF_NAME" >&2
             exit 1
           fi
           cmp LICENSE go/vox/LICENSE
@@ -40,10 +42,10 @@ jobs:
     needs: [resolve, test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.27.5"
-          cache: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
       - env:
           GOPROXY: https://proxy.golang.org
           VERSION: ${{ needs.resolve.outputs.version }}
