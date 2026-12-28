@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { expectEqual } from "./expect.js";
-import { connect, startRelay, type RelayHarness } from "./relay-harness.js";
+import { connect, startRelay, type HarnessOptions, type RelayHarness } from "./relay-harness.js";
 import { memberOf, until, type ScriptedStream, type WireMessage } from "./scripted-stream.js";
 
 let harness: RelayHarness | undefined;
@@ -229,32 +229,53 @@ test("a refused session forwards nothing in either direction while its teardown 
   await browser.closed;
 });
 
-test("a refusal after the control stream already ended reports the refusal everywhere", async () => {
-  let refuse: () => void = () => undefined;
-  const gate = new Promise<void>((_resolve, reject) => {
-    refuse = () => reject(new Error("not allowed"));
-  });
-  let hookRunning = false;
-  const closed: string[] = [];
-  harness = await startRelay({
-    onSession: () => {
-      hookRunning = true;
-      return gate;
-    },
-    onSessionClosed: (context) => void closed.push(context.reason),
-  });
-  const browser = await connect(harness);
-  await until("hook is running", () => hookRunning);
-  harness.vox.end();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  refuse();
-  const outcome = await browser.closed;
-  expectEqual(
-    "refusal wins",
-    "control stream ended, then the hook refused",
-    [browser.frames.map((frame) => frame.payload), outcome, closed],
-    [[{ message: "not allowed" }], { code: 1011, reason: "not allowed" }, ["not allowed"]],
-  );
+test("the call ending while the hook is held ends the session at once, and the hook's late refusal is ignored", async () => {
+  const deadline = <Value>(label: string, wait: Promise<Value>): Promise<Value> =>
+    Promise.race([
+      wait,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error(`${label} still pending after 1 s`)), 1000),
+      ),
+    ]);
+  for (const [name, end, reason] of [
+    ["upstream EOF", (vox: ScriptedStream) => vox.end(), "control_stream_ended"],
+    [
+      "upstream failure",
+      (vox: ScriptedStream) => vox.fail(14, "vox restarting"),
+      "control_stream_failed",
+    ],
+  ] as const) {
+    let refuse: () => void = () => undefined;
+    const latch = new Promise<void>((_resolve, reject) => {
+      refuse = () => reject(new Error("late refusal"));
+    });
+    let hookRunning = false;
+    let upstreamEnded = false;
+    const closed: string[] = [];
+    harness = await startRelay({
+      onSession: (_request, call) => {
+        hookRunning = true;
+        call.observe({ event: () => undefined, end: () => void (upstreamEnded = true) });
+        return latch;
+      },
+      onSessionClosed: (context) => void closed.push(context.reason),
+    });
+    const browser = await connect(harness);
+    await until("hook is running", () => hookRunning);
+    end(harness.vox);
+    await until("the SDK saw the end", () => upstreamEnded);
+    const outcome = await deadline(`${name}: browser close`, browser.closed);
+    await deadline(`${name}: relay.close`, harness.relay.close("test_complete"));
+    refuse();
+    expectEqual(
+      name,
+      "call ended while the hook is held by a latch that is never released in time",
+      [browser.frames.map((frame) => frame.type), outcome, closed],
+      [[], { code: 1000, reason }, [reason]],
+    );
+    await harness.stop();
+    harness = undefined;
+  }
 });
 
 test("a buffer overflow while the hook never settles still closes the session and lets relay.close finish", async () => {
@@ -332,14 +353,11 @@ test("a hook that watches the call to its end, and an early upstream failure, ne
 
 test("a closed event from Vox while the session starts ends it with that reason and never sends ready", async () => {
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-  const paths = [
+  const paths: { name: string; options: HarnessOptions }[] = [
     {
       name: "hook path",
       options: {
-        onSession: async (
-          _request: unknown,
-          call: { sendClientEvent(n: string, j: string): Promise<void> },
-        ) => {
+        onSession: async (_request, call) => {
           await call.sendClientEvent("probe", "{}");
           await sleep(150);
         },
@@ -365,7 +383,7 @@ test("a closed event from Vox while the session starts ends it with that reason 
     harness = await startRelay({
       ...options,
       onSessionClosed: (context) => void closed.push(context.reason),
-    } as Parameters<typeof startRelay>[0]);
+    });
     const browser = await connect(harness);
     const outcome = await browser.closed;
     expectEqual(

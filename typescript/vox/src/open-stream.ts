@@ -26,9 +26,11 @@ export interface HandshakeSpec<Outgoing, Incoming, Event, Ready> {
 }
 
 /** An opened stream past its handshake. */
-export interface OpenedStream<Outgoing, Incoming, Event> {
+export interface OpenedStream<Outgoing, Incoming, Event, Ready> {
   readonly call: DuplexCall<Outgoing, Incoming>;
   readonly events: EventStream<Event>;
+  /** What `accept` returned when it completed the handshake. */
+  readonly ready: Ready;
 }
 
 /** Hands handshake messages to the opener's wait without queueing them. */
@@ -71,13 +73,13 @@ class HandshakeSource<Incoming> implements Observable<Incoming> {
  *
  * @param transport - The Vox channel.
  * @param spec - The method, first message, handshake and decoder.
- * @returns The call and its event stream.
+ * @returns The call, its event stream and what `accept` returned.
  * @throws {VoxError} Any open or handshake failure, including `timeout`, `closed` and `rejected`.
  */
 export async function openWithHandshake<Outgoing, Incoming, Event, Ready>(
   transport: Transport,
   spec: HandshakeSpec<Outgoing, Incoming, Event, Ready>,
-): Promise<OpenedStream<Outgoing, Incoming, Event>> {
+): Promise<OpenedStream<Outgoing, Incoming, Event, Ready>> {
   const live: { call?: DuplexCall<Outgoing, Incoming> } = {};
   const events = new EventStream<Event>(() => live.call?.cancel());
   const handshake = new HandshakeSource<Incoming>();
@@ -114,8 +116,7 @@ export async function openWithHandshake<Outgoing, Incoming, Event, Ready>(
     const written = live.call.write(spec.first);
     const answered = wait.outcome();
     await Promise.race([written, answered]);
-    await answered;
-    return { call: live.call, events };
+    return { call: live.call, events, ready: await answered };
   } catch (failure) {
     wait.dispose();
     live.call.cancel();

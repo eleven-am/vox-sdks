@@ -199,3 +199,28 @@ test("a finished configure never answers or releases a newer one", async () => {
     speechContext: true,
   });
 });
+
+test("settings given as an object with getters are snapshotted too", async () => {
+  const updates: Record<string, unknown>[] = [];
+  serveAttach((message) => {
+    if (memberOf(message) === "session_update") {
+      updates.push(message["session_update"] as Record<string, unknown>);
+    }
+  });
+  const call = await attached();
+  class GetterSettings {
+    get speechContext(): boolean {
+      return true;
+    }
+  }
+  const applying = call.configure(new GetterSettings());
+  await until("update at Vox", () => updates.length === 1);
+  stream.send({ conversation: { session_created: {} } });
+  await applying;
+  expectEqual(
+    "getter settings",
+    "speechContext from a prototype getter",
+    [updates[0]?.["speech_context"], call.recognition.speechContext],
+    [true, true],
+  );
+});

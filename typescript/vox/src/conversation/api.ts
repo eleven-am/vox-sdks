@@ -3,11 +3,12 @@ import { rejectedError, timeoutError } from "../errors.js";
 import { awaitEvent, type WaitOptions } from "../await-event.js";
 import type { Drainable } from "../duplex.js";
 import type { EventObserver, EventStream, Observable, Unsubscribe } from "../event-stream.js";
-import type {
-  ConversationCommand,
-  ResponseOutputOptions,
-  ResponseStart,
-  SessionConfig,
+import {
+  snapshotSessionConfig,
+  type ConversationCommand,
+  type ResponseOutputOptions,
+  type ResponseStart,
+  type SessionConfig,
 } from "./commands.js";
 import type { ConversationEvent, ErrorCode, ResponseOutput } from "./events.js";
 
@@ -186,7 +187,7 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
    * @returns Resolves when Vox has applied the settings.
    */
   configure(config: SessionConfig, options: WaitOptions = {}): Promise<void> {
-    const settings = Object.freeze({ ...config });
+    const settings = snapshotSessionConfig(config);
     const previous = this.#configureTail;
     let release: () => void = () => undefined;
     this.#configureTail = new Promise<void>((resolve) => {

@@ -1,4 +1,5 @@
 import type { JsonObject } from "../json.js";
+import { optionalField } from "../wire/fields.js";
 
 /**
  * Session settings sent when a conversation starts. Every field is optional and
@@ -15,6 +16,28 @@ export interface SessionConfig {
   readonly includeWordTimestamps?: boolean;
   readonly speechContext?: boolean;
   readonly turnPreviews?: boolean;
+}
+
+/**
+ * Copies the known fields of session settings into a frozen object, reading each
+ * once, so later changes by the caller, and getters on the caller's object, are
+ * handled the same way.
+ *
+ * @param config - The caller's settings.
+ * @returns A frozen snapshot holding only the fields that were set.
+ */
+export function snapshotSessionConfig(config: SessionConfig): SessionConfig {
+  return Object.freeze({
+    ...optionalField("sttModel", config.sttModel),
+    ...optionalField("ttsModel", config.ttsModel),
+    ...optionalField("voice", config.voice),
+    ...optionalField("language", config.language),
+    ...optionalField("sampleRate", config.sampleRate),
+    ...optionalField("turnProfile", config.turnProfile),
+    ...optionalField("includeWordTimestamps", config.includeWordTimestamps),
+    ...optionalField("speechContext", config.speechContext),
+    ...optionalField("turnPreviews", config.turnPreviews),
+  });
 }
 
 /** Per-response output selection. Omitted fields inherit the session configuration. */

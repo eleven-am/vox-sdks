@@ -11,7 +11,7 @@ import type {
   WireConverseServerMessage,
 } from "../wire/conversation-messages.js";
 import { ConversationApi, recognitionOf, type RecognitionOptions } from "./api.js";
-import type { ConversationCommand, SessionConfig } from "./commands.js";
+import { snapshotSessionConfig, type ConversationCommand, type SessionConfig } from "./commands.js";
 import { decodeConversationMessage, errorCodeOf } from "./decode.js";
 import { encodeCommand } from "./encode.js";
 import type { ConversationEvent } from "./events.js";
@@ -125,15 +125,11 @@ export async function converse(
   config: SessionConfig,
   options: WaitOptions = {},
 ): Promise<Conversation> {
-  const settings = Object.freeze({ ...config });
-  let acknowledgedRate: number | undefined;
+  const settings = snapshotSessionConfig(config);
   const opened = await openWithHandshake(transport, {
     method: methods.converse,
     first: encodeCommand({ type: "configure", config: settings }),
-    accept: (message) => {
-      acknowledgedRate = acceptSessionCreated(message);
-      return acknowledgedRate === undefined ? undefined : true;
-    },
+    accept: acceptSessionCreated,
     decode: decodeConversationMessage,
     wait: { timeoutMs: options.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS, what: "session created" },
   });
@@ -141,6 +137,6 @@ export async function converse(
     opened.call,
     opened.events,
     recognitionOf(settings),
-    acknowledgedRate || settings.sampleRate || undefined,
+    opened.ready || settings.sampleRate || undefined,
   );
 }

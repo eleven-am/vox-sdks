@@ -1,6 +1,5 @@
 import type { IncomingMessage } from "node:http";
 import { WebSocket, type RawData } from "ws";
-import type { VoxError } from "../errors.js";
 import type { JsonObject } from "../json.js";
 import type { RecognitionOptions } from "../conversation/api.js";
 import type { RtcBootstrap } from "../rtc/bootstrap.js";
@@ -109,7 +108,7 @@ export class RelaySession {
   #phase: Phase = { kind: "ending" };
   #pendingOfferId: string | undefined;
   #generatedOffer = false;
-  #upstreamEnd: { readonly failure: VoxError | undefined } | undefined;
+  #refused = false;
   #closing: Promise<void> | undefined;
   readonly #closed: Promise<void>;
   #markClosed: () => void = () => undefined;
@@ -142,7 +141,9 @@ export class RelaySession {
    * `session_update` when there is none) and tells the browser it is ready.
    * Until the hook accepts, events from Vox and messages from the browser are
    * held; a refusal drops them, and the refusal reason wins over any close
-   * requested meanwhile.
+   * requested meanwhile. If the call ends while the hook is still running, the
+   * session ends at once with `control_stream_ended` or `control_stream_failed`,
+   * without waiting for the hook, unless the hook already refused.
    *
    * @returns Resolves when the session is ready or has been closed.
    */
@@ -154,7 +155,9 @@ export class RelaySession {
     this.#call.observe({
       event: () => undefined,
       end: (failure) => {
-        this.#upstreamEnd = { failure };
+        if (this.#phase.kind !== "starting" || this.#refused) return;
+        const reason = failure ? "control_stream_failed" : "control_stream_ended";
+        void this.#terminate(reason, CloseCode.normal);
       },
     });
     void this.#pump();
@@ -173,11 +176,6 @@ export class RelaySession {
     }
     if (starting.requested !== undefined) {
       await this.#terminate(starting.requested.reason, starting.requested.socketCode);
-      return;
-    }
-    if (this.#upstreamEnd !== undefined) {
-      const reason = this.#upstreamEnd.failure ? "control_stream_failed" : "control_stream_ended";
-      await this.#terminate(reason, CloseCode.normal);
       return;
     }
     this.#phase = { kind: "ready" };
@@ -224,6 +222,7 @@ export class RelaySession {
       else await this.#hooks.onSession(request, this.#call);
       return undefined;
     } catch (failure) {
+      this.#refused = true;
       return failure ?? new Error("the session hook failed");
     }
   }
