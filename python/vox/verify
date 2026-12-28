@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+trap 'echo "Not tested: live ISIS, GPU audio, browser media and voice administration."' EXIT
+uv lock --check
+ruff format --check . examples/live_check
+ruff check . examples/live_check
+python tools/limits.py
+python -m mypy src/eleven_vox
+python -m pytest -q
+uv build --wheel
+python examples/fake_check.py

@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 from . import vox_pb2 as p
-from .transcription import SpeechContext, context_of
-from .transport import Protocol
+from .speech_context import SpeechContext, context_of
+from .errors import Protocol
 
 
 class _OpenEnum(StrEnum):

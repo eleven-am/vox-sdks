@@ -6,7 +6,10 @@ from eleven_vox import vox_pb2 as p, vox_pb2_grpc as g
 
 
 class Health(g.HealthServiceServicer):
+    count = 0
+
     async def Health(self, request, context):
+        self.count += 1
         return p.HealthResponse(
             status=dict(context.invocation_metadata()).get("authorization", "open")
         )
@@ -18,7 +21,8 @@ def test_credentials():
 
 async def check_credentials():
     server = grpc.aio.server()
-    g.add_HealthServiceServicer_to_server(Health(), server)
+    health = Health()
+    g.add_HealthServiceServicer_to_server(health, server)
     port = server.add_insecure_port("127.0.0.1:0")
     await server.start()
     tokens = iter(["one", "two", "", "a b", "a\n", "é"])
@@ -29,15 +33,22 @@ async def check_credentials():
     endpoint = f"http://127.0.0.1:{port}"
     try:
         async with Client(endpoint) as c:
-            assert (await c.health()).status == "open"
+            assert (await c.health()).status == "open", "input: check_credentials"
         async with Client(endpoint, source) as c:
             for value in ["one", "two"]:
-                assert (await c.health()).status == f"Bearer {value}"
+                assert (await c.health()).status == f"Bearer {value}", (
+                    "input: check_credentials"
+                )
             for _ in range(4):
                 with pytest.raises(InvalidToken):
                     await c.health()
             with pytest.raises(TokenUnavailable) as failure:
                 await c.health()
-            assert isinstance(failure.value.cause, RuntimeError)
+            assert isinstance(failure.value.cause, RuntimeError), (
+                "input: check_credentials"
+            )
+            assert health.count == 3, (
+                f"invalid credentials: got {health.count} requests, want 3 valid requests only"
+            )
     finally:
         await server.stop(0)

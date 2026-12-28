@@ -1,73 +1,13 @@
 """Transcript and audio streaming types."""
 
 from dataclasses import dataclass
-from google.protobuf.json_format import MessageToDict
+from typing import NamedTuple
+from collections.abc import AsyncGenerator
+from .speech_context import SpeechContext, context_of
 import grpc
 import asyncio
-from . import vox_pb2 as p, vox_pb2_grpc as g
-from .transport import Closed, Protocol
-
-
-@dataclass(frozen=True)
-class Span:
-    """A detected sound, vocalization or emotion interval."""
-
-    label: str
-    start_ms: int
-    end_ms: int
-    score: float | None = None
-
-
-@dataclass(frozen=True)
-class SpeechContext:
-    """Version two speech context with absent tracks preserved."""
-
-    schema_version: int
-    status: str
-    emotions: list[Span] | None = None
-    vocal: list[Span] | None = None
-    sounds: list[Span] | None = None
-    unavailable: list[str] | None = None
-
-
-def context_of(msg):
-    """Decode optional context without inventing missing tracks."""
-    if not msg.HasField("speech_context"):
-        return None
-    try:
-        return _context(MessageToDict(msg.speech_context))
-    except (KeyError, ValueError, TypeError, OverflowError):
-        raise Protocol("malformed speech context") from None
-
-
-def _context(data):
-    unavailable = data.get("unavailable")
-    if unavailable is not None and (
-        not isinstance(unavailable, list)
-        or not all(isinstance(x, str) for x in unavailable)
-    ):
-        raise Protocol("invalid unavailable tracks")
-    if not isinstance(data.get("status"), str):
-        raise Protocol("invalid speech context status")
-    if data.get("schema_version") != 2:
-        raise Protocol("expected speech context v2")
-
-    def track(key):
-        if data.get(key) is None:
-            return None
-        return [
-            Span(v["label"], int(v["start_ms"]), int(v["end_ms"]), v.get("score"))
-            for v in data[key]
-        ]
-
-    return SpeechContext(
-        2,
-        data["status"],
-        track("emotions"),
-        track("vocal"),
-        track("sounds"),
-        data.get("unavailable"),
-    )
+from . import vox_pb2 as p
+from .errors import Closed, Protocol
 
 
 @dataclass(frozen=True)
@@ -120,9 +60,12 @@ class Partial:
 
 
 @dataclass(frozen=True)
-class Final(Partial):
+class Final:
     """Completed utterance with optional timing and context."""
 
+    text: str
+    start_ms: int
+    end_ms: int
     audio_duration_ms: int
     processing_duration_ms: int
     model: str
@@ -130,7 +73,6 @@ class Final(Partial):
     words: list[p.WordTimestamp]
     segments: list[p.TranscriptSegment]
     speech_context: SpeechContext | None
-    is_partial: bool = False
 
 
 def _event(msg):
@@ -204,24 +146,14 @@ async def _events(call):
         call.cancel()
 
 
-async def open_transcription(rpc, config):
-    """Wait for the configuration acknowledgement before exposing input."""
-    call = await rpc.open(g.StreamingServiceStub(rpc.channel).StreamTranscribe)
-    try:
-        await call.write(p.StreamInput(config=config))
-        first = await call.read()
-        if first is grpc.aio.EOF:
-            raise Closed()
-        if first.HasField("error"):
-            reason = first.error.message
-            if call.token:
-                reason = reason.replace(call.token, "[redacted]")
-            raise Protocol(
-                f"transcription configuration rejected before ready: {reason}"
-            )
-        if not first.HasField("ready"):
-            raise Protocol("expected ready")
-        return TranscriptionInput(call), _events(call)
-    except BaseException:
-        call.cancel()
-        raise
+class TranscriptionStream(NamedTuple):
+    """Configured input and the ordered server event iterator."""
+
+    input: TranscriptionInput
+    events: AsyncGenerator
+
+    @classmethod
+    async def open(cls, call, config, timeout=5):
+        """Return both halves after ready, or raise CommandRejected or Timeout."""
+        await call.handshake(p.StreamInput(config=config), "ready", timeout)
+        return cls(TranscriptionInput(call), _events(call))

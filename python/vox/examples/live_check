@@ -2,6 +2,8 @@
 """Exercise the deployed Vox service using credentials supplied by the operator."""
 
 import asyncio
+from eleven_vox import TokenUnavailable, Rejected, Rpc, CommandRejected, Timeout
+
 import base64
 import http.client
 import io
@@ -14,6 +16,8 @@ from eleven_vox import Client, SessionConfig, StreamConfig, TranscriptDone, Fina
 from eleven_vox.vox_pb2 import ConversationResponseDone
 
 ORIGIN = "https://vox.horus.maix.ovh"
+_FRAME_MS = 20
+_SAMPLE_BYTES = 2
 
 
 def fetch():
@@ -56,7 +60,7 @@ def wav(pcm, rate):
 
 def frames(data, rate):
     """Split PCM at twenty millisecond intervals."""
-    width = rate // 25
+    width = rate * _FRAME_MS * _SAMPLE_BYTES // 1000
     for i in range(0, len(data), width):
         yield data[i : i + width]
 
@@ -75,32 +79,37 @@ class Checks:
     """Reuse the synthesized recording across speech checks."""
 
     def __init__(self, client):
-        self.c = client
+        self.client = client
+        self.pcm = b""
+        self.rate = 0
+        self.wav = b""
 
     async def health(self):
         """Exercise the health step against Vox."""
-        await self.c.health()
+        await self.client.health()
 
     async def models(self):
         """Exercise the models step against Vox."""
-        await self.c.list_models()
+        await self.client.list_models()
 
     async def synthesize(self):
         """Exercise the synthesize step against Vox."""
-        self.pcm, self.rate = await self.c.synthesize_all("This is a Vox SDK check.")
+        self.pcm, self.rate = await self.client.synthesize_all(
+            "This is a Vox SDK check."
+        )
         if not self.pcm:
             raise EOFError
         self.wav = wav(self.pcm, self.rate)
 
     async def transcribe(self):
         """Exercise the transcribe step against Vox."""
-        result = await self.c.transcribe(self.wav, format_hint="wav")
+        result = await self.client.transcribe(self.wav, format_hint="wav")
         if "check" not in result.text.lower():
             raise ValueError
 
     async def stream(self):
         """Exercise the stream step against Vox."""
-        writer, events = await self.c.stream_transcription(
+        writer, events = await self.client.stream_transcription(
             StreamConfig(sample_rate=self.rate)
         )
         for frame in frames(self.pcm, self.rate):
@@ -111,14 +120,16 @@ class Checks:
 
     async def converse(self):
         """Exercise the converse step against Vox."""
-        call = await self.c.converse(SessionConfig(sample_rate=self.rate))
+        call = await self.client.converse(SessionConfig(sample_rate=self.rate))
         events = call.events()
         try:
             for frame in frames(self.pcm + bytes(3 * self.rate), self.rate):
                 await call.send_audio(frame, self.rate)
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(_FRAME_MS / 1000)
             await until(events, TranscriptDone)
             generation = await call.speak_text("Check complete.")
+            if isinstance(generation, Rejected):
+                raise CommandRejected(generation.code, generation.message)
             await until(events, ConversationResponseDone, generation)
         finally:
             async with asyncio.timeout(5):
@@ -126,34 +137,37 @@ class Checks:
 
     async def rtc(self):
         """Exercise the rtc step against Vox."""
-        bootstrap = await self.c.create_rtc_session()
-        call = await self.c.attach_rtc(bootstrap.session_id)
+        bootstrap = await self.client.create_rtc_session()
+        call = await self.client.attach_rtc(bootstrap.session_id)
         await call.close("check complete")
 
     async def voices(self):
         """Exercise the voices step against Vox."""
-        await self.c.list_voices()
+        await self.client.list_voices()
 
     async def admin(self):
         """Exercise the admin step against Vox."""
-        created = await self.c.create_voice(f"sdk-check-{uuid.uuid4()}", self.wav)
-        result = await self.c.delete_voice(created.voice.id)
+        created = await self.client.create_voice(f"sdk-check-{uuid.uuid4()}", self.wav)
+        result = await self.client.delete_voice(created.voice.id)
         if not result.deleted:
             raise RuntimeError
 
 
 def _reason(exc):
-    return {
-        "ValueError": "transcription did not contain check",
-        "TokenUnavailable": "check ISIS credentials and availability",
-        "EOFError": "missing audio or expected event",
-        "TimeoutError": "step timed out",
-        "RuntimeError": "voice deletion not confirmed",
-        "AttributeError": "synthesis prerequisite failed",
-    }.get(
-        type(exc).__name__,
-        getattr(getattr(exc, "code", None), "name", type(exc).__name__),
-    )
+    if isinstance(exc, Rpc):
+        return exc.code.name
+    if isinstance(exc, CommandRejected):
+        return "Vox rejected the command"
+    reasons = {
+        ValueError: "unexpected transcription or value",
+        TokenUnavailable: "check ISIS credentials and availability",
+        EOFError: "missing audio or expected event",
+        TimeoutError: "step timed out",
+        Timeout: "event timed out",
+        RuntimeError: "operation failed",
+        LookupError: "synthesis prerequisite failed",
+    }
+    return reasons.get(type(exc), type(exc).__name__)
 
 
 async def main():
@@ -176,6 +190,11 @@ async def main():
         for step in steps:
             try:
                 async with asyncio.timeout(60):
+                    if (
+                        step in (c.transcribe, c.stream, c.converse, c.admin)
+                        and not c.wav
+                    ):
+                        raise LookupError
                     await step()
                 print(step.__name__, "PASS", flush=True)
             except Exception as exc:

@@ -19,6 +19,7 @@ class Server(
     def __init__(self):
         self.headers = []
         self.commands = []
+        self.inputs = []
 
     def auth(self, c):
         self.headers.append(dict(c.invocation_metadata()).get("authorization"))
@@ -43,7 +44,7 @@ class Server(
 
     async def Synthesize(self, r, c):
         self.auth(c)
-        assert (r.input, r.voice, r.params["x"]) == ("hi", "v", 1)
+        assert (r.input, r.voice, r.params["x"]) == ("hi", "v", 1), "input: Synthesize"
         yield p.AudioChunk(audio=struct.pack("<3f", -2, -0.5, 0), sample_rate=24000)
         yield p.AudioChunk(
             audio=struct.pack("<2f", 0.5, 2), sample_rate=24000, is_final=True
@@ -55,6 +56,7 @@ class Server(
 
     async def CreateVoice(self, r, c):
         self.auth(c)
+        self.voice = r
         return p.CreateVoiceResponse(voice={"name": r.name, "language": r.language})
 
     async def DeleteVoice(self, r, c):
@@ -66,6 +68,7 @@ class Server(
         async for msg in requests:
             key = msg.WhichOneof("msg")
             self.commands.append(key)
+            self.inputs.append(msg)
             if key == "config":
                 yield p.StreamOutput(ready={})
             if key == "end_of_stream":
@@ -73,6 +76,7 @@ class Server(
 
     async def CreateSession(self, r, c):
         self.auth(c)
+        self.bootstrap = r
         return p.RtcSessionBootstrap(session_id="test", attach_ttl_seconds=10)
 
     async def Converse(self, requests, c):
@@ -80,29 +84,38 @@ class Server(
         async for msg in requests:
             key = msg.WhichOneof("msg")
             self.commands.append(key)
+            self.inputs.append(msg)
             if key == "session_update":
+                if msg.session_update.voice == "bad":
+                    yield p.ConverseServerMessage(
+                        error={"code": "command_invalid", "message": "unknown voice"}
+                    )
+                    return
                 yield p.ConverseServerMessage(session_created={})
+                if msg.session_update.voice == "end":
+                    return
             if key == "response_start":
-                start = msg.response_start
-                if start.generation_id == "timeout":
-                    continue
-                if start.generation_id == "reject":
-                    yield p.ConverseServerMessage(
-                        error={"generation_id": "reject", "code": "response_failed"}
-                    )
-                else:
-                    yield p.ConverseServerMessage(
-                        response_created={
-                            "generation_id": start.generation_id,
-                            "response_id": "yes",
-                        }
-                    )
+                if msg.response_start.generation_id != "timeout":
+                    yield self.start_reply(msg.response_start)
+
+    def start_reply(self, start):
+        if start.generation_id == "reject":
+            return p.ConverseServerMessage(
+                error={"generation_id": "reject", "code": "response_failed"}
+            )
+        return p.ConverseServerMessage(
+            response_created={
+                "generation_id": start.generation_id,
+                "response_id": "yes",
+            }
+        )
 
     async def Control(self, requests, c):
         self.auth(c)
         async for msg in requests:
             key = msg.WhichOneof("msg")
             self.commands.append(key)
+            self.inputs.append(msg)
             if key == "attach":
                 yield p.RtcControlServerMessage(
                     attached={"session_id": msg.attach.session_id}
@@ -110,6 +123,14 @@ class Server(
             if key == "offer":
                 yield p.RtcControlServerMessage(
                     browser_event={"event": "test", "payload_json": "[1]"}
+                )
+                yield p.RtcControlServerMessage(
+                    conversation={
+                        "state_changed": {
+                            "state": "thinking",
+                            "previous_state": "listening",
+                        }
+                    }
                 )
                 yield p.RtcControlServerMessage(
                     answer={
@@ -152,53 +173,62 @@ async def run(check):
         async with asyncio.timeout(5):
             async with v.Client(f"http://127.0.0.1:{port}", source) as client:
                 await check(client, fake)
-                assert fake.headers == tokens
+                assert fake.headers == tokens, "input: run"
     finally:
         await server.stop(0)
 
 
 async def speech(c, s):
-    assert (await c.health()).status == "ok"
-    assert (await c.list_models()).models[0].name == "voice"
-    assert (await c.show_model("m")).name == "m"
-    assert (await c.list_voices("m")).voices[0].model == "m"
-    assert (await c.create_voice("A", b"a", language="it")).voice.language == "it"
-    assert (await c.delete_voice("v")).id == "v"
+    assert (await c.health()).status == "ok", "input: speech"
+    assert (await c.list_models()).models[0].name == "voice", "input: speech"
+    assert (await c.show_model("m")).name == "m", "input: speech"
+    assert (await c.list_voices("m")).voices[0].model == "m", "input: speech"
+    assert (
+        await c.create_voice(
+            "A", b"a", language="it", gender="test", reference_text="ref"
+        )
+    ).voice.language == "it", "input: speech"
+    assert (s.voice.gender, s.voice.reference_text) == ("test", "ref"), "input: speech"
+    assert (await c.delete_voice("v")).id == "v", "input: speech"
     t = await c.transcribe(b"abc", model="model", language="es")
     assert (t.text, t.language, t.model, hasattr(t, "topics")) == (
         "abc",
         "es",
         "model",
         False,
-    )
+    ), "input: speech"
     assert await c.synthesize_all("hi", voice="v", params={"x": 1}) == (
         struct.pack("<5h", -32767, -16384, 0, 16384, 32767),
         24000,
-    )
+    ), "input: speech"
     writer, events = await c.stream_transcription(v.StreamConfig(sample_rate=16000))
     await writer.send_pcm(b"00")
     await writer.send_opus(b"x", 48000, 1)
     await writer.send_encoded(b"y", "wav")
     await writer.finish()
-    assert [e.text async for e in events] == ["end"]
+    assert [e.text async for e in events] == ["end"], "input: speech"
+    assert s.inputs[0].config.sample_rate == 16000, "input: speech"
     assert s.commands == [
         "config",
         "audio",
         "opus_frame",
         "encoded_audio",
         "end_of_stream",
-    ]
+    ], "input: speech"
 
 
 async def call(c, s):
     session = await c.converse(v.SessionConfig())
     await session.send_audio(b"00")
     ack = await session.start_response_and_wait(v.ResponseStart())
-    assert isinstance(ack, v.Accepted) and ack.generation_id
+    assert isinstance(ack, v.Accepted), "input: call"
+    assert bool(ack.generation_id), "input: call"
     rejection = await session.supersede_response_and_wait(
         ack.generation_id, v.ResponseStart(generation_id="reject")
     )
-    assert isinstance(rejection, v.Rejected) and rejection.generation_id == "reject"
+    assert rejection == v.Rejected(v.ErrorCode.RESPONSE_FAILED, "", False, "reject"), (
+        "input: call"
+    )
     with pytest.raises(v.Timeout, match="response start"):
         await session.start_response_and_wait(
             v.ResponseStart(generation_id="timeout"), 0.05
@@ -210,10 +240,12 @@ async def call(c, s):
         p.ConversationResponseCreated,
         v.Error,
         p.ConversationResponseCreated,
-    ]
+    ], "input: call"
     with pytest.raises(v.Closed):
         await session.commit()
-    assert s.commands[-2:] == ["response_delta", "response_commit"]
+    assert s.commands[0] == "session_update", "input: call"
+    assert s.inputs[-2].response_delta.delta == "hello", "input: call"
+    assert s.commands[-2:] == ["response_delta", "response_commit"], "input: call"
 
 
 async def relay(c, s):
@@ -265,16 +297,25 @@ async def relay(c, s):
             received.append(event.json)
 
     await v.Gateway(c, on_event)({"type": "websocket"}, incoming.get, send)
-    assert received == [[1]]
-    assert output[0]["data"]["session"]["sessionId"] == "test"
-    assert output[1]["type"] == "gateway.error"
+    assert s.bootstrap.browser_events, "input: relay"
+    assert received == [[1]], "input: relay"
+    assert output[0]["data"]["session"]["sessionId"] == "test", "input: relay"
+    assert output[1]["type"] == "gateway.error", "input: relay"
     assert output[2] == {
         "type": "browser.event",
         "data": {"event": "test", "payload": [1]},
-    }
-    assert output[3]["id"] == "req" and output[3]["data"]["answer"]["sdp"] == "abc"
-    assert output[4]["data"] == {"candidate": None, "generation": 2}
-    assert s.commands == ["attach", "offer", "candidates_complete", "close"]
+    }, "input: relay"
+    assert output.pop(3)["type"] == "turn.state_changed", "input: relay"
+    assert output[3]["id"] == "req", "input: relay"
+    assert output[3]["data"]["answer"]["sdp"] == "abc", "input: relay"
+    assert output[4]["data"] == {"candidate": None, "generation": 2}, "input: relay"
+    assert s.commands == [
+        "attach",
+        "session_update",
+        "offer",
+        "candidates_complete",
+        "close",
+    ], "input: relay"
 
 
 @pytest.mark.parametrize("check", [speech, call, relay])
@@ -287,3 +328,143 @@ def test_incomplete_sample():
 
     with pytest.raises(v.Protocol, match="float32"):
         pcm16(b"abc")
+
+
+async def shutdown(c, s):
+    call = await c.converse(v.SessionConfig())
+    await asyncio.sleep(0)
+    await c.close()
+    await call.close()
+    with pytest.raises(v.Closed):
+        async for _ in call.events():
+            pass
+
+
+async def peer_end(c, s):
+    call = await c.converse(v.SessionConfig(voice="end"))
+    assert [type(e) async for e in call.events()] == [p.ConversationSessionCreated], (
+        "input: peer_end"
+    )
+    with pytest.raises(v.Closed):
+        await call.commit()
+    rtc = await c.attach_rtc("s")
+    await rtc.close()
+    assert [type(e) async for e in rtc.events()] == [
+        p.RtcSessionAttached,
+        p.RtcControlClosed,
+    ], "input: peer_end"
+    with pytest.raises(v.Closed):
+        await rtc.commit()
+
+
+async def rejection(c, s):
+    with pytest.raises(v.CommandRejected) as exc:
+        await c.converse(v.SessionConfig(voice="bad"))
+    assert (exc.value.code, exc.value.message) == (
+        "command_invalid",
+        "unknown voice",
+    ), "input: rejection"
+    call = await c.converse(v.SessionConfig())
+    result = await call.speak_text("no", v.ResponseStart(generation_id="reject"))
+    assert isinstance(result, v.Rejected), "input: rejection"
+    await call.close()
+
+
+@pytest.mark.parametrize("check", [shutdown, peer_end, rejection])
+def test_termination(check):
+    asyncio.run(run(check))
+
+
+async def rtc_commands(c, s):
+    call = await c.attach_rtc("room")
+    await call.configure(v.SessionConfig(language="es"))
+    await call.cancel("old")
+    await call.send_client_event("menu", {"n": 1})
+    candidate = p.RtcIceCandidate(candidate="ice", sdp_mid="mid", generation=4)
+    await call.send_candidate(candidate)
+    await call.close()
+    assert s.inputs[1].session_update.language == "es", "input: rtc_commands"
+    assert s.inputs[2].response_cancel.generation_id == "old", "input: rtc_commands"
+    assert s.inputs[3].client_event.event == "menu", "input: rtc_commands"
+    assert json.loads(s.inputs[3].client_event.payload_json) == {"n": 1}, (
+        "input: rtc_commands"
+    )
+    assert s.inputs[4].candidate == candidate, "input: rtc_commands"
+
+
+def test_rtc_fields():
+    asyncio.run(run(rtc_commands))
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 2**53, "2"])
+def test_invalid_generation(value):
+    from eleven_vox.browser import parse_command, InvalidCommand
+
+    frame = {
+        "text": json.dumps(
+            {
+                "id": "req",
+                "type": "rtc.ice_candidate",
+                "data": {"candidate": None, "generation": value},
+            }
+        )
+    }
+    with pytest.raises(InvalidCommand) as exc:
+        parse_command(frame, False, {})
+    assert exc.value.identity == "req", f"generation={value!r}"
+
+
+async def callback_failure(c, s):
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    output = []
+
+    async def send(frame):
+        output.append(frame)
+
+    async def broken(call, event):
+        raise LookupError("private diagnostic")
+
+    with pytest.raises(v.VoxError) as exc:
+        await v.Gateway(c, broken)({"type": "websocket"}, incoming.get, send)
+    assert type(exc.value.__cause__) is LookupError, "callback: cause"
+    assert output[-1]["type"] == "websocket.close", "callback: terminal frame"
+    assert "private diagnostic" not in repr(output), "callback: browser exposure"
+
+
+def test_callback_failure():
+    asyncio.run(run(callback_failure))
+
+
+@pytest.mark.parametrize("refuse", [True, False])
+def test_pre_ready(refuse):
+    async def check(c, s):
+        incoming = asyncio.Queue()
+        incoming.put_nowait({"type": "websocket.connect"})
+        seen = []
+
+        async def hook(scope, call):
+            seen.append(scope["path"])
+            if refuse:
+                raise PermissionError
+            await call.configure(v.SessionConfig(language="en"))
+
+        async def send(frame):
+            if frame["type"] == "websocket.send":
+                seen.append(json.loads(frame["text"])["type"])
+                incoming.put_nowait({"type": "websocket.disconnect"})
+
+        app = v.Gateway(c, on_session_created=hook)
+        run_app = app({"type": "websocket", "path": "/rtc"}, incoming.get, send)
+        if refuse:
+            with pytest.raises(v.VoxError) as exc:
+                await run_app
+            assert type(exc.value.__cause__) is PermissionError, "refused session"
+        else:
+            await run_app
+        assert seen == ["/rtc", "gateway.error" if refuse else "gateway.ready"], (
+            f"refuse={refuse}"
+        )
+        assert ("session_update" in s.commands) == (not refuse), f"refuse={refuse}"
+
+    asyncio.run(run(check))

@@ -2,7 +2,7 @@
 
 import math
 import struct
-from .transport import Protocol
+from .errors import Protocol
 
 
 def pcm16(data: bytes) -> bytes:

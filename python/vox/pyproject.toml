@@ -2,15 +2,15 @@
 name = "eleven-vox"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["grpcio==1.80.0","protobuf==6.33.6"]
+dependencies = ["grpcio>=1.80,<2","protobuf>=6.31.1,<7"]
 readme = "README.md"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["grpcio-tools==1.80.0","pytest==9.0.3","ruff==0.15.10","mypy==2.2.0"]
+dev = ["grpcio-tools==1.80.0","pytest==9.0.3","ruff==0.15.10","mypy==1.20.2"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
@@ -21,6 +21,19 @@ extend-exclude = ["vox_pb2*"]
 
 [tool.mypy]
 python_version = "3.11"
-ignore_missing_imports = true
 exclude = ["vox_pb2"]
 check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["grpc.*","google.protobuf.*","eleven_vox.vox_pb2","eleven_vox.vox_pb2_grpc"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.ruff.lint]
+extend-select = ["F","B", "ARG001", "C901", "PLR0913", "D100", "D101", "D102", "D103"]
+
+[tool.ruff.lint.pylint]
+max-args = 4
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D","ARG001"]

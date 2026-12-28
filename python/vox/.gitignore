@@ -1,2 +1,3 @@
 .uv-cache/
 .venv/
+.lock-cache/

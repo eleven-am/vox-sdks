@@ -2,8 +2,11 @@
 
 from .gateway import Gateway
 
-from .client import Client, AudioChunk
-from .transport import (
+from .client import Client, AudioChunk, Audio
+from .transport import TokenSource
+from .speech_context import Span, SpeechContext
+from .errors import (
+    CommandRejected,
     VoxError,
     InvalidToken,
     TokenUnavailable,
@@ -11,10 +14,10 @@ from .transport import (
     Closed,
     Timeout,
     Rpc,
-    TokenSource,
 )
 from .calls import Conversation, RtcCall, SessionConfig, ResponseStart
 from .events import (
+    Event,
     State,
     ErrorCode,
     StateChanged,
@@ -26,7 +29,7 @@ from .events import (
 )
 from .transcription import (
     Transcript,
-    SpeechContext,
+    TranscriptionStream,
     TranscriptionInput,
     Partial,
     Final,
@@ -41,6 +44,11 @@ from .vox_pb2 import (
 )
 
 __all__ = [
+    "Audio",
+    "TranscriptionStream",
+    "Event",
+    "Span",
+    "CommandRejected",
     "Gateway",
     "Client",
     "AudioChunk",

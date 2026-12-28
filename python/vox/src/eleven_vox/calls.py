@@ -1,6 +1,7 @@
 """Single-reader bidirectional calls with independent response waiters."""
 
 import asyncio
+from enum import Enum, auto
 from collections.abc import AsyncIterator
 from .events import Event
 import json
@@ -10,9 +11,19 @@ from uuid import uuid4
 import grpc
 from . import vox_pb2 as p
 from .events import Accepted, Rejected, Error, decode
-from .transport import Closed, Timeout, Protocol, VoxError
+from .errors import Closed, Timeout, Protocol, VoxError
 
 ResponseStart = p.ConversationResponseStart
+"""Vox generation proposal, including optional output and supersession settings."""
+
+_EVENT_LIMIT = 512
+_CLOSE_TIMEOUT = 5
+
+
+class _Phase(Enum):
+    OPEN = auto()
+    CLOSING = auto()
+    ENDED = auto()
 
 
 @dataclass(frozen=True)
@@ -30,56 +41,47 @@ class SessionConfig:
     turn_previews: bool = False
 
 
-def _update(config):
+def _session_update(config):
     return p.ConversationSessionUpdate(**asdict(config))
 
 
 class _Call:
     _message: Any
 
-    def __init__(self, call):
+    def __init__(self, call, first):
         self._call = call
         self._pending: dict[str, asyncio.Future] = {}
-        self._events: asyncio.Queue = asyncio.Queue()
+        self._events: asyncio.Queue = asyncio.Queue(_EVENT_LIMIT + 1)
+        self._events.put_nowait(first)
         self._lock = asyncio.Lock()
-        self._ended = False
-        self._closing = False
+        self._phase = _Phase.OPEN
         self._claimed = False
+        self._reader = asyncio.create_task(self._pump())
 
-    async def _begin(self, first, expected, timeout):
-        try:
-            async with asyncio.timeout(timeout):
-                await self._call.write(first)
-                msg = await self._call.read()
-                if msg is grpc.aio.EOF:
-                    raise Closed()
-                if not msg.HasField(expected):
-                    raise Protocol(f"expected {expected}")
-            self._events.put_nowait(decode(msg))
-            self._reader = asyncio.create_task(self._pump())
-            return self
-        except TimeoutError:
-            self._call.cancel()
-            raise Timeout(expected) from None
-        except BaseException:
-            self._call.cancel()
-            raise
+    def _terminal(self, event):
+        return False
 
     async def _pump(self):
-        failure = None
+        failure: VoxError | None = None
         try:
             while (msg := await self._call.read()) is not grpc.aio.EOF:
                 event = decode(msg)
+                if self._events.qsize() >= _EVENT_LIMIT:
+                    raise Closed("event consumer stalled")
                 self._events.put_nowait(event)
                 self._resolve(event)
-                if isinstance(event, p.RtcControlClosed):
+                if self._terminal(event):
                     break
+            if self._call.cancelled():
+                failure = Closed("channel closed")
+        except asyncio.CancelledError:
+            failure = Closed("channel closed")
         except VoxError as exc:
             failure = exc
         except (KeyError, ValueError, TypeError):
             failure = Protocol("malformed call event")
         finally:
-            self._ended = True
+            self._phase = _Phase.ENDED
             self._call.cancel()
             for future in self._pending.values():
                 if not future.done():
@@ -101,9 +103,9 @@ class _Call:
             future.set_result(Accepted(key, event.response_id, event.output))
 
     async def events(self) -> AsyncIterator[Event]:
-        """Read the single ordered stream, including events consumed by helpers."""
+        """Yield ordered events once, including helper replies. Raise stream failures or RuntimeError on reuse."""
         if self._claimed:
-            raise Closed("event stream already claimed")
+            raise RuntimeError("event stream already claimed")
         self._claimed = True
         while (item := await self._events.get()) is not None:
             if isinstance(item, VoxError):
@@ -112,13 +114,13 @@ class _Call:
 
     async def _send(self, **fields):
         async with self._lock:
-            if self._closing or self._ended or self._call.done():
+            if self._phase is not _Phase.OPEN or self._call.done():
                 raise Closed()
             await self._call.write(self._message(**fields))
 
     async def configure(self, config: SessionConfig):
-        """Update the session's voice and transcription settings."""
-        await self._send(session_update=_update(config))
+        """Configure RTC after attachment. Converse rejects repeat updates with command_invalid."""
+        await self._send(session_update=_session_update(config))
 
     async def start_response(self, start: ResponseStart):
         """Propose an output generation without awaiting acceptance."""
@@ -153,7 +155,7 @@ class _Call:
         key = request.generation_id or str(uuid4())
         request.generation_id = key
         if key in self._pending:
-            raise Protocol("generation already pending")
+            raise ValueError("generation already pending")
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
         try:
@@ -167,29 +169,40 @@ class _Call:
 
     async def supersede_response_and_wait(
         self, old_generation: str, start: ResponseStart, timeout: float = 10
-    ):
+    ) -> Accepted | Rejected:
         """Propose a replacement for the named generation."""
         request = ResponseStart()
         request.CopyFrom(start)
         request.supersedes_generation_id = old_generation
         return await self.start_response_and_wait(request, timeout)
 
-    async def speak_text(self, text: str, options: ResponseStart | None = None) -> str:
-        """Submit one accepted delta and commit. Rejections remain visible on events()."""
+    async def speak_text(
+        self, text: str, options: ResponseStart | None = None
+    ) -> str | Rejected:
+        """Return the committed generation ID or its rejection, also preserved on events()."""
         result = await self.start_response_and_wait(options or ResponseStart())
-        if isinstance(result, Accepted):
-            await self.append_text(text, result.generation_id)
-            await self.commit(result.generation_id)
+        if isinstance(result, Rejected):
+            return result
+        await self.append_text(text, result.generation_id)
+        await self.commit(result.generation_id)
         return result.generation_id
 
     async def _finish(self, last=None):
-        async with self._lock:
-            if not self._ended and not self._closing:
-                self._closing = True
-                if last is not None:
-                    await self._call.write(last)
-                await self._call.done_writing()
-        await self._reader
+        try:
+            async with asyncio.timeout(_CLOSE_TIMEOUT):
+                async with self._lock:
+                    if self._phase is _Phase.OPEN and not self._call.done():
+                        self._phase = _Phase.CLOSING
+                        if last is not None:
+                            await self._call.write(last)
+                        await self._call.done_writing()
+                await asyncio.shield(self._reader)
+        except TimeoutError:
+            self._call.cancel()
+            raise Timeout("call close") from None
+        except asyncio.CancelledError:
+            self._call.cancel()
+            raise
 
 
 class Conversation(_Call):
@@ -199,10 +212,12 @@ class Conversation(_Call):
 
     _message = p.ConverseClientMessage
 
-    async def _start(self, config: SessionConfig, timeout: float):
-        """Send session_update first and wait for SessionCreated."""
-        return await self._begin(
-            self._message(session_update=_update(config)), "session_created", timeout
+    @classmethod
+    async def open(cls, call, config: SessionConfig, timeout: float):
+        """Return a configured call after SessionCreated or raise CommandRejected or Timeout."""
+        first = cls._message(session_update=_session_update(config))
+        return cls(
+            call, decode(await call.handshake(first, "session_created", timeout))
         )
 
     async def send_audio(self, pcm16: bytes, sample_rate: int = 0):
@@ -223,11 +238,14 @@ class RtcCall(_Call):
 
     _message = p.RtcControlClientMessage
 
-    async def _start(self, session_id: str, timeout: float):
-        """Attach before sending any signaling or conversation commands."""
-        return await self._begin(
-            self._message(attach={"session_id": session_id}), "attached", timeout
-        )
+    @classmethod
+    async def open(cls, call, session_id: str, timeout: float):
+        """Wait for creator attachment or raise CommandRejected or Timeout."""
+        first = cls._message(attach={"session_id": session_id})
+        return cls(call, decode(await call.handshake(first, "attached", timeout)))
+
+    def _terminal(self, event):
+        return isinstance(event, p.RtcControlClosed)
 
     async def send_offer(
         self, sdp: str, restart: bool = False, generation: int | None = None
