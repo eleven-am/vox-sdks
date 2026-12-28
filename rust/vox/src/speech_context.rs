@@ -7,17 +7,15 @@ use crate::json::from_struct;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u8 = 2;
-const TRACK_KEYS: [&str; 3] = ["emotions", "vocal", "sounds"];
-const OPTIONAL_KEYS: [&str; 4] = ["emotions", "vocal", "sounds", "unavailable"];
-const CONTEXT_KEYS: [&str; 6] = [
-    "schema_version",
-    "status",
-    "emotions",
-    "vocal",
-    "sounds",
-    "unavailable",
+const HEADER_KEYS: [&str; 2] = ["schema_version", "status"];
+const UNAVAILABLE_KEY: &str = "unavailable";
+const SPAN_KEYS: &[&str] = &["label", "start_ms", "end_ms"];
+const SOUND_KEYS: &[&str] = &["label", "start_ms", "end_ms", "score"];
+const TRACKS: [(&str, &[&str]); 3] = [
+    ("emotions", SPAN_KEYS),
+    ("vocal", SPAN_KEYS),
+    ("sounds", SOUND_KEYS),
 ];
-const SPAN_KEYS: [&str; 4] = ["label", "start_ms", "end_ms", "score"];
 
 /// Whether every analysis track completed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -130,32 +128,42 @@ impl SpeechContext {
     }
 }
 
+fn is_context_key(key: &str) -> bool {
+    HEADER_KEYS.contains(&key)
+        || key == UNAVAILABLE_KEY
+        || TRACKS.iter().any(|(track, _)| *track == key)
+}
+
 fn known_fields_only(mut wire: prost_types::Struct) -> prost_types::Struct {
-    wire.fields
-        .retain(|key, _| CONTEXT_KEYS.contains(&key.as_str()));
-    for key in TRACK_KEYS {
-        if let Some(prost_types::value::Kind::ListValue(list)) = wire
-            .fields
-            .get_mut(key)
-            .and_then(|value| value.kind.as_mut())
-        {
-            list.values.iter_mut().for_each(keep_span_keys);
-        }
+    wire.fields.retain(|key, _| is_context_key(key));
+    for (track, span_keys) in TRACKS {
+        retain_span_keys(&mut wire, track, span_keys);
     }
     wire
 }
 
-fn keep_span_keys(value: &mut prost_types::Value) {
-    if let Some(prost_types::value::Kind::StructValue(span)) = value.kind.as_mut() {
-        span.fields
-            .retain(|key, _| SPAN_KEYS.contains(&key.as_str()));
+fn retain_span_keys(wire: &mut prost_types::Struct, track: &str, span_keys: &[&str]) {
+    let Some(prost_types::value::Kind::ListValue(list)) = wire
+        .fields
+        .get_mut(track)
+        .and_then(|value| value.kind.as_mut())
+    else {
+        return;
+    };
+    for item in &mut list.values {
+        if let Some(prost_types::value::Kind::StructValue(span)) = item.kind.as_mut() {
+            span.fields
+                .retain(|key, _| span_keys.contains(&key.as_str()));
+        }
     }
 }
 
 fn has_explicit_null(object: &serde_json::Map<String, serde_json::Value>) -> bool {
-    OPTIONAL_KEYS
+    TRACKS
         .iter()
-        .any(|key| object.get(*key).is_some_and(serde_json::Value::is_null))
+        .map(|(track, _)| *track)
+        .chain([UNAVAILABLE_KEY])
+        .any(|key| object.get(key).is_some_and(serde_json::Value::is_null))
 }
 
 fn span_is_valid(span: &SpeechContextSpan) -> bool {
@@ -284,6 +292,30 @@ mod tests {
         assert!(
             SpeechContext::from_wire(Some(wire)).is_some(),
             "input: a valid partial context whose sound span has an unknown key holding NaN; got none, want a context"
+        );
+    }
+
+    #[test]
+    fn a_score_on_an_emotion_span_is_an_unknown_key_and_cannot_discard_the_context() {
+        let valid = json!({"schema_version": 2, "status": "partial", "unavailable": ["sounds"], "emotions": [{"label": "calm", "start_ms": 0, "end_ms": 8}], "vocal": []});
+        let mut wire = to_struct(valid.as_object().unwrap());
+        let list = wire
+            .fields
+            .get_mut("emotions")
+            .and_then(|value| value.kind.as_mut());
+        let Some(prost_types::value::Kind::ListValue(list)) = list else {
+            panic!("emotions must be a list");
+        };
+        let Some(prost_types::value::Kind::StructValue(span)) = list.values[0].kind.as_mut() else {
+            panic!("the emotion must be an object");
+        };
+        let score = prost_types::Value {
+            kind: Some(prost_types::value::Kind::NumberValue(f64::NAN)),
+        };
+        span.fields.insert("score".to_owned(), score);
+        assert!(
+            SpeechContext::from_wire(Some(wire)).is_some(),
+            "input: a valid partial context whose emotion span has a score holding NaN; got none, want a context"
         );
     }
 
