@@ -10,6 +10,8 @@ on:
       - ".github/workflows/verify-python-vox.yml"
       - ".github/workflows/publish-python.yml"
       - ".github/actions/setup-python/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   pull_request:
     paths:
       - "python/vox/**"
@@ -18,6 +20,8 @@ on:
       - ".github/workflows/verify-python-vox.yml"
       - ".github/workflows/publish-python.yml"
       - ".github/actions/setup-python/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   workflow_call:
 
 permissions:

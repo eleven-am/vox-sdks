@@ -1,0 +1,33 @@
+name: Check release tag
+description: Fail unless the pushed tag is <package-dir>/vX.Y.Z, the manifest version matches it and the package carries the root LICENSE
+inputs:
+  package-dir:
+    description: Repository path of the package, which is also the tag prefix
+    required: true
+  package-version:
+    description: Version read from the package manifest
+    required: true
+outputs:
+  version:
+    description: The verified release version
+    value: ${{ steps.check.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        REF_NAME: ${{ github.ref_name }}
+        PACKAGE_DIR: ${{ inputs.package-dir }}
+        PACKAGE_VERSION: ${{ inputs.package-version }}
+      run: |
+        if [[ ! "$REF_NAME" =~ ^$PACKAGE_DIR/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo "Expected $PACKAGE_DIR/vX.Y.Z, got $REF_NAME" >&2
+          exit 1
+        fi
+        if [[ "$PACKAGE_VERSION" != "${REF_NAME##*/v}" ]]; then
+          echo "Package version $PACKAGE_VERSION does not match tag $REF_NAME" >&2
+          exit 1
+        fi
+        cmp LICENSE "$PACKAGE_DIR/LICENSE"
+        echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"

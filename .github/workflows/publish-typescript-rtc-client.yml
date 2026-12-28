@@ -16,7 +16,7 @@ jobs:
   resolve:
     runs-on: ubuntu-latest
     outputs:
-      name: ${{ steps.package.outputs.name }}
+      name: ${{ steps.manifest.outputs.name }}
       version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,26 +24,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/require-main-ancestry
-      - id: package
-        env:
-          REF_NAME: ${{ github.ref_name }}
+      - id: manifest
         run: |
-          if [[ ! "$REF_NAME" =~ ^typescript/vox-rtc-client/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected typescript/vox-rtc-client/vX.Y.Z, got $REF_NAME" >&2
-            exit 1
-          fi
-          tag_version="${REF_NAME##*/v}"
-          package_name="$(node -p "require('./typescript/vox-rtc-client/package.json').name")"
-          package_version="$(node -p "require('./typescript/vox-rtc-client/package.json').version")"
-          if [[ "$package_version" != "$tag_version" ]]; then
-            echo "Package version $package_version does not match tag $REF_NAME" >&2
-            exit 1
-          fi
-          cmp LICENSE typescript/vox-rtc-client/LICENSE
-          {
-            echo "name=$package_name"
-            echo "version=$package_version"
-          } >> "$GITHUB_OUTPUT"
+          echo "name=$(node -p "require('./typescript/vox-rtc-client/package.json').name")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./typescript/vox-rtc-client/package.json').version")" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: typescript/vox-rtc-client
+          package-version: ${{ steps.manifest.outputs.version }}
 
   exists:
     needs: resolve
@@ -51,19 +40,15 @@ jobs:
     outputs:
       published: ${{ steps.lookup.outputs.published }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
       - id: lookup
-        env:
-          NAME: ${{ needs.resolve.outputs.name }}
-          VERSION: ${{ needs.resolve.outputs.version }}
-        run: |
-          if found="$(npm view "$NAME@$VERSION" version --json 2>/dev/null)"; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          elif jq -e '.error.code == "E404"' <<< "$found" >/dev/null 2>&1; then
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "Unexpected registry result for $NAME@$VERSION: $found" >&2
-            exit 1
-          fi
+        uses: ./.github/actions/npm-exists
+        with:
+          name: ${{ needs.resolve.outputs.name }}
+          version: ${{ needs.resolve.outputs.version }}
 
   test:
     needs: resolve
@@ -76,20 +61,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-node
+      - uses: ./.github/actions/npm-pack
         with:
-          cache-dependency-path: typescript/vox-rtc-client/package-lock.json
-      - working-directory: typescript/vox-rtc-client
-        run: npm ci
-      - working-directory: typescript/vox-rtc-client
-        run: npm run build
-      - working-directory: typescript/vox-rtc-client
-        run: npm pack --pack-destination "$RUNNER_TEMP/tarball"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: npm-tarball
-          path: ${{ runner.temp }}/tarball/*.tgz
-          if-no-files-found: error
+          package-dir: typescript/vox-rtc-client
 
   publish:
     needs: [exists, build]
@@ -110,5 +84,4 @@ jobs:
       - uses: ./.github/actions/setup-node
         with:
           registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@11.16.0
       - run: npm publish tarball/*.tgz --access public --provenance

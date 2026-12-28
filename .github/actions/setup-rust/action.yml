@@ -1,9 +1,19 @@
 name: Set up Rust
-description: Install the Rust toolchain used by the Rust SDK
+description: Install the pinned Rust toolchain used by the Rust SDK, and the minimum its Cargo.toml declares
+outputs:
+  minimum:
+    description: The rust-version declared by rust/vox/Cargo.toml, installed as a second toolchain
+    value: ${{ steps.minimum.outputs.version }}
 runs:
   using: composite
   steps:
+    - id: minimum
+      shell: bash
+      run: echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("rust/vox/Cargo.toml", "rb"))["package"]["rust-version"])')" >> "$GITHUB_OUTPUT"
     - shell: bash
+      env:
+        MINIMUM: ${{ steps.minimum.outputs.version }}
       run: |
         rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+        rustup toolchain install "$MINIMUM" --profile minimal
         rustup default 1.100.1

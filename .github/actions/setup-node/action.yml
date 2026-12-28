@@ -1,5 +1,5 @@
 name: Set up Node
-description: Install the Node toolchain used by the TypeScript SDKs
+description: Install the Node toolchain and the pinned npm used by the TypeScript SDKs
 inputs:
   node-version:
     description: Node major version
@@ -19,3 +19,5 @@ runs:
         cache: ${{ inputs.cache-dependency-path != '' && 'npm' || '' }}
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
         registry-url: ${{ inputs.registry-url }}
+    - shell: bash
+      run: npm install -g npm@11.16.0

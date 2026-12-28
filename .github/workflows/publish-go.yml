@@ -1,4 +1,4 @@
-name: Publish Go SDK
+name: Publish Go Vox SDK
 
 on:
   push:
@@ -23,16 +23,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/require-main-ancestry
-      - id: package
+      - id: tag
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ ! "$REF_NAME" =~ ^go/vox/v(0|1)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          if [[ ! "$REF_NAME" =~ ^go/vox/v(0|1)\. ]]; then
             echo "Expected go/vox/v0.Y.Z or go/vox/v1.Y.Z, got $REF_NAME" >&2
             exit 1
           fi
-          cmp LICENSE go/vox/LICENSE
           echo "version=${REF_NAME##*/v}" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: go/vox
+          package-version: ${{ steps.tag.outputs.version }}
 
   test:
     needs: resolve

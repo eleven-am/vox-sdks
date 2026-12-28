@@ -10,6 +10,8 @@ on:
       - ".github/workflows/verify-rust-vox.yml"
       - ".github/workflows/publish-rust.yml"
       - ".github/actions/setup-rust/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   pull_request:
     paths:
       - "rust/vox/**"
@@ -18,6 +20,8 @@ on:
       - ".github/workflows/verify-rust-vox.yml"
       - ".github/workflows/publish-rust.yml"
       - ".github/actions/setup-rust/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   workflow_call:
 
 permissions:
@@ -33,5 +37,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust
+      - id: rust
+        uses: ./.github/actions/setup-rust
       - run: ./verify
+      - env:
+          MINIMUM: ${{ steps.rust.outputs.minimum }}
+        run: |
+          cargo "+$MINIMUM" build --all-targets --locked
+          cargo "+$MINIMUM" test --locked

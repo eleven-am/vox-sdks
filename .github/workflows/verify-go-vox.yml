@@ -10,6 +10,8 @@ on:
       - ".github/workflows/verify-go-vox.yml"
       - ".github/workflows/publish-go.yml"
       - ".github/actions/setup-go/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   pull_request:
     paths:
       - "go/vox/**"
@@ -18,6 +20,8 @@ on:
       - ".github/workflows/verify-go-vox.yml"
       - ".github/workflows/publish-go.yml"
       - ".github/actions/setup-go/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   workflow_call:
 
 permissions:
@@ -26,6 +30,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version-file: ["", go/vox/go.mod]
     defaults:
       run:
         working-directory: go/vox
@@ -35,6 +42,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
+          go-version-file: ${{ matrix.go-version-file }}
           cache-dependency-path: go/vox/go.sum
       - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
       - run: ./verify

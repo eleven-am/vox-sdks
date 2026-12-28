@@ -1,4 +1,4 @@
-name: Publish Elixir SDK
+name: Publish Elixir Vox SDK
 
 on:
   push:
@@ -23,22 +23,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/require-main-ancestry
-      - id: package
-        env:
-          REF_NAME: ${{ github.ref_name }}
+      - id: manifest
         run: |
-          if [[ ! "$REF_NAME" =~ ^elixir/vox/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected elixir/vox/vX.Y.Z, got $REF_NAME" >&2
-            exit 1
-          fi
-          tag_version="${REF_NAME##*/v}"
-          package_version="$(sed -nE 's/^  @version "([^"]+)"$/\1/p' elixir/vox/mix.exs)"
-          if [[ "$package_version" != "$tag_version" ]]; then
-            echo "Package version $package_version does not match tag $REF_NAME" >&2
-            exit 1
-          fi
-          cmp LICENSE elixir/vox/LICENSE
-          echo "version=$package_version" >> "$GITHUB_OUTPUT"
+          echo "version=$(sed -nE 's/^  @version "([^"]+)"$/\1/p' elixir/vox/mix.exs)" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: elixir/vox
+          package-version: ${{ steps.manifest.outputs.version }}
 
   exists:
     needs: resolve
@@ -79,6 +71,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-elixir
+      - run: mix deps.get --check-locked
       - run: mix hex.build
       - run: mix docs --warnings-as-errors
 
@@ -98,4 +91,5 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-elixir
+      - run: mix deps.get --check-locked
       - run: mix hex.publish --yes

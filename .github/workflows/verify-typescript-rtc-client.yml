@@ -8,12 +8,20 @@ on:
       - ".github/workflows/verify-typescript-rtc-client.yml"
       - ".github/workflows/publish-typescript-rtc-client.yml"
       - ".github/actions/setup-node/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
+      - ".github/actions/npm-exists/**"
+      - ".github/actions/npm-pack/**"
   pull_request:
     paths:
       - "typescript/vox-rtc-client/**"
       - ".github/workflows/verify-typescript-rtc-client.yml"
       - ".github/workflows/publish-typescript-rtc-client.yml"
       - ".github/actions/setup-node/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
+      - ".github/actions/npm-exists/**"
+      - ".github/actions/npm-pack/**"
   workflow_call:
 
 permissions:
@@ -33,5 +41,4 @@ jobs:
         with:
           cache-dependency-path: typescript/vox-rtc-client/package-lock.json
       - run: npm ci
-      - run: npm test
-      - run: npm run build
+      - run: npm run verify
