@@ -1,0 +1,131 @@
+"""Async Vox client."""
+
+from dataclasses import dataclass
+from . import vox_pb2 as p, vox_pb2_grpc as g
+from .transport import Transport, TokenSource, Protocol, checked
+from .transcription import transcript, open_transcription
+from .calls import Conversation, RtcCall
+import grpc
+
+
+@dataclass(frozen=True)
+class AudioChunk:
+    """Signed little-endian PCM and the sample rate reported by Vox."""
+
+    pcm16: bytes
+    sample_rate: int
+    is_final: bool
+
+
+class Client:
+    """One reusable gRPC channel. Pass an async raw token source outside open loopback."""
+
+    def __init__(self, endpoint: str, token_source: TokenSource | None = None):
+        self._rpc = Transport(endpoint, token_source)
+        channel = self._rpc.channel
+        self._models = g.ModelServiceStub(channel)
+        self._voices = g.SynthesisServiceStub(channel)
+        self._rtc = g.RtcServiceStub(channel)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        await self.close()
+
+    async def close(self):
+        """Release the channel and cancel outstanding RPCs."""
+        await self._rpc.channel.close()
+
+    async def health(self) -> p.HealthResponse:
+        """Read Vox service health."""
+        return await self._rpc.unary(
+            g.HealthServiceStub(self._rpc.channel).Health, p.HealthRequest()
+        )
+
+    async def list_models(self) -> p.ListModelsResponse:
+        """List installed models."""
+        return await self._rpc.unary(self._models.List, p.ListModelsRequest())
+
+    async def show_model(self, name: str) -> p.ShowResponse:
+        """Get model configuration and layers."""
+        return await self._rpc.unary(self._models.Show, p.ShowRequest(name=name))
+
+    async def list_voices(self, model: str = "") -> p.ListVoicesResponse:
+        """List voices optionally filtered by model."""
+        return await self._rpc.unary(
+            self._voices.ListVoices, p.ListVoicesRequest(model=model)
+        )
+
+    async def create_voice(
+        self, name: str, audio: bytes, **options
+    ) -> p.CreateVoiceResponse:
+        """Store a voice reference with optional language, gender and reference_text."""
+        return await self._rpc.unary(
+            self._voices.CreateVoice,
+            p.CreateVoiceRequest(name=name, audio=audio, **options),
+        )
+
+    async def delete_voice(self, id: str) -> p.DeleteVoiceResponse:
+        """Remove a stored voice by ID."""
+        return await self._rpc.unary(
+            self._voices.DeleteVoice, p.DeleteVoiceRequest(id=id)
+        )
+
+    async def transcribe(self, audio: bytes, **options):
+        """Transcribe up to 64 MiB with optional model, language, timestamps and speech context."""
+        if len(audio) > 64 << 20:
+            raise Protocol("use HTTP /v1/audio/transcriptions above 64 MiB")
+        method = g.TranscriptionServiceStub(self._rpc.channel).Transcribe
+        result = await self._rpc.unary(
+            method, p.TranscribeRequest(audio=audio, **options)
+        )
+        return transcript(result)
+
+    async def stream_transcription(self, config: p.StreamConfig):
+        """Send config and await readiness before returning input and ordered events."""
+        return await open_transcription(self._rpc, config)
+
+    async def synthesize(self, text: str, **options):
+        """Stream PCM chunks with optional model, voice, language, speed and params."""
+        call = await self._rpc.open(
+            self._voices.Synthesize, p.SynthesizeRequest(input=text, **options)
+        )
+        try:
+            while (chunk := await checked(call.read())) is not grpc.aio.EOF:
+                yield AudioChunk(chunk.audio, chunk.sample_rate, chunk.is_final)
+        finally:
+            call.cancel()
+
+    async def synthesize_all(self, text: str, **options) -> tuple[bytes, int]:
+        """Collect PCM and reject changes of sample rate."""
+        data = bytearray()
+        rate = 0
+        async for chunk in self.synthesize(text, **options):
+            if rate and chunk.sample_rate != rate:
+                raise Protocol("sample rate changed")
+            rate = chunk.sample_rate
+            data.extend(chunk.pcm16)
+        if not rate:
+            raise Protocol("missing audio rate")
+        return bytes(data), rate
+
+    async def converse(self, config, timeout: float = 5) -> Conversation:
+        """Open a PCM conversation. The caller handles playback and echo cancellation."""
+        method = g.ConversationServiceStub(self._rpc.channel).Converse
+        return await Conversation(await self._rpc.open(method)).begin(config, timeout)
+
+    async def create_rtc_session(
+        self, browser_events: bool | None = None
+    ) -> p.RtcSessionBootstrap:
+        """Create a session owned by the authenticated caller."""
+        req = p.RtcCreateSessionRequest()
+        if browser_events is not None:
+            req.browser_events = browser_events
+        return await self._rpc.unary(self._rtc.CreateSession, req)
+
+    async def attach_rtc(self, session_id: str, timeout: float = 10) -> RtcCall:
+        """Attach as creator once. Vox cannot reattach a dropped backend stream."""
+        return await RtcCall(await self._rpc.open(self._rtc.Control)).begin(
+            session_id, timeout
+        )
