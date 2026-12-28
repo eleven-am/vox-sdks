@@ -173,6 +173,8 @@ class _Stream:
     async def read(self):
         while True:
             msg = await checked(self._call.read(), self._token)
+            if msg is None:
+                raise Protocol("undecodable stream message")
             if msg is grpc.aio.EOF or "msg" not in msg.DESCRIPTOR.oneofs_by_name:
                 return msg
             key = msg.WhichOneof("msg")

@@ -55,3 +55,26 @@ def test_speech_context_shared_fixture():
 )
 def test_bad_speech_context_is_omitted(data):
     assert final_with(data).speech_context is None
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("field", ["root", "span", "emotions", "vocal"])
+def test_unknown_numbers_are_ignored(field, number):
+    data = dict(schema_version=2, status="complete", emotions=[], vocal=[], sounds=[])
+    span = dict(label="laugh", start_ms=0, end_ms=7)
+    if field == "root":
+        data["future"] = number
+    elif field == "span":
+        data["sounds"] = [dict(span, score=0.4, future=number)]
+    else:
+        data[field] = [dict(span, score=number)]
+    context = final_with(data).speech_context
+    assert context is not None and context.status == "complete", (data, context)
+
+
+def test_nan_in_sound_score_invalidates_only_enrichment():
+    sound = dict(label="rain", start_ms=0, end_ms=7, score=float("nan"))
+    data = dict(
+        schema_version=2, status="complete", emotions=[], vocal=[], sounds=[sound]
+    )
+    assert final_with(data).speech_context is None

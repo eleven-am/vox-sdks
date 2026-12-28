@@ -109,3 +109,32 @@ def test_close_deadline(monkeypatch):
         await call.close()
 
     asyncio.run(check())
+
+
+async def _bad_wire_text(requests, context):
+    await anext(requests)
+    yield p.StreamOutput(ready={}).SerializeToString()
+    frame = p.StreamOutput(transcript={"text": "x"}).SerializeToString()
+    yield frame.replace(b"x", b"\xff")
+
+
+async def _read_bad_wire_text():
+    server = grpc.aio.server()
+    handler = grpc.stream_stream_rpc_method_handler(_bad_wire_text)
+    service = grpc.method_handlers_generic_handler(
+        "vox.StreamingService", {"StreamTranscribe": handler}
+    )
+    server.add_generic_rpc_handlers((service,))
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        async with asyncio.timeout(5), v.Client(f"http://127.0.0.1:{port}") as client:
+            stream = await client.stream_transcription(v.StreamConfig())
+            with pytest.raises(v.Protocol, match="undecodable"):
+                await anext(stream.events)
+    finally:
+        await server.stop(0)
+
+
+def test_undecodable_message_raises_protocol():
+    asyncio.run(_read_bad_wire_text())
