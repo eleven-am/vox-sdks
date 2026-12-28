@@ -1,11 +1,12 @@
 """ASGI browser relay for the existing Vox browser client."""
 
 import asyncio
+from dataclasses import asdict
 import json
 from google.protobuf.json_format import MessageToDict
 from . import vox_pb2 as p
 from .client import Client
-from .events import BrowserEvent
+from .events import BrowserEvent, Error
 from .transport import VoxError
 
 
@@ -28,7 +29,8 @@ def _ice(c):
 
 
 class _Relay:
-    def __init__(self, call, send):
+    def __init__(self, call, send, on_event):
+        self.on_event = on_event
         self.call = call
         self.send = send
         self.pending: dict[int | None, str] = {}
@@ -97,7 +99,11 @@ class _Relay:
 
     async def outbound(self):
         async for event in self.call.events():
-            if isinstance(event, p.RtcWireEvent):
+            if self.on_event:
+                await self.on_event(self.call, event)
+            if isinstance(event, Error):
+                await _emit(self.send, "error", asdict(event))
+            elif isinstance(event, p.RtcWireEvent):
                 await _emit(self.send, event.type, json.loads(event.payload_json))
             elif isinstance(event, BrowserEvent):
                 await _emit(
@@ -155,7 +161,8 @@ class _Relay:
 class Gateway:
     """Mount behind application authentication at the browser signaling endpoint."""
 
-    def __init__(self, client: Client):
+    def __init__(self, client: Client, on_event=None):
+        self._on_event = on_event
         self._client = client
 
     async def __call__(self, scope, receive, send):
@@ -171,7 +178,7 @@ class Gateway:
             call = await self._client.attach_rtc(session.session_id)
             try:
                 await _emit(send, "gateway.ready", {"session": _ice(session)})
-                await _Relay(call, send).run(receive)
+                await _Relay(call, send, self._on_event).run(receive)
             finally:
                 await call.close("gateway_closed")
         except VoxError:

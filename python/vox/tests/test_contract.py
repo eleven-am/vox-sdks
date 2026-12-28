@@ -43,6 +43,7 @@ class Server(
 
     async def Synthesize(self, r, c):
         self.auth(c)
+        assert (r.input, r.voice, r.params["x"]) == ("hi", "v", 1)
         yield p.AudioChunk(audio=struct.pack("<3f", -2, -0.5, 0), sample_rate=24000)
         yield p.AudioChunk(
             audio=struct.pack("<2f", 0.5, 2), sample_rate=24000, is_final=True
@@ -257,7 +258,14 @@ async def relay(c, s):
                 }
             )
 
-    await v.Gateway(c)({"type": "websocket"}, incoming.get, send)
+    received = []
+
+    async def on_event(call, event):
+        if isinstance(event, v.BrowserEvent):
+            received.append(event.json)
+
+    await v.Gateway(c, on_event)({"type": "websocket"}, incoming.get, send)
+    assert received == [[1]]
     assert output[0]["data"]["session"]["sessionId"] == "test"
     assert output[1]["type"] == "gateway.error"
     assert output[2] == {

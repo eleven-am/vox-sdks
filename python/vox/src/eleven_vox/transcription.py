@@ -213,9 +213,7 @@ async def open_transcription(rpc, config):
         if first is grpc.aio.EOF:
             raise Closed()
         if first.HasField("error"):
-            from .transport import Rpc
-
-            raise Rpc(grpc.StatusCode.FAILED_PRECONDITION, first.error.message)
+            raise Protocol("transcription configuration rejected before ready")
         if not first.HasField("ready"):
             raise Protocol("expected ready")
         return TranscriptionInput(call), _events(call)

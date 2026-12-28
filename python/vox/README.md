@@ -24,3 +24,4 @@ Generate bindings from the shared proto with `sh generate.sh` using grpcio-tools
 For an authorized live check set VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET
 in the environment and run `uv run --no-dev python examples/live_check`.
 Leave VOX_LIVE_ADMIN unset for the standard check.
+Pass an async on_event(call, event) callback to Gateway for backend control and browser messages. The relay owns the event iterator.

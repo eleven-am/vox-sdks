@@ -102,7 +102,6 @@ class Client:
             p.CreateVoiceRequest(
                 name=name,
                 audio=audio,
-                format_hint="wav",
                 **_options(options, VoiceOptions),
             ),
         )
