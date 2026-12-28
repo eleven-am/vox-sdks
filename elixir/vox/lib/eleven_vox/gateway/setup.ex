@@ -12,9 +12,7 @@ defmodule ElevenVox.Gateway.Setup do
     end
   end
 
-  def run(%{on_session: _}, _), do: :refused
-
-  def run(_, call) do
+  def run(opts, call) when not is_map_key(opts, :on_session) do
     case ElevenVox.configure(call, []) do
       {:error, _} = failure ->
         case Session.admit(call) do

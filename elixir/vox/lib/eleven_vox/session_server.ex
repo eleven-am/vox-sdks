@@ -1,19 +1,19 @@
 defmodule ElevenVox.SessionServer do
   @moduledoc false
   use GenServer
-  alias ElevenVox.{Client, Error, PendingStarts, Reader, SessionUpdates}
+  alias ElevenVox.{Client, Error, PendingStarts, Reader, SessionState, SessionUpdates}
   @limit 4096
   @trailer_timeout 5_000
 
   @impl true
-  def init(owner), do: {:ok, %{owner: Process.monitor(owner), phase: :new}}
+  def init(owner), do: {:ok, %SessionState{owner: Process.monitor(owner)}}
 
   @impl true
   def handle_call({:open, client, method, first, expected}, from, s) do
     case Client.isolate(client) do
       {:ok, private} ->
         state =
-          Map.merge(s, %{private: private, connection: Process.monitor(Client.connection(client))})
+          %{s | private: private, connection: Process.monitor(Client.connection(client))}
 
         open_stream(state, method, first, {:opening, from, expected})
 
@@ -94,26 +94,30 @@ defmodule ElevenVox.SessionServer do
   def handle_call(_, _, s), do: {:reply, closed(), s}
 
   defp open_stream(s, method, first, phase) do
-    with {:ok, stream, token} <- Client.open(s.private, method),
-         {:ok, started} <- write(stream, first) do
-      pid = self()
-      reader = spawn_monitor(fn -> Reader.run(pid, started, token) end)
-
-      state =
-        Map.merge(s, %{
-          stream: started,
-          reader: reader,
-          phase: phase,
-          config: SessionUpdates.new(first),
-          transport: Process.monitor(Client.connection(s.private)),
-          queue: :queue.new(),
-          waiting: nil,
-          pending: %{}
-        })
-
-      {:noreply, state}
-    else
+    case Client.open(s.private, method) do
+      {:ok, stream, token} -> start_reader(%{s | stream: stream, phase: phase}, first, token)
+      {:error, %Error{kind: :closed}} = failure -> {:stop, :shutdown, failure, s}
       failure -> {:stop, :normal, failure, s}
+    end
+  end
+
+  defp start_reader(s, first, token) do
+    case write(s.stream, first) do
+      {:ok, started} ->
+        pid = self()
+        reader = spawn_monitor(fn -> Reader.run(pid, started, token) end)
+
+        {:noreply,
+         %{
+           s
+           | stream: started,
+             reader: reader,
+             config: SessionUpdates.new(first),
+             transport: Process.monitor(Client.connection(s.private))
+         }}
+
+      failure ->
+        {:stop, :normal, failure, s}
     end
   end
 
@@ -132,7 +136,7 @@ defmodule ElevenVox.SessionServer do
   defp observe(s, {:closed, %{reason: reason}} = event) do
     notify_end(s.phase, reason)
     Process.send_after(self(), :close_timeout, @trailer_timeout)
-    state = settle(s, closed())
+    state = SessionState.settle(s, closed())
     {%{state | phase: {:draining, reason, closers(s.phase)}}, event}
   end
 
@@ -250,15 +254,7 @@ defmodule ElevenVox.SessionServer do
   def handle_cast(:cancel, s), do: {:stop, :normal, s}
 
   @impl true
-  def terminate(_, s), do: release(s)
-
-  defp settle(s, error) do
-    %{
-      s
-      | config: SessionUpdates.finish(s.config, error),
-        pending: PendingStarts.finish(s.pending, error)
-    }
-  end
+  def terminate(_, s), do: SessionState.release(s)
 
   defp finish(s, failure) do
     reason = reason(s.phase)
@@ -267,11 +263,11 @@ defmodule ElevenVox.SessionServer do
 
     notify_end(s.phase, reason)
     Process.demonitor(s.connection, [:flush])
-    settle(s, failure || closed())
+    settled = SessionState.settle(s, failure || closed())
     if s.waiting, do: GenServer.reply(s.waiting, failure || :end)
     Enum.each(closers(s.phase), &GenServer.reply(&1, :ok))
-    release(s)
-    %{owner: s.owner, phase: {:ended, reason, failure}, queue: s.queue}
+    SessionState.release(settled)
+    %SessionState{owner: settled.owner, phase: {:ended, reason, failure}, queue: settled.queue}
   end
 
   defp reply_opening({:opening, from, _}, failure), do: GenServer.reply(from, failure || closed())
@@ -289,13 +285,4 @@ defmodule ElevenVox.SessionServer do
   defp closers(_), do: []
 
   defp closed, do: Error.fail(:closed, "call ended")
-
-  defp release(%{reader: {pid, _}, transport: ref, private: private}) do
-    Process.demonitor(ref, [:flush])
-    Process.exit(pid, :shutdown)
-    Client.close(private)
-  end
-
-  defp release(%{private: private}), do: Client.close(private)
-  defp release(_), do: :ok
 end

@@ -59,11 +59,13 @@ defmodule LocalRun do
 
   @doc "Acknowledge one transcript and finish each committed generation."
   def converse(%{msg: {:audio_append, _}}) do
-    if Process.put(:sent, true),
-      do: {[], :open},
-      else:
-        {[%Vox.ConverseServerMessage{msg: {:transcript_done, %Vox.ConversationTranscriptDone{}}}],
-         :open}
+    if Process.get(:transcript_sent, false) do
+      {[], :open}
+    else
+      Process.put(:transcript_sent, true)
+      done = %Vox.ConversationTranscriptDone{}
+      {[%Vox.ConverseServerMessage{msg: {:transcript_done, done}}], :open}
+    end
   end
 
   def converse(%{msg: {:response_commit, m}}) do

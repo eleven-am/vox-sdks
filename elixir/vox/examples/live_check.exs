@@ -132,7 +132,9 @@ defmodule LiveCheck do
   end
 
   defp step(:admin, s) do
-    with {:ok, b} <- V.create_voice(s.client, "sdk-check-" <> ElevenVox.Generation.uuid(), s.wav),
+    name = "sdk-check-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    with {:ok, b} <- V.create_voice(s.client, name, s.wav),
          {:ok, %{deleted: true}} <- V.delete_voice(s.client, b.voice.id),
          do: {:ok, %{}}
   end

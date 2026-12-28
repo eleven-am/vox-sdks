@@ -73,6 +73,16 @@ defmodule ElevenVox.Client do
       else: Error.fail(:closed, "channel closed")
   end
 
+  @doc "Stop the Mint response worker left waiting for a reader after its private channel closes."
+  def stop_response(%GRPC.Client.Stream{payload: %{stream_response_pid: pid}}) when is_pid(pid) do
+    if Process.alive?(pid) do
+      Process.unlink(pid)
+      Process.exit(pid, :shutdown)
+    end
+
+    :ok
+  end
+
   @doc "Close the shared channel, interrupting active calls."
   def close(%__MODULE__{channel: ch}) do
     case GRPC.Stub.disconnect(ch) do
