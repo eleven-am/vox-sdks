@@ -37,6 +37,7 @@ permissions:
 
 jobs:
   verify:
+    name: verify (${{ matrix.node-version || 'pinned' }})
     runs-on: ubuntu-latest
     strategy:
       matrix:

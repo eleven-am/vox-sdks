@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   verify:
+    name: verify (${{ matrix.elixir-version || 'pinned' }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
