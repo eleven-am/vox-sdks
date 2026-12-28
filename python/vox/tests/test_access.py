@@ -52,3 +52,15 @@ async def check_credentials():
             )
     finally:
         await server.stop(0)
+
+
+def test_directory_trust_store(monkeypatch):
+    import ssl
+
+    monkeypatch.setattr(ssl.SSLContext, "get_ca_certs", lambda *a, **kw: [])
+
+    async def open_secure():
+        async with Client("https://localhost"):
+            pass
+
+    asyncio.run(open_secure())

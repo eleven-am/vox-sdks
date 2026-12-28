@@ -43,7 +43,8 @@ class Rpc(VoxError):
 class CommandRejected(VoxError):
     """Vox declined the initial stream command before returning a handle."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, recoverable: bool = False):
+        self.recoverable = recoverable
         self.code = code
         self.message = message
         super().__init__(code, message)

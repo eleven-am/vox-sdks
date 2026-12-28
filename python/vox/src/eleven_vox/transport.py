@@ -4,6 +4,9 @@ import asyncio
 from weakref import WeakSet
 import ipaddress
 import ssl
+from pathlib import Path
+import re
+from grpc import StatusCode
 from collections.abc import Callable, Awaitable
 from typing import Any
 from urllib.parse import urlsplit
@@ -59,13 +62,30 @@ def _channel(url):
         return grpc.aio.insecure_channel(target, options=options)
     if url.scheme != "https":
         raise Protocol("expected http or https")
-    roots = ssl.create_default_context().get_ca_certs(binary_form=True)
-    if not roots:
-        raise ValueError("no system CA certificates loaded for Vox TLS")
-    pem = "".join(map(ssl.DER_cert_to_PEM_cert, roots)).encode()
     return grpc.aio.secure_channel(
-        target, grpc.ssl_channel_credentials(pem), options=options
+        target, grpc.ssl_channel_credentials(_system_roots()), options=options
     )
+
+
+def _system_roots():
+    paths = ssl.get_default_verify_paths()
+    try:
+        if paths.cafile:
+            return Path(paths.cafile).read_bytes()
+        if paths.capath:
+            certs = [
+                path.read_bytes()
+                for path in Path(paths.capath).iterdir()
+                if re.fullmatch(r"[a-fA-F0-9]{8}\.[0-9]+", path.name)
+            ]
+            if certs:
+                return b"\n".join(certs)
+        roots = ssl.create_default_context().get_ca_certs(binary_form=True)
+        if roots:
+            return "".join(map(ssl.DER_cert_to_PEM_cert, roots)).encode()
+    except OSError as exc:
+        raise Rpc(StatusCode.UNAVAILABLE, "cannot read system trust store") from exc
+    raise Rpc(StatusCode.UNAVAILABLE, "no system CA certificates found for Vox TLS")
 
 
 class Transport:
@@ -137,6 +157,7 @@ class _Stream:
                     raise CommandRejected(
                         _redact(getattr(error, "code", ""), self._token),
                         _redact(error.message, self._token),
+                        getattr(error, "recoverable", False),
                     )
                 if not msg.HasField(expected):
                     raise Protocol(f"expected {expected}")

@@ -88,7 +88,11 @@ class Server(
             if key == "session_update":
                 if msg.session_update.voice == "bad":
                     yield p.ConverseServerMessage(
-                        error={"code": "command_invalid", "message": "unknown voice"}
+                        error={
+                            "code": "command_invalid",
+                            "message": "unknown voice",
+                            "recoverable": True,
+                        }
                     )
                     return
                 yield p.ConverseServerMessage(session_created={})
@@ -360,6 +364,7 @@ async def peer_end(c, s):
 async def rejection(c, s):
     with pytest.raises(v.CommandRejected) as exc:
         await c.converse(v.SessionConfig(voice="bad"))
+    assert exc.value.recoverable, "bad voice: got terminal want recoverable"
     assert (exc.value.code, exc.value.message) == (
         "command_invalid",
         "unknown voice",
