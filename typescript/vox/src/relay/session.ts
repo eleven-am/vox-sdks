@@ -142,8 +142,10 @@ export class RelaySession {
    * Until the hook accepts, events from Vox and messages from the browser are
    * held; a refusal drops them, and the refusal reason wins over any close
    * requested meanwhile. If the call ends while the hook is still running, the
-   * session ends at once with `control_stream_ended` or `control_stream_failed`,
-   * without waiting for the hook, unless the hook already refused.
+   * session ends at once, without waiting for the hook, unless the hook already
+   * refused. The reason is the one in a typed `closed` event from Vox when there
+   * was one; only otherwise is it the generic `control_stream_ended` or
+   * `control_stream_failed`.
    *
    * @returns Resolves when the session is ready or has been closed.
    */
