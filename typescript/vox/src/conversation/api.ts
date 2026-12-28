@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rejectedError } from "../errors.js";
 import { awaitEvent, type WaitOptions } from "../await-event.js";
 import type { Drainable } from "../duplex.js";
 import type { EventObserver, EventStream, Observable, Unsubscribe } from "../event-stream.js";
@@ -11,6 +12,7 @@ import type {
 import type { ConversationEvent, ErrorCode, ResponseOutput } from "./events.js";
 
 const DEFAULT_START_TIMEOUT_MS = 10_000;
+const DEFAULT_CONFIGURE_TIMEOUT_MS = 10_000;
 
 /** How long closing a call waits for Vox to end the stream before cancelling it. */
 const CLOSE_TIMEOUT_MS = 5_000;
@@ -39,6 +41,19 @@ export type ResponseStartOutcome = ResponseAccepted | ResponseRejected;
 export interface RecognitionOptions {
   readonly includeWordTimestamps: boolean;
   readonly speechContext: boolean;
+}
+
+/**
+ * The recognition options a configuration asks Vox for.
+ *
+ * @param config - The session settings.
+ * @returns The two options, each off unless set.
+ */
+export function recognitionOf(config: SessionConfig): RecognitionOptions {
+  return {
+    includeWordTimestamps: config.includeWordTimestamps ?? false,
+    speechContext: config.speechContext ?? false,
+  };
 }
 
 /** The recognition options of a session nobody configured. */
@@ -76,17 +91,24 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
   readonly #stream: EventStream<Event>;
   readonly #ending: Drainable;
   #closing: Promise<void> | undefined;
-  readonly #expectedSessions: RecognitionOptions[] = [];
+  #recognition: RecognitionOptions;
+  #configureTail: Promise<void> = Promise.resolve();
 
   /**
    * Wraps an opened call.
    *
    * @param stream - The events of the call.
    * @param ending - The call, for half-closing and waiting on it.
+   * @param recognition - The recognition options the call was opened with.
    */
-  protected constructor(stream: EventStream<Event>, ending: Drainable) {
+  protected constructor(
+    stream: EventStream<Event>,
+    ending: Drainable,
+    recognition: RecognitionOptions = NO_RECOGNITION,
+  ) {
     this.#stream = stream;
     this.#ending = ending;
+    this.#recognition = recognition;
   }
 
   /** Sends one command; rejects with `closed` once the call has ended. */
@@ -133,37 +155,56 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
     return this.#closing;
   }
 
-  /**
-   * Takes the recognition options of the oldest successful {@link ConversationApi.configure}
-   * whose `session_created` has not been taken yet. Call it once per `session_created` event, in
-   * order. Vox answers each configuration with one such event.
-   *
-   * @returns The options, or {@link NO_RECOGNITION} when no configuration is waiting.
-   */
-  nextSessionRecognition(): RecognitionOptions {
-    return this.#expectedSessions.shift() ?? NO_RECOGNITION;
+  /** The recognition options of the latest configuration Vox applied; both off before one. */
+  get recognition(): RecognitionOptions {
+    return this.#recognition;
   }
 
   /**
-   * Applies session settings.
+   * Applies session settings and waits for Vox's answer: `session_created` means applied,
+   * an error means rejected. One configuration is in flight at a time; a second waits for
+   * the first one's answer. An error that carries a generation ID answers a response start,
+   * not the configuration.
    *
    * @param config - The settings; omitted fields keep Vox's defaults.
+   * @param options - `timeoutMs`: how long to wait for the answer (default 10000).
    * @throws {RangeError} When `config.sampleRate` is not 0 or an integer from 8000 to 48000.
-   * @throws {VoxError} `closed` when the call has ended.
-   * @returns Resolves when the transport has accepted the command.
+   * @throws {VoxError} `rejected` when Vox refuses the settings, `timeout` ("session update"),
+   *   or `closed` when the call has ended.
+   * @returns Resolves when Vox has applied the settings.
    */
-  async configure(config: SessionConfig): Promise<void> {
-    const recognition: RecognitionOptions = {
-      includeWordTimestamps: config.includeWordTimestamps ?? false,
-      speechContext: config.speechContext ?? false,
-    };
-    this.#expectedSessions.push(recognition);
+  configure(config: SessionConfig, options: WaitOptions = {}): Promise<void> {
+    const applied = this.#configureTail.then(() => this.#applyConfiguration(config, options));
+    this.#configureTail = applied.catch(() => undefined);
+    return applied;
+  }
+
+  async #applyConfiguration(config: SessionConfig, options: WaitOptions): Promise<void> {
+    const wait = awaitEvent(
+      this.conversationEvents(),
+      (event) => this.#answerToConfiguration(event, config),
+      { timeoutMs: options.timeoutMs ?? DEFAULT_CONFIGURE_TIMEOUT_MS, what: "session update" },
+    );
+    const written = this.send({ type: "configure", config });
+    const answered = wait.outcome();
     try {
-      await this.send({ type: "configure", config });
+      await Promise.race([written, answered]);
     } catch (failure) {
-      this.#expectedSessions.splice(this.#expectedSessions.indexOf(recognition), 1);
+      wait.dispose();
       throw failure;
     }
+    await answered;
+  }
+
+  #answerToConfiguration(event: ConversationEvent, config: SessionConfig): true | undefined {
+    if (event.type === "session_created") {
+      this.#recognition = recognitionOf(config);
+      return true;
+    }
+    if (event.type === "error" && event.generationId === undefined) {
+      throw rejectedError(event.code, event.message, event.recoverable);
+    }
+    return undefined;
   }
 
   /**

@@ -2,7 +2,13 @@ import { afterEach, test } from "node:test";
 import { VoxRtcBrowserClient } from "../../vox-rtc-client/src/client.js";
 import { MockPeerConnection, NodeWebSocketAdapter } from "./browser-doubles.js";
 import { expectEqual } from "./expect.js";
-import { answerOffers, connect, startRelay, type RelayHarness } from "./relay-harness.js";
+import {
+  answerOffers,
+  connect,
+  connectReady,
+  startRelay,
+  type RelayHarness,
+} from "./relay-harness.js";
 import { memberOf, until, type WireMessage } from "./scripted-stream.js";
 
 let harness: RelayHarness | undefined;
@@ -38,8 +44,7 @@ test("gateway.ready carries the bootstrap in the browser client's shape", async 
 
 test("rtc.offer reaches Vox with its generation and the answer comes back correlated by id", async () => {
   harness = await startRelay({ onVoxMessage: answerOffers });
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   browser.send(
     "rtc.offer",
     { offer: { type: "offer", sdp: "offer-sdp" }, restart: true, generation: 4 },
@@ -68,8 +73,7 @@ test("rtc.offer reaches Vox with its generation and the answer comes back correl
 
 test("a second offer while one is pending is refused with gateway.error carrying its id", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   browser.send("rtc.offer", { offer: { type: "offer", sdp: "a" } }, "offer-1");
   browser.send("rtc.offer", { offer: { type: "offer", sdp: "b" } }, "offer-2");
   const error = await browser.next("gateway.error");
@@ -82,8 +86,7 @@ test("a second offer while one is pending is refused with gateway.error carrying
 
 test("candidates are relayed with their generation; null becomes end-of-candidates; a generated negotiation requires the generation", async () => {
   harness = await startRelay({ onVoxMessage: answerOffers });
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   browser.send("rtc.offer", { offer: { type: "offer", sdp: "o" }, generation: 1 }, "offer-1");
   await browser.next("rtc.answer");
   browser.send(
@@ -136,8 +139,7 @@ test("candidates are relayed with their generation; null becomes end-of-candidat
 
 test("malformed browser messages get gateway.error, with the id once the envelope parsed", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   browser.sendRaw("not json");
   browser.send("rtc.unknown", {}, "x-1");
   browser.send("rtc.offer", { offer: { type: "offer", sdp: "  " } }, "x-2");

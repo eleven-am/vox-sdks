@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { WebSocket, type RawData } from "ws";
 import type { JsonObject } from "../json.js";
-import { NO_RECOGNITION, type RecognitionOptions } from "../conversation/api.js";
+import type { RecognitionOptions } from "../conversation/api.js";
 import type { RtcBootstrap } from "../rtc/bootstrap.js";
 import type { RtcCall } from "../rtc/call.js";
 import type { RtcEvent } from "../rtc/events.js";
@@ -270,8 +270,7 @@ export class RelaySession {
   }
 
   #receive(event: RtcEvent): void {
-    const recognition =
-      event.type === "session_created" ? this.#call.nextSessionRecognition() : NO_RECOGNITION;
+    const { recognition } = this.#call;
     if (this.#phase.kind === "starting")
       this.#hold(this.#phase.held.events, { event, recognition });
     else if (this.#phase.kind === "ready") this.#forward({ event, recognition });

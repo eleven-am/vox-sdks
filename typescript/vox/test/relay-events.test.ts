@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { expectEqual } from "./expect.js";
-import { connect, startRelay, type RelayHarness } from "./relay-harness.js";
+import { connect, connectReady, startRelay, type RelayHarness } from "./relay-harness.js";
 import { until } from "./scripted-stream.js";
 
 const SESSION = "rtc_1";
@@ -14,8 +14,7 @@ afterEach(async () => {
 
 test("Vox events reach the browser under the names and shapes the client reads", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   const { vox } = harness;
   vox.send({ conversation: { speech_started: { timestamp_ms: 5 } } });
   vox.send({
@@ -118,20 +117,18 @@ test("Vox events reach the browser under the names and shapes the client reads",
 
 test("the relay keeps forwarding past 4,096 events without anyone else reading the call", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   const total = 4200;
   for (let count = 0; count < total; count += 1) {
     harness.vox.send({ conversation: { speech_started: { timestamp_ms: count } } });
   }
-  await until("every event forwarded", () => browser.frames.length >= total + 1);
-  expectEqual("frames", `${total} events`, browser.frames.length, total + 1);
+  await until("every event forwarded", () => browser.frames.length >= total + 2);
+  expectEqual("frames", `${total} events`, browser.frames.length, total + 2);
 });
 
 test("session.created keeps its nested session object and scoped payloads carry session_id", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   harness.vox.send({
     conversation: {
       session_created: {
@@ -181,8 +178,7 @@ test("session.created keeps its nested session object and scoped payloads carry 
 
 test("wire response.audio.delta never reaches the browser, other wire events do", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   harness.vox.send({ event: { type: "response.audio.delta", payload_json: "{}" } });
   harness.vox.send({ event: { type: "rtc.odd", payload_json: "{}" } });
   const frame = await browser.next("rtc.odd");
@@ -191,27 +187,28 @@ test("wire response.audio.delta never reaches the browser, other wire events do"
 
 test("session.created reports the turn policy and the recognition options the hook configured", async () => {
   harness = await startRelay({
+    answerSessionUpdate: (_message, scripted) =>
+      scripted.send({
+        conversation: {
+          session_created: {
+            stt_model: "parakeet",
+            tts_model: "kokoro",
+            voice: "af_heart",
+            language: "en",
+            sample_rate: 16000,
+            vad_backend: "silero",
+            turn_profile: "headset",
+            turn_detector: "smart",
+            turn_previews: false,
+            policy: { allow_interrupt_while_speaking: true, partial_interrupts: false },
+          },
+        },
+      }),
     onSession: (_request, call) =>
       call.configure({ includeWordTimestamps: true, speechContext: true }),
   });
   const browser = await connect(harness);
   await browser.next("gateway.ready");
-  harness.vox.send({
-    conversation: {
-      session_created: {
-        stt_model: "parakeet",
-        tts_model: "kokoro",
-        voice: "af_heart",
-        language: "en",
-        sample_rate: 16000,
-        vad_backend: "silero",
-        turn_profile: "headset",
-        turn_detector: "smart",
-        turn_previews: false,
-        policy: { allow_interrupt_while_speaking: true, partial_interrupts: false },
-      },
-    },
-  });
   const created = await browser.next("session.created");
   expectEqual("session.created", "policy and flags", created.payload["session"], {
     stt_model: "parakeet",
@@ -233,8 +230,7 @@ test("session.created reports the turn policy and the recognition options the ho
 
 test("a transcript without words has no words field, with words it has them", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   const done = (words: object[]) => ({
     conversation: {
       transcript_done: { transcript: "hi", language: "en", start_ms: 1, end_ms: 2, words },
@@ -252,44 +248,41 @@ test("a transcript without words has no words field, with words it has them", as
   );
 });
 
-test("each session.created carries the flags of its own configuration, failed ones excluded", async () => {
+test("each session.created carries the flags of the configuration Vox applied; a refused update changes nothing", async () => {
   harness = await startRelay({
+    answerSessionUpdate: (message, scripted) => {
+      const { voice } = message["session_update"] as { voice: string };
+      if (voice === "nope") {
+        scripted.send({
+          conversation: {
+            error: { code: "command_invalid", message: "unknown voice", recoverable: true },
+          },
+        });
+      } else scripted.send({ conversation: { session_created: { voice } } });
+    },
     onSession: async (_request, call) => {
-      await call.configure({ includeWordTimestamps: true });
-      await assert.rejects(() => call.configure({ sampleRate: 1 }), RangeError);
-      await call.configure({ speechContext: true });
+      await call.configure({ voice: "a", includeWordTimestamps: true });
+      await assert.rejects(() => call.configure({ voice: "nope", speechContext: true }));
+      await call.configure({ voice: "b", speechContext: true });
     },
   });
   const browser = await connect(harness);
   await browser.next("gateway.ready");
-  const created = {
-    stt_model: "parakeet",
-    tts_model: "kokoro",
-    voice: "af_heart",
-    language: "en",
-    sample_rate: 16000,
-    vad_backend: "silero",
-    turn_profile: "headset",
-    turn_detector: "smart",
-    turn_previews: false,
-  };
-  harness.vox.send({ conversation: { session_created: created } });
-  harness.vox.send({ conversation: { session_created: created } });
   const first = await browser.next("first session.created");
+  const refusal = await browser.next("refused update");
   const second = await browser.next("second session.created");
   const flags = (frame: { payload: Record<string, unknown> }): unknown => {
-    const { include_word_timestamps: words, speech_context: context } = frame.payload[
-      "session"
-    ] as Record<string, unknown>;
-    return [words, context];
+    const {
+      voice,
+      include_word_timestamps: words,
+      speech_context: context,
+    } = frame.payload["session"] as Record<string, unknown>;
+    return [voice, words, context];
   };
   expectEqual(
-    "flags per configuration",
-    "words-only, invalid (rejected), context-only",
-    [flags(first), flags(second)],
-    [
-      [true, false],
-      [false, true],
-    ],
+    "frames",
+    "applied, refused, applied",
+    [flags(first), refusal.type, flags(second)],
+    [["a", true, false], "error", ["b", false, true]],
   );
 });

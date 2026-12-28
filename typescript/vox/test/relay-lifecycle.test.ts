@@ -3,7 +3,7 @@ import { WebSocket } from "ws";
 import type { RelayClosedContext } from "../src/index.js";
 import { expectEqual } from "./expect.js";
 import { fail } from "./fake-vox.js";
-import { connect, startRelay, type RelayHarness } from "./relay-harness.js";
+import { connect, connectReady, startRelay, type RelayHarness } from "./relay-harness.js";
 import { until } from "./scripted-stream.js";
 
 let harness: RelayHarness | undefined;
@@ -37,8 +37,7 @@ test("rtc.close from the browser closes the Vox call and the socket", async () =
 
 test("a Vox closed event is forwarded as rtc.session.closed and ends the socket", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   harness.vox.send({ closed: { session_id: "rtc_1", reason: "peer_failed" } });
   const frame = await browser.next("rtc.session.closed");
   expectEqual("closed frame", "peer_failed", frame, {
@@ -87,8 +86,7 @@ test("a failure to create the session closes the socket with 1011 and reports th
 
 test("relay.close closes active sessions and refuses new browsers", async () => {
   harness = await startRelay();
-  const browser = await connect(harness);
-  await browser.next("gateway.ready");
+  const browser = await connectReady(harness);
   const closing = harness.relay.close("deploy");
   await until("close reaches Vox", () => harness?.vox.halfClosed === true);
   harness.vox.end();

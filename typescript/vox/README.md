@@ -89,7 +89,9 @@ Commands are shared by `Conversation` and `RtcCall`: `configure`,
 `supersedeResponseAndWait` and `speakText`. The last three return
 `{kind: "accepted", generationId, responseId, output}` or
 `{kind: "rejected", generationId, code, message, recoverable}`; a rejection is a
-value, not an exception. If Vox answers neither way in time they throw a
+value, not an exception. `configure` waits for Vox's answer: it resolves when the
+session was applied and throws a `rejected` error when Vox refuses the settings;
+one configuration is in flight at a time. If Vox answers neither way in time they throw a
 `timeout` error carrying the `generationId`, so you can still `cancel` it.
 Options such as `timeoutMs` are passed as the last argument.
 

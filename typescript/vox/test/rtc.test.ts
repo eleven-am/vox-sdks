@@ -203,7 +203,11 @@ test("every RTC server message decodes to its typed event", async () => {
 });
 
 test("RTC commands map to their wire messages, including the shared conversation commands", async () => {
-  serveAttach();
+  serveAttach((message, scripted) => {
+    if (memberOf(message) === "session_update") {
+      scripted.send({ conversation: { session_created: {} } });
+    }
+  });
   const call = await attached();
   await call.sendOffer("offer-sdp", { restart: true, generation: 3 });
   await call.sendOffer("plain-offer");
@@ -379,18 +383,59 @@ test("sendClientEvent rejects invalid JSON locally with a TypeError", async () =
   );
 });
 
-test("a failed configure leaves no recognition options waiting for a session", async () => {
-  serveAttach();
+test("configure resolves on session_created and records the options only then", async () => {
+  serveAttach((message, scripted) => {
+    if (memberOf(message) !== "session_update") return;
+    const { voice } = message["session_update"] as { voice: string };
+    if (voice === "nope") {
+      scripted.send({
+        conversation: {
+          error: { code: "command_invalid", message: "unknown voice", recoverable: true },
+        },
+      });
+    } else scripted.send({ conversation: { session_created: {} } });
+  });
   const call = await attached();
-  await call.configure({ includeWordTimestamps: true, speechContext: false });
-  await assert.rejects(() => call.configure({ sampleRate: 1 }), RangeError);
-  expectEqual(
-    "recognition options in order",
-    "valid configure, invalid configure",
-    [call.nextSessionRecognition(), call.nextSessionRecognition()],
-    [
-      { includeWordTimestamps: true, speechContext: false },
-      { includeWordTimestamps: false, speechContext: false },
-    ],
+  await expectVoxError(
+    "invalid update",
+    "voice nope answered by an error",
+    () => call.configure({ voice: "nope", includeWordTimestamps: true }),
+    { kind: "rejected", code: "command_invalid", recoverable: true },
   );
+  expectEqual("after the rejection", "voice nope", call.recognition, {
+    includeWordTimestamps: false,
+    speechContext: false,
+  });
+  await call.configure({ speechContext: true });
+  expectEqual("after the valid update", "speechContext true", call.recognition, {
+    includeWordTimestamps: false,
+    speechContext: true,
+  });
+});
+
+test("a second configure waits for the first one's answer, and a response error does not answer it", async () => {
+  const updates: unknown[] = [];
+  serveAttach((message) => {
+    if (memberOf(message) === "session_update") updates.push(message["session_update"]);
+  });
+  const call = await attached();
+  const first = call.configure({ includeWordTimestamps: true });
+  const second = call.configure({ speechContext: true });
+  await until("first update at Vox", () => updates.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expectEqual("updates in flight", "two configures back to back", updates.length, 1);
+  stream.send({
+    conversation: { error: { code: "response_failed", message: "tts", generation_id: "g1" } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expectEqual("after a response error", "error with generation_id", updates.length, 1);
+  stream.send({ conversation: { session_created: {} } });
+  await first;
+  await until("second update at Vox", () => updates.length === 2);
+  stream.send({ conversation: { session_created: {} } });
+  await second;
+  expectEqual("recognition", "second configure applied last", call.recognition, {
+    includeWordTimestamps: false,
+    speechContext: true,
+  });
 });

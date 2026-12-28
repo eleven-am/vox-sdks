@@ -74,6 +74,7 @@ export interface RelayHarness {
 export interface HarnessOptions extends Partial<Omit<RelayOptions, "client">> {
   readonly onVoxMessage?: (message: WireMessage, stream: ScriptedStream) => void;
   readonly createSession?: () => unknown;
+  readonly answerSessionUpdate?: (message: WireMessage, stream: ScriptedStream) => void;
 }
 
 export async function startRelay(options: HarnessOptions = {}): Promise<RelayHarness> {
@@ -95,6 +96,9 @@ export async function startRelay(options: HarnessOptions = {}): Promise<RelayHar
   const vox = new ScriptedStream(fake, "RtcService.Control", (message, scripted) => {
     if (memberOf(message) === "attach")
       scripted.send({ attached: { session_id: "rtc_1", provider: "vox" } });
+    if (memberOf(message) === "session_update") {
+      (options.answerSessionUpdate ?? answerSessionUpdate)(message, scripted);
+    }
     options.onVoxMessage?.(message, scripted);
   });
   const client = new Client({ endpoint: fake.endpoint });
@@ -139,4 +143,18 @@ export function answerOffers(
       ...(generation ? { generation } : {}),
     },
   });
+}
+
+export function answerSessionUpdate(
+  _message: WireMessage,
+  scripted: { send(message: object): void },
+): void {
+  scripted.send({ conversation: { session_created: { sample_rate: 16000 } } });
+}
+
+export async function connectReady(harness: RelayHarness): Promise<BrowserSocket> {
+  const browser = await connect(harness);
+  await browser.next("gateway.ready");
+  await browser.next("session.created");
+  return browser;
 }

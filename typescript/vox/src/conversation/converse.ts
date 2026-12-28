@@ -10,7 +10,7 @@ import type {
   WireConverseClientMessage,
   WireConverseServerMessage,
 } from "../wire/conversation-messages.js";
-import { ConversationApi } from "./api.js";
+import { ConversationApi, recognitionOf } from "./api.js";
 import type { ConversationCommand, SessionConfig } from "./commands.js";
 import { decodeConversationMessage, errorCodeOf } from "./decode.js";
 import { encodeCommand } from "./encode.js";
@@ -36,9 +36,10 @@ export class Conversation extends ConversationApi<ConversationEvent> {
    *
    * @param call - The opened duplex call.
    * @param events - The stream its messages are pushed into.
+   * @param config - The settings the session was opened with.
    */
-  constructor(call: ConverseCall, events: EventStream<ConversationEvent>) {
-    super(events, call);
+  constructor(call: ConverseCall, events: EventStream<ConversationEvent>, config: SessionConfig) {
+    super(events, call, recognitionOf(config));
     this.#call = call;
   }
 
@@ -104,5 +105,5 @@ export async function converse(
     decode: decodeConversationMessage,
     wait: { timeoutMs: options.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS, what: "session created" },
   });
-  return new Conversation(opened.call, opened.events);
+  return new Conversation(opened.call, opened.events, config);
 }
