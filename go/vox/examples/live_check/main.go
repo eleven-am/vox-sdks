@@ -1,0 +1,213 @@
+// Command live_check exercises Vox with a confidential service identity.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	vox "github.com/eleven-am/vox-sdks/go/vox"
+	"github.com/eleven-am/vox-sdks/go/vox/pb"
+	"github.com/google/uuid"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+const origin = "https://vox.horus.maix.ovh"
+
+func token(ctx context.Context) (string, error) {
+	values := url.Values{"grant_type": {"client_credentials"}, "resource": {origin}}
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://isis.maix.ovh/oauth2/token", strings.NewReader(values.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(url.QueryEscape(os.Getenv("VOX_LIVE_CLIENT_ID")), url.QueryEscape(os.Getenv("VOX_LIVE_CLIENT_SECRET")))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return "", errors.New("issuer refused service")
+	}
+	var body struct {
+		Token string `json:"access_token"`
+	}
+	err = json.NewDecoder(res.Body).Decode(&body)
+	return body.Token, err
+}
+
+type checks struct {
+	client   *vox.Client
+	pcm, wav []byte
+	rate     int32
+}
+
+func wave(data []byte, rate int32) []byte {
+	var b bytes.Buffer
+	b.WriteString("RIFF")
+	put := func(n int32) { _ = binary.Write(&b, binary.LittleEndian, n) }
+	put(int32(len(data)) + 36)
+	b.WriteString("WAVEfmt ")
+	put(16)
+	put(65537)
+	put(rate)
+	put(rate * 2)
+	put(1048578)
+	b.WriteString("data")
+	put(int32(len(data)))
+	b.Write(data)
+	return b.Bytes()
+}
+func (c *checks) health(ctx context.Context) error { _, err := c.client.Health(ctx); return err }
+func (c *checks) models(ctx context.Context) error { _, err := c.client.ListModels(ctx); return err }
+func (c *checks) voices(ctx context.Context) error {
+	_, err := c.client.ListVoices(ctx, "")
+	return err
+}
+func (c *checks) synthesize(ctx context.Context) error {
+	data, rate, err := c.client.SynthesizeAll(ctx, "This is a Vox SDK check.", vox.SpeechOptions{})
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 || rate < 8000 {
+		return errors.New("no usable synthesis audio")
+	}
+	c.pcm = data
+	c.rate = rate
+	c.wav = wave(data, rate)
+	return nil
+}
+func (c *checks) transcribe(ctx context.Context) error {
+	r, err := c.client.Transcribe(ctx, c.wav, vox.TranscribeOptions{FormatHint: "wav"})
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(strings.ToLower(r.Text), "check") {
+		return errors.New("transcript lacks check")
+	}
+	return nil
+}
+func (c *checks) stream(ctx context.Context) error {
+	rate := uint32(c.rate)
+	in, out, err := c.client.StreamTranscription(ctx, &pb.StreamConfig{SampleRate: rate})
+	if err != nil {
+		return err
+	}
+	for data := c.pcm; len(data) > 0; {
+		n := min(len(data), int(rate)/25)
+		if err = in.SendPCM(data[:n], rate); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	if err = in.Finish(); err != nil {
+		return err
+	}
+	for {
+		e, err := out.Recv()
+		if err != nil {
+			return err
+		}
+		if _, ok := e.(vox.Final); ok {
+			return nil
+		}
+	}
+}
+func (c *checks) converse(ctx context.Context) error {
+	rate := uint32(c.rate)
+	a, err := c.client.Converse(ctx, vox.SessionConfig{SampleRate: rate})
+	if err != nil {
+		return err
+	}
+	for data := append(c.pcm, make([]byte, rate*3)...); len(data) > 0; {
+		n := min(len(data), int(rate)/25)
+		if err = a.SendAudio(data[:n], rate); err != nil {
+			return err
+		}
+		data = data[n:]
+		time.Sleep(20 * time.Millisecond)
+	}
+	var id string
+	for e := range a.Events() {
+		if e.Err != nil {
+			return e.Err
+		}
+		if e.Error != nil {
+			return errors.New("conversation error")
+		}
+		if e.TranscriptDone != nil && id == "" {
+			id, err = a.SpeakText("Check complete.", vox.ResponseStart{})
+			if err != nil {
+				return err
+			}
+		}
+		if e.ResponseDone != nil && id != "" && e.ResponseDone.GenerationId == id {
+			return a.Close()
+		}
+	}
+	return io.ErrUnexpectedEOF
+}
+func (c *checks) rtc(ctx context.Context) error {
+	b, err := c.client.CreateRTCSession(ctx, nil)
+	if err != nil {
+		return err
+	}
+	call, err := c.client.AttachRTC(ctx, b.SessionId)
+	if err != nil {
+		return err
+	}
+	return call.Close("check complete")
+}
+func (c *checks) admin(ctx context.Context) error {
+	ref, err := c.client.CreateVoice(ctx, "sdk-check-"+uuid.NewString(), c.wav, vox.VoiceOptions{})
+	if err != nil {
+		return err
+	}
+	d, err := c.client.DeleteVoice(ctx, ref.Voice.Id)
+	if err != nil {
+		return err
+	}
+	if !d.Deleted {
+		return errors.New("voice cleanup not confirmed")
+	}
+	return nil
+}
+func run() int {
+	client, err := vox.NewClient(origin, token)
+	if err != nil {
+		fmt.Println("client FAIL invalid origin")
+		return 1
+	}
+	defer client.Close()
+	c := checks{client: client}
+	steps := []struct {
+		name string
+		fn   func(context.Context) error
+	}{
+		{"health", c.health}, {"models", c.models}, {"synthesize", c.synthesize}, {"transcribe", c.transcribe}, {"stream", c.stream}, {"converse", c.converse}, {"rtc", c.rtc}, {"voices", c.voices}, {"admin", c.admin}}
+	exit := 0
+	for _, s := range steps {
+		if s.name == "admin" && os.Getenv("VOX_LIVE_ADMIN") != "1" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		err = s.fn(ctx)
+		cancel()
+		if err != nil {
+			fmt.Println(s.name, "FAIL", err)
+			exit = 1
+		} else {
+			fmt.Println(s.name, "PASS")
+		}
+	}
+	return exit
+}
+func main() { os.Exit(run()) }
