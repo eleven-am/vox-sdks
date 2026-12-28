@@ -55,6 +55,9 @@ type Call struct {
 	sendMu   sync.Mutex
 	closing  bool
 	events   chan Event
+	inbox    chan Event
+	lifetime context.Context
+	terminal error
 	done     chan struct{}
 	pending  sync.Map
 }
@@ -68,13 +71,14 @@ type Conversation struct{ *Call }
 type RTCCall struct{ *Call }
 
 func (c *Client) newCall(ctx context.Context, service, method string) (*Call, error) {
+	lifetime := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	stream, err := c.stream(ctx, service, method)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return &Call{stream: stream, cancel: cancel, events: make(chan Event, 128), done: make(chan struct{})}, nil
+	return &Call{stream: stream, cancel: cancel, events: make(chan Event, 1), inbox: make(chan Event), lifetime: lifetime, done: make(chan struct{})}, nil
 }
 
 // Converse configures the session before sending any audio.
@@ -129,7 +133,7 @@ func (a *Call) begin(first proto.Message, limit time.Duration, valid func(Event)
 			return
 		}
 		if !valid(e) {
-			result <- failure(Protocol, "unexpected opening event")
+			result <- a.openingError(e)
 			return
 		}
 		a.events <- e
@@ -141,6 +145,7 @@ func (a *Call) begin(first proto.Message, limit time.Duration, valid func(Event)
 			a.cancel()
 			return err
 		}
+		go a.deliver()
 		go a.pump()
 		return nil
 	case <-time.After(limit):
@@ -170,7 +175,7 @@ func (a *Call) send(payload proto.Message) error {
 	return a.write(payload)
 }
 func (a *Call) pump() {
-	defer close(a.events)
+	defer close(a.inbox)
 	defer close(a.done)
 	defer a.cancel()
 	for {
@@ -181,10 +186,11 @@ func (a *Call) pump() {
 		if err != nil {
 			e.Err = rpcError(err)
 		}
+		a.terminal = e.Err
 		a.resolve(e)
 		select {
-		case a.events <- e:
-		case <-a.stream.Context().Done():
+		case a.inbox <- e:
+		case <-a.lifetime.Done():
 			return
 		}
 		if e.Closed != nil || e.Err != nil {
@@ -251,8 +257,18 @@ func (a *Call) StartResponseAndWait(o ResponseStart, timeout time.Duration) (Sta
 		return StartResult{}, failure(Protocol, "duplicate pending generation")
 	}
 	defer a.pending.Delete(o.GenerationID)
-	if err := a.StartResponse(o); err != nil {
-		return StartResult{}, err
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	sent := make(chan error, 1)
+	go func() { sent <- a.StartResponse(o) }()
+	select {
+	case err := <-sent:
+		if err != nil {
+			return StartResult{}, err
+		}
+	case <-timer.C:
+		a.cancel()
+		return StartResult{}, failure(Timeout, "response start")
 	}
 	select {
 	case got := <-ack:
@@ -264,7 +280,7 @@ func (a *Call) StartResponseAndWait(o ResponseStart, timeout time.Duration) (Sta
 		default:
 			return StartResult{}, failure(Closed, "response start")
 		}
-	case <-time.After(timeout):
+	case <-timer.C:
 		return StartResult{}, failure(Timeout, "response start")
 	}
 }
@@ -321,7 +337,8 @@ func (a *Call) finish(last proto.Message) error {
 	a.sendMu.Lock()
 	if a.closing || a.stream.Context().Err() != nil {
 		a.sendMu.Unlock()
-		return nil
+		<-a.done
+		return a.terminal
 	}
 	a.closing = true
 	var err error
@@ -337,7 +354,7 @@ func (a *Call) finish(last proto.Message) error {
 		return err
 	}
 	<-a.done
-	return nil
+	return a.terminal
 }
 
 // Close half-closes input and waits for remaining events.
@@ -345,3 +362,44 @@ func (a *Conversation) Close() error { return a.finish(nil) }
 
 // Close terminates the owned session with a reason.
 func (a *RTCCall) Close(reason string) error { return a.finish(&pb.RtcControlClose{Reason: reason}) }
+
+func (a *Call) openingError(e Event) error {
+	if e.Err != nil {
+		return e.Err
+	}
+	if e.Error != nil {
+		return failure(Protocol, redact(a.stream.Context(), e.Error.Message))
+	}
+	if e.SignalingError != nil {
+		return failure(Protocol, redact(a.stream.Context(), e.SignalingError.Message))
+	}
+	return failure(Protocol, "unexpected opening event")
+}
+
+// deliver separates user backpressure from the gRPC reader and acknowledgement routing.
+func (a *Call) deliver() {
+	defer close(a.events)
+	input := a.inbox
+	var queue []Event
+	for input != nil || len(queue) > 0 {
+		var output chan Event
+		var next Event
+		if len(queue) > 0 {
+			output = a.events
+			next = queue[0]
+		}
+		select {
+		case <-a.lifetime.Done():
+			return
+		case output <- next:
+			queue[0] = Event{}
+			queue = queue[1:]
+		case e, ok := <-input:
+			if !ok {
+				input = nil
+				continue
+			}
+			queue = append(queue, e)
+		}
+	}
+}

@@ -58,7 +58,7 @@ func rpcError(err error) error {
 		return nil
 	}
 	code := status.Code(err)
-	return &Error{Kind: RPC, Code: code, Message: code.String()}
+	return &Error{Kind: RPC, Code: code, Message: status.Convert(err).Message()}
 }
 
 // Client shares one gRPC connection across calls.
@@ -126,7 +126,7 @@ func unary[T any](c *Client, ctx context.Context, method string, req proto.Messa
 	}
 	out := new(T)
 	if err = c.conn.Invoke(ctx, "/vox."+method, req, out); err != nil {
-		return nil, rpcError(err)
+		return nil, rpcError(cleanStatus(ctx, err))
 	}
 	return out, nil
 }
@@ -138,7 +138,10 @@ func (c *Client) stream(ctx context.Context, service, method string) (grpc.Clien
 	descriptor := pb.File_vox_proto.Services().ByName(protoreflect.Name(service)).Methods().ByName(protoreflect.Name(method))
 	desc := &grpc.StreamDesc{StreamName: method, ClientStreams: descriptor.IsStreamingClient(), ServerStreams: descriptor.IsStreamingServer()}
 	s, err := c.conn.NewStream(ctx, desc, "/vox."+service+"/"+method)
-	return s, rpcError(err)
+	if err != nil {
+		return nil, rpcError(cleanStatus(ctx, err))
+	}
+	return &safeStream{s, ctx}, nil
 }
 
 // Health reads server readiness.
@@ -178,3 +181,28 @@ func (c *Client) DeleteVoice(ctx context.Context, id string) (*pb.DeleteVoiceRes
 func (c *Client) CreateRTCSession(ctx context.Context, browserEvents *bool) (*pb.RtcSessionBootstrap, error) {
 	return unary[pb.RtcSessionBootstrap](c, ctx, "RtcService/CreateSession", &pb.RtcCreateSessionRequest{BrowserEvents: browserEvents})
 }
+
+func redact(ctx context.Context, message string) string {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	for _, header := range md.Get("authorization") {
+		if token := strings.TrimPrefix(header, "Bearer "); token != "" {
+			message = strings.ReplaceAll(message, token, "[redacted]")
+		}
+	}
+	return message
+}
+func cleanStatus(ctx context.Context, err error) error {
+	if st, ok := status.FromError(err); err != nil && ok {
+		return status.Error(st.Code(), redact(ctx, st.Message()))
+	}
+	return err
+}
+
+type safeStream struct {
+	grpc.ClientStream
+	ctx context.Context
+}
+
+func (s *safeStream) RecvMsg(msg any) error { return cleanStatus(s.ctx, s.ClientStream.RecvMsg(msg)) }
+func (s *safeStream) SendMsg(msg any) error { return cleanStatus(s.ctx, s.ClientStream.SendMsg(msg)) }
+func (s *safeStream) CloseSend() error      { return cleanStatus(s.ctx, s.ClientStream.CloseSend()) }

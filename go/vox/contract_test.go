@@ -118,7 +118,18 @@ func fakeCall(s grpc.ServerStream) error {
 		out := new(pb.ConverseServerMessage)
 		switch {
 		case r.GetSessionUpdate() != nil:
+			if r.GetSessionUpdate().Voice == "end" {
+				return s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}})
+			}
 			out.Msg = &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}
+			if r.GetSessionUpdate().Voice == "backlog" {
+				for range 201 {
+					if err = s.SendMsg(out); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 		case r.GetResponseStart() != nil:
 			id := r.GetResponseStart().GenerationId
 			if id == "timeout" {
@@ -279,4 +290,34 @@ func TestRelay(t *testing.T) {
 		t.Fatalf("end got %v want ice candidate", ice)
 	}
 	must(t, conn.WriteMessage(1, []byte(`{"type":"rtc.close","data":{}}`)))
+}
+
+func TestPeerEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	a, err := fixture(t).Converse(ctx, SessionConfig{Voice: "end"})
+	must(t, err)
+	for range a.Events() {
+	}
+	var got *Error
+	if err = a.Cancel(""); !errors.As(err, &got) || got.Kind != Closed {
+		t.Fatalf("peer end: got %v want Closed", err)
+	}
+}
+
+func TestBacklog(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	a, err := fixture(t).Converse(ctx, SessionConfig{Voice: "backlog"})
+	must(t, err)
+	_, err = a.StartResponseAndWait(ResponseStart{}, time.Second)
+	must(t, err)
+	must(t, a.Close())
+	n := 0
+	for range a.Events() {
+		n++
+	}
+	if n != 202 {
+		t.Fatalf("backlog: got %d events want 202", n)
+	}
 }

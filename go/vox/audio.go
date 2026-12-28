@@ -203,7 +203,10 @@ func (c *Client) StreamTranscription(ctx context.Context, config *pb.StreamConfi
 	}
 	if first.GetReady() == nil {
 		s.CloseSend()
-		return nil, nil, failure(Protocol, "configuration rejected before ready")
+		if e := first.GetError(); e != nil {
+			return nil, nil, failure(Protocol, redact(s.Context(), e.Message))
+		}
+		return nil, nil, failure(Protocol, "expected ready")
 	}
 	return input, &TranscriptionEvents{s}, nil
 }

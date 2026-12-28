@@ -104,18 +104,8 @@ func (r *relay) run(ctx context.Context, commands <-chan command, hook func(*RTC
 		case <-ctx.Done():
 			return
 		case m, ok := <-commands:
-			if !ok {
-				_ = r.call.Close("browser_disconnected")
+			if !r.dispatch(m, ok) {
 				return
-			}
-			if m.Type == "rtc.close" {
-				_ = r.call.Close(m.Data.Reason)
-				return
-			}
-			if err := r.command(m); err != nil {
-				if r.send(m.ID, "gateway.error", map[string]string{"message": "Invalid RTC command", "code": "command_invalid"}) != nil {
-					return
-				}
 			}
 		case e, ok := <-r.call.Events():
 			if !ok || e.Err != nil || r.forward(e) != nil {
@@ -199,4 +189,19 @@ func (r *relay) forward(e Event) error {
 		return r.send("", e.Wire.Type, json.RawMessage(e.Wire.PayloadJson))
 	}
 	return nil
+}
+
+func (r *relay) dispatch(m command, ok bool) bool {
+	if !ok {
+		_ = r.call.Close("browser_disconnected")
+		return false
+	}
+	if m.Type == "rtc.close" {
+		_ = r.call.Close(m.Data.Reason)
+		return false
+	}
+	if err := r.command(m); err != nil {
+		return r.send(m.ID, "gateway.error", map[string]string{"message": "Invalid RTC command", "code": "command_invalid"}) == nil
+	}
+	return true
 }

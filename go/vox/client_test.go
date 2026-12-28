@@ -30,3 +30,15 @@ func TestSamples(t *testing.T) {
 		t.Fatal("one byte: got success want Protocol")
 	}
 }
+
+func TestProviderError(t *testing.T) {
+	cause := errors.New("private")
+	c, err := NewClient("http://127.0.0.1:1", func(context.Context) (string, error) { return "", cause })
+	must(t, err)
+	defer c.Close()
+	_, err = c.Health(t.Context())
+	var got *Error
+	if !errors.As(err, &got) || got.Kind != TokenUnavailable || !errors.Is(err, cause) {
+		t.Fatalf("provider failure: got %v want TokenUnavailable with cause", err)
+	}
+}
