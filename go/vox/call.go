@@ -55,8 +55,7 @@ type Call struct {
 	sendMu   sync.Mutex
 	closing  bool
 	events   chan Event
-	inbox    chan Event
-	lifetime context.Context
+
 	terminal error
 	done     chan struct{}
 	pending  sync.Map
@@ -71,14 +70,14 @@ type Conversation struct{ *Call }
 type RTCCall struct{ *Call }
 
 func (c *Client) newCall(ctx context.Context, service, method string) (*Call, error) {
-	lifetime := ctx
+
 	ctx, cancel := context.WithCancel(ctx)
 	stream, err := c.stream(ctx, service, method)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return &Call{stream: stream, cancel: cancel, events: make(chan Event, 1), inbox: make(chan Event), lifetime: lifetime, done: make(chan struct{})}, nil
+	return &Call{stream: stream, cancel: cancel, events: make(chan Event, eventLimit+1), done: make(chan struct{})}, nil
 }
 
 // Converse configures the session before sending any audio.
@@ -145,7 +144,7 @@ func (a *Call) begin(first proto.Message, limit time.Duration, valid func(Event)
 			a.cancel()
 			return err
 		}
-		go a.deliver()
+
 		go a.pump()
 		return nil
 	case <-time.After(limit):
@@ -169,13 +168,19 @@ func (a *Call) write(payload proto.Message) error {
 func (a *Call) send(payload proto.Message) error {
 	a.sendMu.Lock()
 	defer a.sendMu.Unlock()
+	return a.sendLocked(payload)
+}
+func (a *Call) sendLocked(payload proto.Message) error {
 	if a.closing || a.stream.Context().Err() != nil {
 		return failure(Closed, "call ended")
 	}
 	return a.write(payload)
 }
+
+const eventLimit = 512
+
 func (a *Call) pump() {
-	defer close(a.inbox)
+	defer close(a.events)
 	defer close(a.done)
 	defer a.cancel()
 	for {
@@ -186,13 +191,12 @@ func (a *Call) pump() {
 		if err != nil {
 			e.Err = rpcError(err)
 		}
+		if len(a.events) >= eventLimit {
+			e = Event{Err: failure(Closed, "event consumer stalled")}
+		}
 		a.terminal = e.Err
 		a.resolve(e)
-		select {
-		case a.inbox <- e:
-		case <-a.lifetime.Done():
-			return
-		}
+		a.events <- e
 		if e.Closed != nil || e.Err != nil {
 			return
 		}
@@ -229,7 +233,10 @@ func (a *Call) Configure(o SessionConfig) error { return a.send(o.message()) }
 
 // StartResponse requests a new generation without waiting.
 func (a *Call) StartResponse(o ResponseStart) error {
-	return a.send(&pb.ConversationResponseStart{GenerationId: o.GenerationID, SupersedesGenerationId: o.SupersedesGenerationID, AllowInterruptions: o.AllowInterruptions, Output: o.Output})
+	return a.send(startMessage(o))
+}
+func startMessage(o ResponseStart) *pb.ConversationResponseStart {
+	return &pb.ConversationResponseStart{GenerationId: o.GenerationID, SupersedesGenerationId: o.SupersedesGenerationID, AllowInterruptions: o.AllowInterruptions, Output: o.Output}
 }
 
 // AppendText submits one delta.
@@ -260,14 +267,23 @@ func (a *Call) StartResponseAndWait(o ResponseStart, timeout time.Duration) (Sta
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	sent := make(chan error, 1)
-	go func() { sent <- a.StartResponse(o) }()
+	expires := time.Now().Add(timeout)
+	request := proto.Clone(startMessage(o))
+	go func() {
+		a.sendMu.Lock()
+		defer a.sendMu.Unlock()
+		if !time.Now().Before(expires) {
+			sent <- failure(Timeout, "response start")
+			return
+		}
+		sent <- a.sendLocked(request)
+	}()
 	select {
 	case err := <-sent:
 		if err != nil {
 			return StartResult{}, err
 		}
 	case <-timer.C:
-		a.cancel()
 		return StartResult{}, failure(Timeout, "response start")
 	}
 	select {
@@ -374,32 +390,4 @@ func (a *Call) openingError(e Event) error {
 		return failure(Protocol, redact(a.stream.Context(), e.SignalingError.Message))
 	}
 	return failure(Protocol, "unexpected opening event")
-}
-
-// deliver separates user backpressure from the gRPC reader and acknowledgement routing.
-func (a *Call) deliver() {
-	defer close(a.events)
-	input := a.inbox
-	var queue []Event
-	for input != nil || len(queue) > 0 {
-		var output chan Event
-		var next Event
-		if len(queue) > 0 {
-			output = a.events
-			next = queue[0]
-		}
-		select {
-		case <-a.lifetime.Done():
-			return
-		case output <- next:
-			queue[0] = Event{}
-			queue = queue[1:]
-		case e, ok := <-input:
-			if !ok {
-				input = nil
-				continue
-			}
-			queue = append(queue, e)
-		}
-	}
 }

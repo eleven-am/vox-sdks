@@ -118,18 +118,11 @@ func fakeCall(s grpc.ServerStream) error {
 		out := new(pb.ConverseServerMessage)
 		switch {
 		case r.GetSessionUpdate() != nil:
-			if r.GetSessionUpdate().Voice == "end" {
-				return s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}})
+			voice := r.GetSessionUpdate().Voice
+			if err := sendOpening(s, voice); err != nil || voice == "end" {
+				return err
 			}
-			out.Msg = &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}
-			if r.GetSessionUpdate().Voice == "backlog" {
-				for range 201 {
-					if err = s.SendMsg(out); err != nil {
-						return err
-					}
-				}
-				continue
-			}
+			continue
 		case r.GetResponseStart() != nil:
 			id := r.GetResponseStart().GenerationId
 			if id == "timeout" {
@@ -319,5 +312,50 @@ func TestBacklog(t *testing.T) {
 	}
 	if n != 202 {
 		t.Fatalf("backlog: got %d events want 202", n)
+	}
+}
+
+func TestStartTimeoutBehindSender(t *testing.T) {
+	c := fixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	a, err := c.Converse(ctx, SessionConfig{})
+	must(t, err)
+	a.sendMu.Lock()
+	_, err = a.StartResponseAndWait(ResponseStart{}, 10*time.Millisecond)
+	a.sendMu.Unlock()
+	var got *Error
+	if !errors.As(err, &got) || got.Kind != Timeout {
+		t.Fatalf("locked send: got %v want timeout", err)
+	}
+	_, err = a.StartResponseAndWait(ResponseStart{}, time.Second)
+	must(t, err)
+	must(t, a.Close())
+}
+
+func sendOpening(s grpc.ServerStream, voice string) error {
+	count := 1
+	if voice == "backlog" {
+		count = 201
+	}
+	if voice == "overflow" {
+		count = eventLimit + 1
+	}
+	for range count {
+		err := s.SendMsg(&pb.ConverseServerMessage{Msg: &pb.ConverseServerMessage_SessionCreated{SessionCreated: &pb.ConversationSessionCreated{}}})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func TestBoundedBacklog(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	a, err := fixture(t).Converse(ctx, SessionConfig{Voice: "overflow"})
+	must(t, err)
+	<-a.done
+	if err = a.Close(); err == nil {
+		t.Fatal("overflow: got success want terminal failure")
 	}
 }

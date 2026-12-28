@@ -203,6 +203,29 @@ type safeStream struct {
 	ctx context.Context
 }
 
-func (s *safeStream) RecvMsg(msg any) error { return cleanStatus(s.ctx, s.ClientStream.RecvMsg(msg)) }
+func (s *safeStream) RecvMsg(msg any) error {
+	if err := s.ClientStream.RecvMsg(msg); err != nil {
+		return cleanStatus(s.ctx, err)
+	}
+	switch m := msg.(type) {
+	case *pb.StreamOutput:
+		if e := m.GetError(); e != nil {
+			e.Message = redact(s.ctx, e.Message)
+		}
+	case *pb.ConverseServerMessage:
+		s.scrub(m)
+	case *pb.RtcControlServerMessage:
+		s.scrub(m.GetConversation())
+		if e := m.GetError(); e != nil {
+			e.Message = redact(s.ctx, e.Message)
+		}
+	}
+	return nil
+}
 func (s *safeStream) SendMsg(msg any) error { return cleanStatus(s.ctx, s.ClientStream.SendMsg(msg)) }
 func (s *safeStream) CloseSend() error      { return cleanStatus(s.ctx, s.ClientStream.CloseSend()) }
+func (s *safeStream) scrub(m *pb.ConverseServerMessage) {
+	if e := m.GetError(); e != nil {
+		e.Message = redact(s.ctx, e.Message)
+	}
+}
