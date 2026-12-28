@@ -335,6 +335,60 @@ async function finalTranscriptEvent(speechContext: WireStruct): Promise<Conversa
   return got[1] as ConversationEvent;
 }
 
+function firstEmotion(context: WireStruct): Record<string, WireValue> {
+  const fields = context.fields?.["emotions"]?.listValue?.values?.[0]?.structValue?.fields;
+  if (!fields) throw new Error("the context must hold an emotion span");
+  return fields;
+}
+
+const transcriptWithContext = {
+  type: "transcript_done",
+  transcript: "hi",
+  language: "en",
+  startMs: 1,
+  endMs: 9,
+  words: [],
+  speechContext: {
+    schemaVersion: 2,
+    status: "complete",
+    emotions: [{ label: "calm", startMs: 0, endMs: 400 }],
+    vocal: [],
+    sounds: [],
+  },
+};
+
+for (const [name, score] of [
+  ["an unset Value", unsetValue],
+  ["NaN", { numberValue: Number.NaN }],
+] as const) {
+  test(`a score holding ${name} on an emotion span is an unknown key and keeps the context`, async () => {
+    const context = jsonToStruct(completeContext);
+    firstEmotion(context)["score"] = score;
+    const event = await finalTranscriptEvent(context);
+    expectEqual("transcript_done", `emotion score ${name}`, event, transcriptWithContext);
+  });
+}
+
+test("an explicit null speaker track omits the context, not the transcript", async () => {
+  const event = await finalTranscriptEvent(
+    jsonToStruct({
+      schema_version: 2,
+      status: "partial",
+      emotions: null,
+      sounds: [],
+      unavailable: ["speaker"],
+    }),
+  );
+  expectEqual("transcript_done", "null emotions", event, {
+    type: "transcript_done",
+    transcript: "hi",
+    language: "en",
+    startMs: 1,
+    endMs: 9,
+    words: [],
+  });
+});
+
 test("an unset Value in a known speech-context field omits the context, not the transcript", async () => {
   const event = await finalTranscriptEvent(
     withUnsetValues(completeContext, { sounds: unsetValue }),
@@ -354,8 +408,7 @@ test("an unset Value under an unknown speech-context key is ignored", async () =
     ...completeContext,
     emotions: [{ label: "calm", start_ms: 0, end_ms: 400 }],
   });
-  const emotion = nested.fields?.["emotions"]?.listValue?.values?.[0]?.structValue;
-  if (emotion?.fields) emotion.fields["future"] = unsetValue;
+  firstEmotion(nested)["future"] = unsetValue;
   const event = await finalTranscriptEvent({
     fields: { ...nested.fields, extra: unsetValue },
   });

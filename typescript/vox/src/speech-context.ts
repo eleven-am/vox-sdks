@@ -185,32 +185,40 @@ export function encodeSpeechContext(context: SpeechContext): JsonObject {
   return document;
 }
 
-const ROOT_KEYS = ["schema_version", "status", "emotions", "vocal", "sounds", "unavailable"];
-const TRACK_KEYS = ["emotions", "vocal", "sounds"];
-const SPAN_KEYS = ["label", "start_ms", "end_ms", "score"];
+const HEADER_KEYS = ["schema_version", "status", "unavailable"];
+const SPAN_KEYS = ["label", "start_ms", "end_ms"];
+const SOUND_KEYS = [...SPAN_KEYS, "score"];
+const TRACK_SPAN_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["emotions", SPAN_KEYS],
+  ["vocal", SPAN_KEYS],
+  ["sounds", SOUND_KEYS],
+]);
+const ROOT_KEYS = [...HEADER_KEYS, ...TRACK_SPAN_KEYS.keys()];
 
 function keepKeys(struct: WireStruct, keys: readonly string[]): WireStruct {
   const fields = Object.entries(struct.fields ?? {}).filter(([key]) => keys.includes(key));
   return { fields: Object.fromEntries(fields) };
 }
 
-function knownSpanKeys(entry: WireValue): WireValue {
+function knownSpanKeys(entry: WireValue, spanKeys: readonly string[]): WireValue {
   return entry.structValue
-    ? { ...entry, structValue: keepKeys(entry.structValue, SPAN_KEYS) }
+    ? { ...entry, structValue: keepKeys(entry.structValue, spanKeys) }
     : entry;
 }
 
-function knownTrackKeys(track: WireValue): WireValue {
+function knownTrackKeys(track: WireValue, spanKeys: readonly string[]): WireValue {
   const values = track.listValue?.values;
-  return values ? { ...track, listValue: { values: values.map(knownSpanKeys) } } : track;
+  return values
+    ? { ...track, listValue: { values: values.map((entry) => knownSpanKeys(entry, spanKeys)) } }
+    : track;
 }
 
 function knownKeysOnly(struct: WireStruct): WireStruct {
   const root = keepKeys(struct, ROOT_KEYS);
-  const fields = Object.entries(root.fields ?? {}).map(([key, value]): [string, WireValue] => [
-    key,
-    TRACK_KEYS.includes(key) ? knownTrackKeys(value) : value,
-  ]);
+  const fields = Object.entries(root.fields ?? {}).map(([key, value]): [string, WireValue] => {
+    const spanKeys = TRACK_SPAN_KEYS.get(key);
+    return [key, spanKeys ? knownTrackKeys(value, spanKeys) : value];
+  });
   return { fields: Object.fromEntries(fields) };
 }
 
