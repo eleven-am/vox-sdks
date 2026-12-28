@@ -12,7 +12,7 @@ import type {
 import type { ConversationEvent, ErrorCode, ResponseOutput } from "./events.js";
 
 const DEFAULT_START_TIMEOUT_MS = 10_000;
-const DEFAULT_CONFIGURE_TIMEOUT_MS = 10_000;
+const DEFAULT_CONFIGURE_TIMEOUT_MS = 5_000;
 
 /** How long closing a call waits for Vox to end the stream before cancelling it. */
 const CLOSE_TIMEOUT_MS = 5_000;
@@ -167,7 +167,7 @@ export abstract class ConversationApi<Event extends { readonly type: string }> {
    * not the configuration.
    *
    * @param config - The settings; omitted fields keep Vox's defaults.
-   * @param options - `timeoutMs`: how long to wait for the answer (default 10000).
+   * @param options - `timeoutMs`: how long to wait for the answer (default 5000).
    * @throws {RangeError} When `config.sampleRate` is not 0 or an integer from 8000 to 48000.
    * @throws {VoxError} `rejected` when Vox refuses the settings, `timeout` ("session update"),
    *   or `closed` when the call has ended.
