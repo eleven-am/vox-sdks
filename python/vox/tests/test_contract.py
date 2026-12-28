@@ -8,55 +8,78 @@ from fake import run
 
 
 async def speech(c, s):
-    assert (await c.health()).status == "ok", "input: speech"
-    assert (await c.list_models()).models[0].name == "voice", "input: speech"
-    assert (await c.show_model("m")).name == "m", "input: speech"
-    assert (await c.list_voices("m")).voices[0].model == "m", "input: speech"
+    assert (await c.health()).status == "ok", (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
+    assert (await c.list_models()).models[0].name == "voice", (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
+    assert (await c.show_model("m")).name == "m", (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
+    assert (await c.list_voices("m")).voices[0].model == "m", (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
     assert (
         await c.create_voice(
             "A", b"a", language="it", gender="test", reference_text="ref"
         )
-    ).voice.language == "it", "input: speech"
-    assert (s.voice.gender, s.voice.reference_text) == ("test", "ref"), "input: speech"
-    assert (await c.delete_voice("v")).id == "v", "input: speech"
+    ).voice.language == "it", (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
+    assert (s.voice.gender, s.voice.reference_text) == ("test", "ref"), (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
+    assert (await c.delete_voice("v")).id == "v", (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
     t = await c.transcribe(b"abc", model="model", language="es")
     assert (t.text, t.language, t.model, hasattr(t, "topics")) == (
         "abc",
         "es",
         "model",
         False,
-    ), "input: speech"
+    ), "audio abc, model model, language es, synthesis hi, sample rate 16000"
     assert await c.synthesize_all("hi", voice="v", params={"x": 1}) == (
         struct.pack("<5h", -32767, -16384, 0, 16384, 32767),
         24000,
-    ), "input: speech"
+    ), "audio abc, model model, language es, synthesis hi, sample rate 16000"
     writer, events = await c.stream_transcription(v.StreamConfig(sample_rate=16000))
     await writer.send_pcm(b"00")
     await writer.send_opus(b"x", 48000, 1)
     await writer.send_encoded(b"y", "wav")
     await writer.finish()
-    assert [e.text async for e in events] == ["end"], "input: speech"
-    assert s.inputs[0].config.sample_rate == 16000, "input: speech"
+    assert [e.text async for e in events] == ["end"], (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
+    assert s.inputs[0].config.sample_rate == 16000, (
+        "audio abc, model model, language es, synthesis hi, sample rate 16000"
+    )
     assert s.commands == [
         "config",
         "audio",
         "opus_frame",
         "encoded_audio",
         "end_of_stream",
-    ], "input: speech"
+    ], "audio abc, model model, language es, synthesis hi, sample rate 16000"
 
 
 async def call(c, s):
     session = await c.converse(v.SessionConfig())
     await session.send_audio(b"00")
     ack = await session.start_response_and_wait(v.ResponseStart())
-    assert isinstance(ack, v.Accepted), "input: call"
-    assert bool(ack.generation_id), "input: call"
+    assert isinstance(ack, v.Accepted), "start, supersede reject, timeout, speak hello"
+    assert bool(ack.generation_id), (
+        f"empty generation input: got {ack!r}, want generated UUID"
+    )
+    assert isinstance(ack.generation_id, str), (
+        "start, supersede reject, timeout, speak hello"
+    )
     rejection = await session.supersede_response_and_wait(
         ack.generation_id, v.ResponseStart(generation_id="reject")
     )
     assert rejection == v.Rejected(v.ErrorCode.RESPONSE_FAILED, "", False, "reject"), (
-        "input: call"
+        "start, supersede reject, timeout, speak hello"
     )
     with pytest.raises(v.Timeout, match="response start") as deadline:
         await session.start_response_and_wait(
@@ -71,12 +94,18 @@ async def call(c, s):
         p.ConversationResponseCreated,
         v.Error,
         p.ConversationResponseCreated,
-    ], "input: call"
+    ], "start, supersede reject, timeout, speak hello"
     with pytest.raises(v.Closed):
         await session.commit()
-    assert s.commands[0] == "session_update", "input: call"
-    assert s.inputs[-2].response_delta.delta == "hello", "input: call"
-    assert s.commands[-2:] == ["response_delta", "response_commit"], "input: call"
+    assert s.commands[0] == "session_update", (
+        "start, supersede reject, timeout, speak hello"
+    )
+    assert s.inputs[-2].response_delta.delta == "hello", (
+        "start, supersede reject, timeout, speak hello"
+    )
+    assert s.commands[-2:] == ["response_delta", "response_commit"], (
+        "start, supersede reject, timeout, speak hello"
+    )
 
 
 @pytest.mark.parametrize("check", [speech, call])
@@ -104,7 +133,7 @@ async def shutdown(c, s):
 async def peer_end(c, s):
     call = await c.converse(v.SessionConfig(voice="end"))
     assert [type(e) async for e in call.events()] == [p.ConversationSessionCreated], (
-        "input: peer_end"
+        "voice end, RTC session s"
     )
     with pytest.raises(v.Closed):
         await call.commit()
@@ -113,7 +142,7 @@ async def peer_end(c, s):
     assert [type(e) async for e in rtc.events()] == [
         p.RtcSessionAttached,
         p.RtcControlClosed,
-    ], "input: peer_end"
+    ], "voice end, RTC session s"
     with pytest.raises(v.Closed):
         await rtc.commit()
 
@@ -125,10 +154,10 @@ async def rejection(c, s):
     assert (exc.value.code, exc.value.message) == (
         "command_invalid",
         "unknown voice",
-    ), "input: rejection"
+    ), "voice bad or generation reject"
     call = await c.converse(v.SessionConfig())
     result = await call.speak_text("no", v.ResponseStart(generation_id="reject"))
-    assert isinstance(result, v.Rejected), "input: rejection"
+    assert isinstance(result, v.Rejected), "voice bad or generation reject"
     await call.close()
 
 
@@ -145,13 +174,21 @@ async def rtc_commands(c, s):
     candidate = p.RtcIceCandidate(candidate="ice", sdp_mid="mid", generation=4)
     await call.send_candidate(candidate)
     await call.close()
-    assert s.inputs[1].session_update.language == "es", "input: rtc_commands"
-    assert s.inputs[2].response_cancel.generation_id == "old", "input: rtc_commands"
-    assert s.inputs[3].client_event.event == "menu", "input: rtc_commands"
-    assert json.loads(s.inputs[3].client_event.payload_json) == {"n": 1}, (
-        "input: rtc_commands"
+    assert s.inputs[1].session_update.language == "es", (
+        "language es, generation old, ice mid, client menu"
     )
-    assert s.inputs[4].candidate == candidate, "input: rtc_commands"
+    assert s.inputs[2].response_cancel.generation_id == "old", (
+        "language es, generation old, ice mid, client menu"
+    )
+    assert s.inputs[3].client_event.event == "menu", (
+        "language es, generation old, ice mid, client menu"
+    )
+    assert json.loads(s.inputs[3].client_event.payload_json) == {"n": 1}, (
+        "language es, generation old, ice mid, client menu"
+    )
+    assert s.inputs[4].candidate == candidate, (
+        "language es, generation old, ice mid, client menu"
+    )
 
 
 def test_rtc_fields():

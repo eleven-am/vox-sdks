@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import asyncio
 import json
 import pytest
@@ -55,25 +56,33 @@ async def relay(c, s):
             received.append(event.json)
 
     await v.Gateway(c, on_event)({"type": "websocket"}, incoming.get, send)
-    assert s.bootstrap.browser_events, "input: relay"
-    assert received == [[1]], "input: relay"
-    assert output[0]["data"]["session"]["sessionId"] == "test", "input: relay"
-    assert output[1]["type"] == "gateway.error", "input: relay"
+    assert s.bootstrap.browser_events, "offer abc generation 2 then null ICE"
+    assert received == [[1]], "offer abc generation 2 then null ICE"
+    assert output[0]["data"]["session"]["sessionId"] == "test", (
+        "offer abc generation 2 then null ICE"
+    )
+    assert output[1]["type"] == "gateway.error", "offer abc generation 2 then null ICE"
     assert output[2] == {
         "type": "browser.event",
         "data": {"event": "test", "payload": [1]},
-    }, "input: relay"
-    assert output.pop(3)["type"] == "turn.state_changed", "input: relay"
-    assert output[3]["id"] == "req", "input: relay"
-    assert output[3]["data"]["answer"]["sdp"] == "abc", "input: relay"
-    assert output[4]["data"] == {"candidate": None, "generation": 2}, "input: relay"
+    }, "offer abc generation 2 then null ICE"
+    assert output.pop(3)["type"] == "turn.state_changed", (
+        "offer abc generation 2 then null ICE"
+    )
+    assert output[3]["id"] == "req", "offer abc generation 2 then null ICE"
+    assert output[3]["data"]["answer"]["sdp"] == "abc", (
+        "offer abc generation 2 then null ICE"
+    )
+    assert output[4]["data"] == {"candidate": None, "generation": 2}, (
+        "offer abc generation 2 then null ICE"
+    )
     assert s.commands == [
         "attach",
         "session_update",
         "offer",
         "candidates_complete",
         "close",
-    ], "input: relay"
+    ], "offer abc generation 2 then null ICE"
 
 
 def test_relay():
@@ -214,7 +223,7 @@ def test_wire_validation_and_no_audio():
         async def send(frame):
             pytest.fail(f"audio or malformed wire event: got {frame} want no frame")
 
-        relay = _Relay(None, send, None)
+        relay = _Relay(SimpleNamespace(session_id="test"), send, None)
         await relay.forward(p.ConversationAudioDelta(audio=b"raw"))
         with pytest.raises(v.Protocol):
             await relay.forward(p.RtcWireEvent(payload_json="{"))
@@ -237,7 +246,11 @@ def test_public_refusal():
         await v.Gateway(client, on_session=refuse)(
             {"type": "websocket"}, incoming.get, send
         )
-        assert output[-1]["reason"] == "account paused", "browser refusal"
-        assert server.inputs[-1].close.reason == "account paused", "backend refusal"
+        assert output[-1]["reason"] == "account paused", (
+            "hook account paused: want browser close reason"
+        )
+        assert server.inputs[-1].close.reason == "account paused", (
+            "hook account paused: want RTC close reason"
+        )
 
     asyncio.run(run(check))

@@ -30,10 +30,10 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 [tool.ruff.lint]
-extend-select = ["F","B", "ARG001", "C901", "PLR0913", "D100", "D101", "D102", "D103"]
+extend-select = ["F","B", "ARG", "C901", "PLR0913", "D100", "D101", "D102", "D103"]
 
 [tool.ruff.lint.pylint]
 max-args = 4
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D","ARG001"]
+"tests/*" = ["D","ARG"]

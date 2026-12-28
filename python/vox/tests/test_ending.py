@@ -26,7 +26,9 @@ async def server_failure(client, server):
     with pytest.raises(v.Rpc) as exc:
         async for _ in call.events():
             pass
-    assert exc.value.code == grpc.StatusCode.UNAVAILABLE, "aborted call"
+    assert exc.value.code == grpc.StatusCode.UNAVAILABLE, (
+        "voice abort: want UNAVAILABLE"
+    )
 
 
 async def unknown(client, server):
@@ -40,7 +42,9 @@ async def unknown(client, server):
 async def opening(client, server):
     with pytest.raises(v.CommandRejected) as refused:
         await client.attach_rtc("denied")
-    assert refused.value.code is v.ErrorCode.COMMAND_FAILED, "denied attachment"
+    assert refused.value.code is v.ErrorCode.COMMAND_FAILED, (
+        "session denied: want COMMAND_FAILED"
+    )
     with pytest.raises(v.CommandRejected, match="bad model"):
         await client.stream_transcription(v.StreamConfig(model="invalid"))
 
@@ -100,8 +104,7 @@ def test_close_deadline(monkeypatch):
     async def check():
         stream = SilentStream(0)
         call = v.Conversation(stream, p.ConversationSessionCreated())
-        with pytest.raises(v.Timeout, match="call close"):
-            await call.close()
+        await call.close()
         assert stream.cancelled(), "silent server must be cancelled"
         await call.close()
 

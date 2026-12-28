@@ -8,7 +8,7 @@ from eleven_vox import Client, vox_pb2, vox_pb2_grpc
 class LocalHealth(vox_pb2_grpc.HealthServiceServicer):
     """Serve the health check without contacting a remote Vox."""
 
-    async def Health(self, request, context):
+    async def Health(self, _request, _context):
         """Return a deterministic result for the SDK example."""
         return vox_pb2.HealthResponse(status="ok")
 

@@ -48,23 +48,56 @@ for source in [
         check(source)
 
 
-def unused_private_symbols():
-    """Report unreferenced private declarations across the SDK's modules."""
+def _symbols(tree):
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ) and not node.name.endswith("_"):
+            yield node.name
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Store)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+        ):
+            yield node.attr
+
+
+def _references(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            yield node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            yield node.attr
+        if isinstance(node, ast.alias):
+            yield node.name
+
+
+def unused_symbols():
+    """Find unreferenced declarations and assigned fields outside the public API."""
     declared = set()
     used = set()
+    exports = ast.parse(Path("src/eleven_vox/__init__.py").read_text())
+    public = {n.value for n in ast.walk(exports) if isinstance(n, ast.Constant)}
     for path in Path("src").rglob("*.py"):
         if path.name.startswith("vox_pb2"):
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                if node.name.startswith("_") and not node.name.endswith("_"):
-                    declared.add(node.name)
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                used.add(node.id)
-            elif isinstance(node, ast.Attribute):
-                used.add(node.attr)
-    return declared - used
+        tree = ast.parse(path.read_text())
+        declared.update(_symbols(tree))
+        used.update(_references(tree))
+        classes = [cls for cls in tree.body if isinstance(cls, ast.ClassDef)]
+        public.update(
+            base.id
+            for cls in classes
+            if cls.name in public
+            for base in cls.bases
+            if isinstance(base, ast.Name)
+        )
+        for cls in classes:
+            if isinstance(cls, ast.ClassDef) and cls.name in public:
+                used.update(name for name in _symbols(cls) if not name.startswith("_"))
+    return declared - used - public
 
 
-if unused := unused_private_symbols():
-    raise ValueError(f"Unused private declarations: {sorted(unused)}")
+if unused := unused_symbols():
+    raise ValueError(f"Unused declarations: {sorted(unused)}")

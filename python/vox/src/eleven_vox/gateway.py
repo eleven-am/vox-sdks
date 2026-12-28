@@ -33,6 +33,7 @@ class _Relay:
         self.send = send
         self.pending: dict[int | None, str | None] = {}
         self.generated = False
+        self.session_id = call.session_id
 
     async def inbound(self, receive):
         while True:
@@ -100,9 +101,7 @@ class _Relay:
             ),
         ):
             await self.signal(event)
-        elif isinstance(event, p.RtcSessionAttached):
-            self.session_id = event.session_id
-        elif not isinstance(event, p.ConversationAudioDelta):
+        elif not isinstance(event, (p.RtcSessionAttached, p.ConversationAudioDelta)):
             frame = conversation_frame(event, self.session_id)
             await _emit(self.send, frame["type"], frame["data"])
 
@@ -164,7 +163,8 @@ class SessionRefusal(Exception):
 class Gateway:
     """Mount behind application authentication at the browser signaling endpoint.
 
-    Before gateway.ready, on_session(scope,call) configures the call or raises to refuse.
+    Before gateway.ready, on_session(scope,call) configures the call or raises SessionRefusal with a public reason.
+    Unexpected hook failures propagate as VoxError after a sanitized browser error.
     Without a hook, Vox defaults are requested. Async on_event(call, event) receives ordered notifications independently of
     signaling. Use call for commands only. The gateway owns its event iterator.
     A failing or stalled callback closes the session and raises VoxError with the original cause.

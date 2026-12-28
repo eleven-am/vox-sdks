@@ -71,3 +71,16 @@ def test_directory_trust_store(monkeypatch, tmp_path):
 def test_invalid_endpoint():
     with pytest.raises(ValueError):
         Client("ftp://localhost")
+
+
+def test_oversize_is_an_argument_error():
+    class Oversize(bytes):
+        def __len__(self):
+            return 64 * 1024 * 1024 + 1
+
+    async def check():
+        async with Client("http://localhost") as client:
+            with pytest.raises(ValueError, match="/v1/audio/transcriptions"):
+                await client.transcribe(Oversize())
+
+    asyncio.run(check())

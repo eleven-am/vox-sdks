@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from typing import Any
 from . import vox_pb2 as p
 from .speech_context import SpeechContext, context_of
-from .errors import Protocol, ErrorCode, _OpenEnum
+from .errors import Protocol, ErrorCode, OpenEnum
 
 
-class State(_OpenEnum):
+class State(OpenEnum):
     """Turn state preserving unrecognized server values."""
 
     IDLE = "idle"

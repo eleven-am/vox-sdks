@@ -100,11 +100,11 @@ class Client:
         return await self._rpc.unary(self._models.List, p.ListModelsRequest())
 
     async def show_model(self, name: str) -> p.ShowResponse:
-        """Get model configuration and layers."""
+        """Get model configuration and layers. Token and RPC failures raise VoxError."""
         return await self._rpc.unary(self._models.Show, p.ShowRequest(name=name))
 
     async def list_voices(self, model: str = "") -> p.ListVoicesResponse:
-        """List voices optionally filtered by model."""
+        """List voices optionally filtered by model. Token and RPC failures raise VoxError."""
         return await self._rpc.unary(
             self._voices.ListVoices, p.ListVoicesRequest(model=model)
         )
@@ -112,7 +112,7 @@ class Client:
     async def create_voice(
         self, name: str, audio: bytes, **options: Unpack[VoiceOptions]
     ) -> p.CreateVoiceResponse:
-        """Store a voice reference with optional language, gender and reference_text."""
+        """Store a voice reference with optional language, gender and reference_text. Token and RPC failures raise VoxError."""
         return await self._rpc.unary(
             self._voices.CreateVoice,
             p.CreateVoiceRequest(
@@ -123,7 +123,7 @@ class Client:
         )
 
     async def delete_voice(self, id: str) -> p.DeleteVoiceResponse:
-        """Remove a stored voice by ID."""
+        """Remove a stored voice by ID. Token and RPC failures raise VoxError."""
         return await self._rpc.unary(
             self._voices.DeleteVoice, p.DeleteVoiceRequest(id=id)
         )
@@ -131,9 +131,9 @@ class Client:
     async def transcribe(
         self, audio: bytes, **options: Unpack[TranscriptionOptions]
     ) -> Transcript:
-        """Recognize up to 64 MiB. Oversize raises Protocol, bad options ValueError and RPC failures VoxError."""
+        """Recognize up to 64 MiB. Oversize or bad options raise ValueError and RPC failures VoxError."""
         if len(audio) > MAX_TRANSCRIBE_BYTES:
-            raise Protocol("use HTTP /v1/audio/transcriptions above 64 MiB")
+            raise ValueError("use HTTP /v1/audio/transcriptions above 64 MiB")
         method = self._transcription.Transcribe
         result = await self._rpc.unary(
             method,
@@ -154,7 +154,7 @@ class Client:
     async def synthesize(
         self, text: str, **options: Unpack[SpeechOptions]
     ) -> AsyncIterator[AudioChunk]:
-        """Stream PCM chunks with optional model, voice, language, speed and params."""
+        """Stream PCM chunks with optional model, voice, language, speed and params. Token and RPC failures raise VoxError."""
         call = await self._rpc.open(
             self._voices.Synthesize,
             p.SynthesizeRequest(
@@ -170,7 +170,7 @@ class Client:
     async def synthesize_all(
         self, text: str, **options: Unpack[SpeechOptions]
     ) -> Audio:
-        """Collect PCM and reject changes of sample rate."""
+        """Collect PCM and reject changes of sample rate. Token and RPC failures raise VoxError."""
         data = bytearray()
         rate = 0
         async for chunk in self.synthesize(text, **options):
@@ -190,7 +190,7 @@ class Client:
     async def create_rtc_session(
         self, browser_events: bool | None = None
     ) -> p.RtcSessionBootstrap:
-        """Create a session owned by the authenticated caller."""
+        """Create a session owned by the authenticated caller. Token and RPC failures raise VoxError."""
         req = p.RtcCreateSessionRequest()
         if browser_events is not None:
             req.browser_events = browser_events

@@ -58,7 +58,7 @@ class _Call:
         self._claimed = False
         self._reader = asyncio.create_task(self._pump())
 
-    def _terminal(self, event):
+    def _terminal(self, _event):
         return False
 
     async def _pump(self):
@@ -119,15 +119,15 @@ class _Call:
             await self._call.write(self._message(**fields))
 
     async def configure(self, config: SessionConfig):
-        """Configure RTC after attachment. Converse rejects repeat updates with command_invalid."""
+        """Configure RTC after attachment. Converse rejects repeat updates with command_invalid. A finished stream raises Closed."""
         await self._send(session_update=_session_update(config))
 
     async def start_response(self, start: ResponseStart):
-        """Propose an output generation without awaiting acceptance."""
+        """Propose an output generation without awaiting acceptance. A finished stream raises Closed."""
         await self._send(response_start=start)
 
     async def append_text(self, text: str, generation: str = ""):
-        """Append one text delta to a generation."""
+        """Append one text delta to a generation. A finished stream raises Closed."""
         await self._send(
             response_delta=p.ConversationResponseDelta(
                 delta=text, generation_id=generation
@@ -135,13 +135,13 @@ class _Call:
         )
 
     async def commit(self, generation: str = ""):
-        """Finish submitting text for this generation."""
+        """Finish submitting text for this generation. A finished stream raises Closed."""
         await self._send(
             response_commit=p.ConversationResponseCommit(generation_id=generation)
         )
 
     async def cancel(self, generation: str = ""):
-        """Request cancellation of the active response."""
+        """Request cancellation of the active response. A finished stream raises Closed."""
         await self._send(
             response_cancel=p.ConversationResponseCancel(generation_id=generation)
         )
@@ -149,7 +149,7 @@ class _Call:
     async def start_response_and_wait(
         self, start: ResponseStart, timeout: float = 10
     ) -> Accepted | Rejected:
-        """Await only this generation's creation or rejection."""
+        """Return creation or rejection. Timeout carries generation_id. Closed means the stream ended."""
         request = ResponseStart()
         request.CopyFrom(start)
         key = request.generation_id or str(uuid4())
@@ -170,7 +170,7 @@ class _Call:
     async def supersede_response_and_wait(
         self, old_generation: str, start: ResponseStart, timeout: float = 10
     ) -> Accepted | Rejected:
-        """Propose a replacement for the named generation."""
+        """Propose a replacement for the named generation. A finished stream raises Closed."""
         request = ResponseStart()
         request.CopyFrom(start)
         request.supersedes_generation_id = old_generation
@@ -197,9 +197,8 @@ class _Call:
                             await self._call.write(last)
                         await self._call.done_writing()
                 await asyncio.shield(self._reader)
-        except TimeoutError:
+        except (TimeoutError, Closed):
             self._call.cancel()
-            raise Timeout("call close") from None
         except asyncio.CancelledError:
             self._call.cancel()
             raise
@@ -221,13 +220,13 @@ class Conversation(_Call):
         )
 
     async def send_audio(self, pcm16: bytes, sample_rate: int = 0):
-        """Send one mono PCM16 frame."""
+        """Send one mono PCM16 frame. A finished stream raises Closed."""
         await self._send(
             audio_append=p.ConversationAudioAppend(pcm16=pcm16, sample_rate=sample_rate)
         )
 
     async def close(self):
-        """Half-close input and drain remaining events."""
+        """Half-close once, draining for at most five seconds before cancellation."""
         await self._finish()
 
 
@@ -237,6 +236,10 @@ class RtcCall(_Call):
     """
 
     _message = p.RtcControlClientMessage
+
+    def __init__(self, call, first):
+        self.session_id = first.session_id
+        super().__init__(call, first)
 
     @classmethod
     async def open(cls, call, session_id: str, timeout: float):
@@ -254,7 +257,7 @@ class RtcCall(_Call):
     async def send_offer(
         self, sdp: str, restart: bool = False, generation: int | None = None
     ):
-        """Relay an SDP offer with optional ICE restart generation."""
+        """Relay an SDP offer with optional ICE restart generation. A finished stream raises Closed."""
         await self._send(
             offer=p.RtcControlOffer(
                 offer={"type": "offer", "sdp": sdp},
@@ -264,17 +267,17 @@ class RtcCall(_Call):
         )
 
     async def send_candidate(self, candidate: p.RtcIceCandidate):
-        """Relay a trickled candidate with optional generation."""
+        """Relay a trickled candidate with optional generation. A finished stream raises Closed."""
         await self._send(candidate=candidate)
 
     async def send_candidates_complete(self, generation: int | None = None):
-        """Relay the end-of-candidates marker."""
+        """Relay the end-of-candidates marker. A finished stream raises Closed."""
         await self._send(
             candidates_complete=p.RtcIceCandidatesComplete(generation=generation)
         )
 
     async def send_client_event(self, name: str, json_data: Any):
-        """Send a JSON application event to the browser."""
+        """Send a JSON application event to the browser. A finished stream raises Closed."""
         await self._send(
             client_event=p.RtcClientEvent(
                 event=name, payload_json=json.dumps(json_data)
@@ -282,5 +285,5 @@ class RtcCall(_Call):
         )
 
     async def close(self, reason: str = ""):
-        """Request session closure and wait for server termination."""
+        """Send the close reason once and cancel after five seconds without raising Timeout."""
         await self._finish(self._message(close=p.RtcControlClose(reason=reason)))

@@ -4,7 +4,9 @@ import grpc
 from enum import StrEnum
 
 
-class _OpenEnum(StrEnum):
+class OpenEnum(StrEnum):
+    """Preserve unknown values from newer Vox servers without losing their text."""
+
     @classmethod
     def _missing_(cls, value):
         member = str.__new__(cls, value)
@@ -13,7 +15,7 @@ class _OpenEnum(StrEnum):
         return member
 
 
-class ErrorCode(_OpenEnum):
+class ErrorCode(OpenEnum):
     """Conversation failure categories with forward-compatible string values."""
 
     TURN_STATE = "response_rejected_turn_state"
