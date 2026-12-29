@@ -2,6 +2,7 @@
 
 mod reaction;
 mod services;
+pub use services::{EXTRA_CHUNK, LATE_STATUS, MISSING_FINAL, PCM_ECHO, UNKNOWN_FINAL};
 mod streams;
 
 use std::net::SocketAddr;

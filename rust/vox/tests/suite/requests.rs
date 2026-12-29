@@ -1,4 +1,4 @@
-use super::fake::start;
+use super::fake::{EXTRA_CHUNK, LATE_STATUS, MISSING_FINAL, PCM_ECHO, UNKNOWN_FINAL, start};
 use super::open_client;
 use eleven_vox::{
     CreateVoiceOptions, Error, JsonObject, SpeechContextStatus, StreamConfig, SynthesizeOptions,
@@ -295,7 +295,7 @@ async fn voices_models_and_health_map_their_rpcs() {
     let details = client.show_model("parakeet").await.unwrap();
     assert_eq!(details.config["rate"], "16000");
     assert_eq!(details.layers[0].filename, "model.onnx");
-    let missing = client.show_model("missing").await.unwrap_err();
+    let missing = client.show_model(MISSING_FINAL).await.unwrap_err();
     assert!(
         matches!(
             missing,
@@ -346,7 +346,7 @@ async fn invalid_opus_arguments_are_invalid_arguments() {
 }
 
 #[tokio::test]
-async fn encoded_files_preserve_bytes_and_chunk_finality() {
+async fn encoded_files_preserve_bytes() {
     use eleven_vox::EncodedFormat;
     let vox = start().await;
     let client = open_client(&vox);
@@ -356,20 +356,50 @@ async fn encoded_files_preserve_bytes_and_chunk_finality() {
             .await
             .unwrap();
         assert_eq!(bytes, [255, 0, 2], "{format:?}");
+    }
+}
+
+#[tokio::test]
+async fn pcm_echo_fails_before_the_first_encoded_chunk() {
+    let vox = start().await;
+    let mut stream = open_client(&vox)
+        .synthesize_encoded(
+            PCM_ECHO,
+            eleven_vox::EncodedFormat::Mp3,
+            SynthesizeOptions::default(),
+        )
+        .await
+        .unwrap();
+    let got = stream.next().await;
+    assert!(
+        matches!(got, Some(Err(Error::Protocol(_)))),
+        "input {PCM_ECHO}, got {got:?}, want Protocol"
+    );
+}
+
+#[tokio::test]
+async fn only_the_last_encoded_chunk_is_final() {
+    use eleven_vox::EncodedFormat;
+    let vox = start().await;
+    let client = open_client(&vox);
+    for format in [EncodedFormat::Mp3, EncodedFormat::Opus] {
         let mut stream = client
             .synthesize_encoded("hello", format, SynthesizeOptions::default())
             .await
             .unwrap();
-        assert!(!stream.next().await.unwrap().unwrap().is_final);
-        assert!(stream.next().await.unwrap().unwrap().is_final);
-        assert!(stream.next().await.is_none());
+        for want in [false, true] {
+            let got = stream.next().await.unwrap().unwrap().is_final;
+            assert_eq!(got, want, "input {format:?}, got {got}, want {want}");
+        }
+        let end = stream.next().await;
+        assert!(end.is_none(), "input {format:?}, got {end:?}, want EOF");
     }
 }
 
 #[tokio::test]
 async fn encoded_files_reject_missing_or_mismatched_format_and_invalid_ends() {
     let vox = start().await;
-    for input in ["old", "wrong", "missing", "extra"] {
+    for input in [PCM_ECHO, UNKNOWN_FINAL, MISSING_FINAL, EXTRA_CHUNK] {
         let got = open_client(&vox)
             .synthesize_file(
                 input,
@@ -389,7 +419,7 @@ async fn encoded_files_reject_late_rpc_errors() {
     let vox = start().await;
     let got = open_client(&vox)
         .synthesize_file(
-            "late",
+            LATE_STATUS,
             eleven_vox::EncodedFormat::Mp3,
             SynthesizeOptions::default(),
         )

@@ -55,7 +55,9 @@ impl Client {
     /// rate, a length that is not whole 32-bit floats or a non-finite sample. The stream ends
     /// after its first failure.
     pub async fn synthesize(&self, text: &str, options: SynthesizeOptions) -> Result<AudioStream> {
-        let stream = self.speech(text, options, proto::SpeechFormat::Pcm).await?;
+        let stream = self
+            .open_synthesis(text, options, proto::SpeechFormat::Pcm)
+            .await?;
         let chunks = stream
             .map(|chunk| chunk.map_err(Error::from_stream).and_then(chunk_from))
             .boxed();
@@ -106,7 +108,7 @@ impl From<EncodedFormat> for proto::SpeechFormat {
 }
 
 /// A fragment of a single encoded file. Frames can span chunks.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedChunk {
     /// Encoded bytes in their original order.
     pub data: Vec<u8>,
@@ -120,7 +122,7 @@ pub struct EncodedChunk {
 pub type EncodedStream = BoxStream<'static, Result<EncodedChunk>>;
 
 impl Client {
-    async fn speech(
+    async fn open_synthesis(
         &self,
         text: &str,
         options: SynthesizeOptions,
@@ -135,9 +137,12 @@ impl Client {
             .into_inner())
     }
 
-    /// Stream one compressed file. Each reply must echo the requested format.
+    /// Synthesizes `text` as a stream of MP3 or Ogg Opus bytes.
     ///
-    /// Reports token and RPC errors, or a protocol error for a mismatched echo or invalid ending.
+    /// Opening the call can fail with token or RPC errors. Stream items fail with
+    /// [`Error::Rpc`] if Vox aborts, even after audio, or [`Error::Protocol`] for a
+    /// mismatched format, negative sample rate or invalid ending. The stream ends
+    /// after its first failure and only yields the final chunk after successful trailers.
     pub async fn synthesize_encoded(
         &self,
         text: &str,
@@ -145,7 +150,7 @@ impl Client {
         options: SynthesizeOptions,
     ) -> Result<EncodedStream> {
         let expected = proto::SpeechFormat::from(format);
-        let stream = self.speech(text, options, expected).await?;
+        let stream = self.open_synthesis(text, options, expected).await?;
         Ok(
             futures_util::stream::try_unfold(Some(stream), move |state| async move {
                 let Some(mut stream) = state else {
@@ -159,7 +164,9 @@ impl Client {
         )
     }
 
-    /// Collect a complete file. Propagate stream errors without returning partial bytes.
+    /// Synthesizes `text` and collects a complete encoded file.
+    ///
+    /// Fails like [`Client::synthesize_encoded`] without returning partial bytes.
     pub async fn synthesize_file(
         &self,
         text: &str,
@@ -183,24 +190,30 @@ async fn read_encoded(
         .message()
         .await
         .map_err(Error::from_stream)?
-        .ok_or_else(|| Error::Protocol("missing final audio chunk".into()))?;
+        .ok_or_else(|| Error::Protocol("Vox sent no final audio chunk".to_owned()))?;
     if chunk.format != expected as i32 {
-        return Err(Error::Protocol("unexpected speech format".into()));
+        return Err(Error::Protocol(format!(
+            "Vox sent speech format {}, expected {expected:?}",
+            chunk.format
+        )));
     }
-    if chunk.is_final
-        && stream
-            .message()
-            .await
-            .map_err(Error::from_stream)?
-            .is_some()
-    {
-        return Err(Error::Protocol("audio after final chunk".into()));
+    if chunk.is_final {
+        confirm_end(stream).await?;
     }
     Ok(EncodedChunk {
         data: chunk.audio,
         sample_rate: sample_rate(chunk.sample_rate)?,
         is_final: chunk.is_final,
     })
+}
+
+async fn confirm_end(stream: &mut tonic::Streaming<proto::AudioChunk>) -> Result<()> {
+    match stream.message().await.map_err(Error::from_stream)? {
+        None => Ok(()),
+        Some(_) => Err(Error::Protocol(
+            "Vox sent audio after the final chunk".to_owned(),
+        )),
+    }
 }
 
 fn synthesize_request(

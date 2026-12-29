@@ -6,6 +6,11 @@ use std::pin::Pin;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
+pub const PCM_ECHO: &str = "old";
+pub const UNKNOWN_FINAL: &str = "wrong";
+pub const EXTRA_CHUNK: &str = "extra";
+pub const MISSING_FINAL: &str = "missing";
+pub const LATE_STATUS: &str = "late";
 pub const KNOWN_VOICE: &str = "voice-known";
 pub const FAILING_VOICE: &str = "voice-fails";
 pub const BAD_RATE_VOICE: &str = "bad-rate";
@@ -313,7 +318,7 @@ fn floats(samples: &[f32]) -> Vec<u8> {
 fn encoded(request: &SynthesizeRequest) -> Vec<Result<AudioChunk, Status>> {
     let first = AudioChunk {
         audio: vec![255, 0],
-        sample_rate: 24000,
+        sample_rate: 24_000,
         format: request.format,
         is_final: false,
     };
@@ -323,11 +328,14 @@ fn encoded(request: &SynthesizeRequest) -> Vec<Result<AudioChunk, Status>> {
         ..first.clone()
     };
     match request.input.as_str() {
-        "old" => vec![Ok(AudioChunk { format: 0, ..first })],
-        "wrong" => vec![Ok(first), Ok(AudioChunk { format: 99, ..last })],
-        "extra" => vec![Ok(first), Ok(last.clone()), Ok(last)],
-        "missing" => vec![Ok(first)],
-        "late" => vec![Ok(first), Ok(last), Err(Status::unavailable("interrupted"))],
+        PCM_ECHO => vec![
+            Ok(AudioChunk { format: 0, ..first }),
+            Ok(AudioChunk { format: 0, ..last }),
+        ],
+        UNKNOWN_FINAL => vec![Ok(first), Ok(AudioChunk { format: 99, ..last })],
+        EXTRA_CHUNK => vec![Ok(first), Ok(last.clone()), Ok(last)],
+        MISSING_FINAL => vec![Ok(first)],
+        LATE_STATUS => vec![Ok(first), Ok(last), Err(Status::unavailable("interrupted"))],
         _ => vec![Ok(first), Ok(last)],
     }
 }

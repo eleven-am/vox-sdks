@@ -246,7 +246,8 @@ with the committed `Cargo.lock`.
 
 ## Encoded speech
 
-Use `client.synthesize_file("Hello", EncodedFormat::Mp3, SynthesizeOptions::default()).await?` to collect MP3 bytes.
+To collect MP3 bytes, call
+`client.synthesize_file("Hello", EncodedFormat::Mp3, SynthesizeOptions::default()).await?`.
 Choose `EncodedFormat::Opus` for Ogg Opus. The streaming method `synthesize_encoded`
 takes the same arguments and yields chunks with data, sample rate and a final flag.
 Append bytes in order because chunks may split frames. Only a successful RPC
