@@ -16,13 +16,6 @@ defmodule ElevenVox.StreamChannel do
   transport. The SDK opens exactly one stream on the connection straight away, so the
   transport recorded at connect time is the stream's transport for its whole life.
 
-  The connection does not reconnect for the stream. When the transport drops, grpc ends
-  the response with its UNAVAILABLE status before the transport stops with reason
-  `:normal`; only an abnormal transport exit can leave a reader blocked
-  (see `stranded?/1`). If grpc's own connection manager crashes, it stops the transport
-  with `:normal` and ends no response, and the call ends only by close, cancel or owner
-  exit. grpc gives no public signal for that case.
-
   Reads the private grpc field `adapter_payload.conn_pid` of the returned channel: grpc 1.1
   has no public accessor for a channel's transport process, and its Stub, Connection and
   Pool modules read the same field. The channel is the connection's fresh first snapshot.
@@ -60,8 +53,12 @@ defmodule ElevenVox.StreamChannel do
   def watch(%__MODULE__{transport: transport}), do: Process.monitor(transport)
 
   @doc """
-  Whether a transport exit can leave the stream's reader blocked. A `:normal` exit follows
-  the end of every response, so the reader reports its own outcome. Any other reason may not.
+  Whether a transport exit can leave the stream's reader blocked.
+
+  A dropped connection ends pending responses with UNAVAILABLE before the transport
+  exits normally. An abnormal transport exit can strand the reader. A connection manager
+  crash is different. grpc stops the transport normally without ending responses or
+  providing a public signal. Close, cancel or owner exit then ends the call.
   """
   def stranded?(reason), do: reason != :normal
 

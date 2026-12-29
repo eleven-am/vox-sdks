@@ -9,6 +9,33 @@ defmodule ElevenVox.ClientTest do
     assert :ok = V.close(client)
   end
 
+  test "unexpected unary exceptions reach the caller with the original stack" do
+    {_, url} = V.Fake.start(self())
+    {:ok, client} = V.connect(url)
+    on_exit(fn -> V.close(client) end)
+
+    try do
+      V.Client.request(client, &broken_method/3, %Vox.HealthRequest{})
+      flunk("expected the unary method to raise")
+    rescue
+      error in ArgumentError ->
+        assert error.message == "unexpected reply"
+        assert [{__MODULE__, :broken_method, 3, _} | _] = __STACKTRACE__
+    end
+  end
+
+  defp broken_method(_, _, _), do: raise(ArgumentError, "unexpected reply")
+
+  test "unary methods inherit the caller chain and logger metadata" do
+    {_, url} = V.Fake.start(self())
+    {:ok, client} = V.connect(url)
+    on_exit(fn -> V.close(client) end)
+    Logger.metadata(check: :unary)
+    callers = [self() | Process.get(:"$callers", [])]
+    method = fn _, _, _ -> {:ok, {Process.get(:"$callers"), Logger.metadata()[:check]}} end
+    assert {:ok, {^callers, :unary}} = V.Client.request(client, method, %Vox.HealthRequest{})
+  end
+
   test "health resolves a new bearer before each request" do
     {_, url} = V.Fake.start(self())
     {:ok, seq} = Agent.start_link(fn -> 1 end)

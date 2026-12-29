@@ -26,7 +26,12 @@ defmodule ElevenVox.Reader do
 
   defp forward_decoded(_, {:error, %Error{}} = failure, _), do: {:halt, failure}
 
-  defp forward_decoded(owner, event, token), do: {:cont, deliver(owner, event, token)}
+  defp forward_decoded(owner, event, token) do
+    case deliver(owner, event, token) do
+      :ok -> {:cont, :ok}
+      {:error, %Error{kind: :closed}} -> {:halt, :ok}
+    end
+  end
 
   defp deliver(_, :skip, _), do: :ok
 

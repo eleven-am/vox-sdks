@@ -43,7 +43,8 @@ defmodule ElevenVox.Fake do
           paths: %{},
           owner: owner,
           overrides: overrides,
-          held: nil
+          draining: nil,
+          held: MapSet.new()
         })
 
         send(owner, {:disconnected, self()})
@@ -76,11 +77,10 @@ defmodule ElevenVox.Fake do
     %{state | table: table, paths: Map.put(state.paths, id, path)}
   end
 
-  defp handle(_, {0, _, id, <<>>}, %{held: id} = state), do: state
-
   defp handle(socket, {0, flags, id, data}, state) do
     path = state.paths[id]
     status = request(socket, id, {path, data}, state)
+    if data == <<>>, do: send(state.owner, {:half_close, path, status})
 
     cond do
       status == :drop -> :gen_tcp.shutdown(socket, :write)
@@ -92,10 +92,14 @@ defmodule ElevenVox.Fake do
       true -> :ok
     end
 
-    if status == :goaway, do: %{state | held: id}, else: state
+    case status do
+      :goaway -> %{state | draining: id}
+      :hold -> %{state | held: MapSet.put(state.held, id)}
+      _ -> state
+    end
   end
 
-  defp handle(socket, {@ping, flags, 0, _}, %{held: id} = state)
+  defp handle(socket, {@ping, flags, 0, _}, %{draining: id} = state)
        when id != nil and (flags &&& @ack) == @ack do
     send(state.owner, {:draining, self()})
 
@@ -103,7 +107,7 @@ defmodule ElevenVox.Fake do
       :end_drain -> headers(socket, id, 5, [{"grpc-status", "0"}])
     end
 
-    %{state | held: nil}
+    %{state | draining: nil}
   end
 
   defp handle(_, _, state), do: state
@@ -115,8 +119,9 @@ defmodule ElevenVox.Fake do
     ])
   end
 
-  defp request(_, _, {"Synthesize", <<>>}, _), do: :hold
-  defp request(_, _, {_, <<>>}, _), do: :done
+  defp request(_, id, {_, <<>>}, state) do
+    if state.draining == id or MapSet.member?(state.held, id), do: :hold, else: :done
+  end
 
   defp request(socket, id, {path, <<0, n::32, body::binary-size(n)>>}, state) do
     {type, reply} = Map.fetch!(ElevenVox.Fixtures.routes(), path)

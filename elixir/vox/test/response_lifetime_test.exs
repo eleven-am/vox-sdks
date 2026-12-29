@@ -158,6 +158,7 @@ defmodule ElevenVox.ResponseLifetimeTest do
     before = responses()
     pending = Task.async(fn -> V.health(client) end)
     assert_receive {:request, "Health", _}, @deadline
+    assert_receive {:half_close, "Health", :hold}, @deadline
     watch = watch_response(before)
     assert :ok = V.close(client)
 

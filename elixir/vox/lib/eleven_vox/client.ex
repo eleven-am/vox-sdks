@@ -137,12 +137,29 @@ defmodule ElevenVox.Client do
 
     try do
       with :ok <- ensure_open(client) do
-        {worker, monitor} = spawn_monitor(fn -> exit({:shutdown, invoke.()}) end)
+        {worker, monitor} = start_worker(invoke)
         await_reply(client, lifetime, worker, monitor)
       end
     after
       Process.demonitor(lifetime, [:flush])
     end
+  end
+
+  defp start_worker(invoke) do
+    callers = [self() | Process.get(:"$callers", [])]
+    metadata = :logger.get_process_metadata()
+
+    spawn_monitor(fn ->
+      Process.put(:"$callers", callers)
+      if is_map(metadata), do: :logger.set_process_metadata(metadata)
+      exit({:shutdown, worker_result(invoke)})
+    end)
+  end
+
+  defp worker_result(invoke) do
+    {:reply, invoke.()}
+  catch
+    kind, reason -> {:raised, kind, reason, __STACKTRACE__}
   end
 
   defp await_reply(client, lifetime, worker, monitor) do
@@ -152,7 +169,10 @@ defmodule ElevenVox.Client do
         Process.demonitor(monitor, [:flush])
         closed()
 
-      {:DOWN, ^monitor, :process, _, {:shutdown, reply}} ->
+      {:DOWN, ^monitor, :process, _, {:shutdown, {:raised, kind, reason, stack}}} ->
+        :erlang.raise(kind, reason, stack)
+
+      {:DOWN, ^monitor, :process, _, {:shutdown, {:reply, reply}}} ->
         with :ok <- ensure_open(client), do: reply
 
       {:DOWN, ^monitor, :process, _, _} ->
