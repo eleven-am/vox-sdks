@@ -11,7 +11,7 @@ use std::time::Duration;
 
 const ID3_TAG: &[u8] = b"ID3";
 const SYNC_BYTE: u8 = 0xff;
-const SYNC_MASK: u8 = 0xe0;
+const SYNC_MIN: u8 = 0xe0;
 const PHRASE: &str = "This is a Vox SDK check.";
 const EXPECTED_WORD: &str = "check";
 const CHUNK_MS: u32 = 100;
@@ -59,7 +59,7 @@ async fn mp3(client: &Client) -> Outcome {
         )
         .await?;
     if !bytes.starts_with(ID3_TAG)
-        && !matches!(bytes.as_slice(), [SYNC_BYTE, SYNC_MASK..=SYNC_BYTE, ..])
+        && !matches!(bytes.as_slice(), [SYNC_BYTE, SYNC_MIN..=SYNC_BYTE, ..])
     {
         return Err("missing MP3 header".into());
     }

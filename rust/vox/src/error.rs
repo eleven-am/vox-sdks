@@ -17,7 +17,7 @@ pub enum CloseReason {
     /// Vox ended the stream, or the caller closed it.
     #[error("ended")]
     Ended,
-    /// The transport broke while the stream was open.
+    /// The SDK cancelled a stream that did not end within the close deadline.
     #[error("interrupted")]
     Interrupted,
     /// The caller fell more than the event backlog behind, so the call was ended.
@@ -134,11 +134,14 @@ impl Error {
         }
     }
 
-    /// Converts a failed read of a running stream: a status the transport raised, which carries
-    /// its cause, is [`Error::Closed`]; a status Vox itself sent stays [`Error::Rpc`].
+    /// Tonic can report a broken HTTP/2 body as Unknown with a local cause.
+    /// Preserve explicit gRPC statuses, including Unknown sent by Vox.
     pub(crate) fn from_stream(status: tonic::Status) -> Self {
-        if std::error::Error::source(&status).is_some() {
-            return Self::Closed(CloseReason::Interrupted);
+        if status.code() == Code::Unknown && std::error::Error::source(&status).is_some() {
+            return Self::Rpc {
+                code: Code::Unavailable,
+                message: status.message().to_owned(),
+            };
         }
         Self::from(status)
     }
@@ -158,22 +161,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interrupted_reads_are_closed_and_vox_statuses_stay_typed() {
-        let transport = tonic::Status::from_error(Box::new(std::io::Error::other("reset")));
-        let cases = [
-            (transport, "closed"),
-            (tonic::Status::cancelled("sent by Vox"), "rpc"),
-            (tonic::Status::unavailable("sent by Vox"), "rpc"),
-            (tonic::Status::internal("sent by Vox"), "rpc"),
-        ];
-        for (status, want) in cases {
-            let described = format!("{status:?}");
-            let got = match Error::from_stream(status) {
-                Error::Closed(CloseReason::Interrupted) => "closed",
-                Error::Rpc { .. } => "rpc",
-                _ => "other",
-            };
-            assert_eq!(got, want, "input {described}");
+    fn explicit_stream_statuses_keep_their_rpc_code() {
+        for status in [
+            tonic::Status::unknown("sent by Vox"),
+            tonic::Status::cancelled("sent by Vox"),
+            tonic::Status::unavailable("sent by Vox"),
+            tonic::Status::internal("sent by Vox"),
+        ] {
+            let want = status.code();
+            let input = format!("{status:?}");
+            let got = Error::from_stream(status);
+            assert!(
+                matches!(got, Error::Rpc {code, ..} if code == want),
+                "input {input}, got {got:?}, want Rpc {want:?}"
+            );
         }
     }
 }

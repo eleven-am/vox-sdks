@@ -1,4 +1,6 @@
-use super::fake::{EXTRA_CHUNK, LATE_STATUS, MISSING_FINAL, PCM_ECHO, UNKNOWN_FINAL, start};
+use super::fake::{
+    EXTRA_CHUNK, LATE_STATUS, MISSING_FINAL, MISSING_MODEL, PCM_ECHO, UNKNOWN_FINAL, start,
+};
 use super::open_client;
 use eleven_vox::{
     CreateVoiceOptions, Error, JsonObject, SpeechContextStatus, StreamConfig, SynthesizeOptions,
@@ -295,7 +297,7 @@ async fn voices_models_and_health_map_their_rpcs() {
     let details = client.show_model("parakeet").await.unwrap();
     assert_eq!(details.config["rate"], "16000");
     assert_eq!(details.layers[0].filename, "model.onnx");
-    let missing = client.show_model(MISSING_FINAL).await.unwrap_err();
+    let missing = client.show_model(MISSING_MODEL).await.unwrap_err();
     assert!(
         matches!(
             missing,

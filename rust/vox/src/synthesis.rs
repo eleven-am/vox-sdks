@@ -193,8 +193,8 @@ async fn read_encoded(
         .ok_or_else(|| Error::Protocol("Vox sent no final audio chunk".to_owned()))?;
     if chunk.format != expected as i32 {
         return Err(Error::Protocol(format!(
-            "Vox sent speech format {}, expected {expected:?}",
-            chunk.format
+            "Vox sent speech format {}, expected {}",
+            chunk.format, expected as i32
         )));
     }
     if chunk.is_final {
