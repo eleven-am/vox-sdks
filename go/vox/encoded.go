@@ -8,7 +8,7 @@ import (
 	"github.com/eleven-am/vox-sdks/go/vox/pb"
 )
 
-// EncodedFormat selects a compressed output container.
+// EncodedFormat selects MP3 or Opus. Other values fail before the RPC opens.
 type EncodedFormat int32
 
 const (
@@ -28,9 +28,9 @@ type EncodedChunk struct {
 type encodedState uint8
 
 const (
-	receivingEncoded encodedState = iota
-	finalReceived
-	encodedEnded
+	awaitingFinal encodedState = iota
+	finalDelivered
+	ended
 )
 
 // EncodedStream reads one encoded file. Cancel the request context to stop early.
@@ -53,25 +53,27 @@ func (c *Client) SynthesizeEncoded(ctx context.Context, text string, format Enco
 }
 
 // Recv exposes the final chunk only after OK trailers, then returns io.EOF once.
+// A malformed stream returns Protocol and a server failure returns RPC.
+// Cancellation and reads after EOF or failure return Closed.
 func (s *EncodedStream) Recv() (*EncodedChunk, error) {
 	switch s.state {
-	case encodedEnded:
+	case ended:
 		return nil, failure(Closed, "stream ended")
-	case finalReceived:
-		s.state = encodedEnded
+	case finalDelivered:
+		s.state = ended
 		return nil, io.EOF
 	}
 	chunk, err := s.read()
 	if err != nil {
 		s.source.cancel()
-		s.state = encodedEnded
+		s.state = ended
 		return nil, err
 	}
 	if chunk.IsFinal {
 		s.source.cancel()
-		s.state = finalReceived
+		s.state = finalDelivered
 	}
-	return chunk, err
+	return chunk, nil
 }
 
 func (s *EncodedStream) read() (*EncodedChunk, error) {
@@ -87,14 +89,23 @@ func (s *EncodedStream) read() (*EncodedChunk, error) {
 		return nil, failure(Protocol, "unexpected speech format")
 	}
 	if r.IsFinal {
-		if err := s.source.stream.RecvMsg(new(pb.AudioChunk)); err != io.EOF {
-			if err != nil {
-				return nil, receiveError(err)
-			}
-			return nil, failure(Protocol, "audio after final chunk")
+		if err := s.confirmEnd(); err != nil {
+			return nil, err
 		}
 	}
 	return &EncodedChunk{Data: r.Audio, SampleRate: r.SampleRate, IsFinal: r.IsFinal}, nil
+}
+
+func (s *EncodedStream) confirmEnd() error {
+	err := s.source.stream.RecvMsg(new(pb.AudioChunk))
+	switch err {
+	case io.EOF:
+		return nil
+	case nil:
+		return failure(Protocol, "audio after final chunk")
+	default:
+		return receiveError(err)
+	}
 }
 
 // SynthesizeFile returns a complete file or an error without partial bytes.

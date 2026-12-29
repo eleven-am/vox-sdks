@@ -54,5 +54,5 @@ Choose `vox.Opus` for Ogg Opus. The streaming method `SynthesizeEncoded`
 takes the same arguments and yields chunks with data, sample rate and a final flag.
 Append bytes in order because chunks may split frames. Only a successful RPC
 yields the final chunk. Discard partial output on failure. A server that sends
-PCM instead of the requested format raises a protocol error. The live check
+PCM instead of the requested format returns a Protocol error. The live check
 includes an MP3 header check.

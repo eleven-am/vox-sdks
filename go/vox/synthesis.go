@@ -66,11 +66,11 @@ func (a *AudioStream) Recv() (*AudioChunk, error) {
 
 // Synthesize streams a single text request.
 func (c *Client) Synthesize(ctx context.Context, text string, o SpeechOptions) (*AudioStream, error) {
-	stream, err := c.startSpeech(ctx, text, o, pb.SpeechFormat_SPEECH_FORMAT_PCM)
+	source, err := c.startSpeech(ctx, text, o, pb.SpeechFormat_SPEECH_FORMAT_PCM)
 	if err != nil {
 		return nil, err
 	}
-	return &AudioStream{stream.stream, stream.cancel}, nil
+	return &AudioStream{source.stream, source.cancel}, nil
 }
 
 func (c *Client) startSpeech(ctx context.Context, text string, o SpeechOptions, format pb.SpeechFormat) (*sender, error) {

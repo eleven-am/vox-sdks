@@ -80,12 +80,24 @@ func (c *checks) voices(ctx context.Context) error {
 	return err
 }
 
+func isMP3(data []byte) bool {
+	const (
+		id3      = "ID3"
+		syncByte = 0xff
+		syncMask = 0xe0
+	)
+	if bytes.HasPrefix(data, []byte(id3)) {
+		return true
+	}
+	return len(data) >= 2 && data[0] == syncByte && data[1]&syncMask == syncMask
+}
+
 func (c *checks) mp3(ctx context.Context) error {
 	data, err := c.client.SynthesizeFile(ctx, "Hello.", vox.MP3, vox.SpeechOptions{})
 	if err != nil {
 		return err
 	}
-	if bytes.HasPrefix(data, []byte("ID3")) || len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0 {
+	if isMP3(data) {
 		return nil
 	}
 	return errors.New("missing MP3 header")

@@ -2,6 +2,7 @@ package vox
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"testing"
 
@@ -16,6 +17,9 @@ func fakeSpeech(s grpc.ServerStream) error {
 	if err := s.RecvMsg(&request); err != nil {
 		return err
 	}
+	if request.Input == "empty" {
+		return nil
+	}
 	format := request.Format
 	if format == pb.SpeechFormat_SPEECH_FORMAT_PCM {
 		return s.SendMsg(&pb.AudioChunk{Audio: []byte{0, 0, 0, 63}, SampleRate: 24000, IsFinal: true})
@@ -26,6 +30,10 @@ func fakeSpeech(s grpc.ServerStream) error {
 	chunk := &pb.AudioChunk{Audio: []byte{0xff, 0, 2}, SampleRate: 24000, Format: format}
 	if err := s.SendMsg(chunk); err != nil {
 		return err
+	}
+	if request.Input == "stall" {
+		<-s.Context().Done()
+		return s.Context().Err()
 	}
 	if request.Input == "missing" {
 		return nil
@@ -47,7 +55,7 @@ func fakeSpeech(s grpc.ServerStream) error {
 	return nil
 }
 
-func TestEncodedBytes(t *testing.T) {
+func TestSynthesizeFileJoinsChunks(t *testing.T) {
 	c := fixture(t)
 	for _, format := range []EncodedFormat{MP3, Opus} {
 		data, err := c.SynthesizeFile(t.Context(), "hi", format, SpeechOptions{})
@@ -58,7 +66,7 @@ func TestEncodedBytes(t *testing.T) {
 	}
 }
 
-func TestEncodedFinal(t *testing.T) {
+func TestEncodedStreamReturnsEOFOnce(t *testing.T) {
 	stream, err := fixture(t).SynthesizeEncoded(t.Context(), "hi", MP3, SpeechOptions{})
 	must(t, err)
 	first, err := stream.Recv()
@@ -78,14 +86,16 @@ func TestEncodedFinal(t *testing.T) {
 	wantKind(t, "after EOF", err, Closed)
 }
 
-func TestEncodedFailures(t *testing.T) {
+func TestSynthesizeFileRejectsInvalidStreams(t *testing.T) {
 	c := fixture(t)
-	for input, want := range map[string]Kind{"old": Protocol, "wrong": Protocol, "missing": Protocol, "extra": Protocol, "late": RPC} {
-		data, err := c.SynthesizeFile(t.Context(), input, MP3, SpeechOptions{})
-		wantKind(t, input, err, want)
-		if data != nil {
-			t.Fatalf("%s got %x want no partial file", input, data)
-		}
+	for input, want := range map[string]Kind{"empty": Protocol, "old": Protocol, "wrong": Protocol, "missing": Protocol, "extra": Protocol, "late": RPC} {
+		t.Run(input, func(t *testing.T) {
+			data, err := c.SynthesizeFile(t.Context(), input, MP3, SpeechOptions{})
+			wantKind(t, input, err, want)
+			if data != nil {
+				t.Fatalf("%s got %x want no partial file", input, data)
+			}
+		})
 	}
 }
 
@@ -99,4 +109,29 @@ func TestEncodedLateStatusHidesFinal(t *testing.T) {
 	if chunk != nil {
 		t.Fatalf("late got %+v want no final", chunk)
 	}
+
+	_, err = stream.Recv()
+	wantKind(t, "after late status", err, Closed)
+}
+
+func TestSynthesizeEncodedRejectsUnsupportedFormats(t *testing.T) {
+	c := fixture(t)
+	for _, format := range []EncodedFormat{0, 99} {
+		stream, err := c.SynthesizeEncoded(t.Context(), "hi", format, SpeechOptions{})
+		if stream != nil || err == nil {
+			t.Fatalf("format %v got %v, %v want no stream and an error", format, stream, err)
+		}
+	}
+}
+
+func TestEncodedStreamCancellationReturnsClosed(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stream, err := fixture(t).SynthesizeEncoded(ctx, "stall", MP3, SpeechOptions{})
+	must(t, err)
+	_, err = stream.Recv()
+	must(t, err)
+	cancel()
+	_, err = stream.Recv()
+	wantKind(t, "cancel after first chunk", err, Closed)
 }
