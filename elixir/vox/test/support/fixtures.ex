@@ -33,6 +33,11 @@ defmodule ElevenVox.Fixtures do
   defp synthesize(%{input: "stall"}), do: {[], :hold}
   defp synthesize(%{input: "disconnect"}), do: {[], :drop}
 
+  defp synthesize(%{input: "partial-drop"}),
+    do: {[%Vox.AudioChunk{audio: <<0::32>>, sample_rate: 24000}], :drop}
+
+  defp synthesize(%{input: "unavailable"}), do: {[], {GRPC.Status.unavailable(), "overloaded"}}
+
   defp synthesize(%{input: "malformed"}),
     do:
       {[%Vox.AudioChunk{audio: <<1>>}, %Vox.AudioChunk{audio: <<0::32>>, sample_rate: 24000}],
@@ -77,6 +82,8 @@ defmodule ElevenVox.Fixtures do
 
   defp converse(%{msg: {:response_start, %{generation_id: "reject"}}}), do: rejected("reject")
   defp converse(%{msg: {:response_start, %{generation_id: "silent"}}}), do: {[], :open}
+  defp converse(%{msg: {:response_start, %{generation_id: "drop"}}}), do: {[], :drop}
+  defp converse(%{msg: {:response_start, %{generation_id: "goaway"}}}), do: {[], :goaway}
 
   defp converse(%{msg: {:response_start, m}}) do
     ack = %Vox.ConversationResponseCreated{
@@ -122,7 +129,7 @@ defmodule ElevenVox.Fixtures do
   defp control(%{msg: {:candidates_complete, m}}), do: rtc(:candidates_complete, m)
 
   defp control(%{msg: {:close, %{reason: "no trailers"}}}), do: expired(:hold)
-  defp control(%{msg: {:close, %{reason: "trailers"}}}), do: expired(14)
+  defp control(%{msg: {:close, %{reason: "trailers"}}}), do: expired(GRPC.Status.unavailable())
 
   defp control(%{msg: {:close, m}}),
     do:

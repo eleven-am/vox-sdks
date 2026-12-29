@@ -1,12 +1,24 @@
 defmodule ElevenVox.Client do
   @moduledoc false
   @token_timeout 10_000
-  alias ElevenVox.Error
+  alias ElevenVox.{Error, Outcome}
   @derive {Inspect, except: [:channel, :source]}
-  @enforce_keys [:channel, :source]
-  defstruct [:channel, :source, :endpoint]
+  @enforce_keys [:channel, :source, :lifetime]
+  defstruct [:channel, :source, :endpoint, :lifetime]
 
-  @doc "Connect to an origin using system roots. Only loopback permits no source."
+  @doc "The failure for work interrupted or refused by closing the client."
+  def closed, do: Error.fail(:closed, "channel closed")
+
+  @doc """
+  Connect to an origin using system roots. Only loopback permits no source.
+
+  Raises `ArgumentError` for a malformed origin, a missing token source on a remote
+  origin, or when grpc's connection pool is enabled (`config :grpc, pool_enabled: true`),
+  because the pool replaces the per-stream transport the SDK watches.
+
+  The returned client owns a lifetime process that lives until `close/1`. Sessions and
+  synthesis streams monitor it to learn that the client was closed.
+  """
   def connect(endpoint, source) do
     unless is_binary(endpoint) and String.valid?(endpoint),
       do: raise(ArgumentError, "expected a Vox origin")
@@ -18,6 +30,17 @@ defmodule ElevenVox.Client do
       end
 
     validate!(url, source)
+
+    with {:ok, channel} <- dial(endpoint, url) do
+      lifetime = spawn(fn -> Process.sleep(:infinity) end)
+      {:ok, %__MODULE__{channel: channel, source: source, endpoint: endpoint, lifetime: lifetime}}
+    end
+  end
+
+  @doc "Open the private connection for one stream at the client’s origin."
+  def dial(%__MODULE__{endpoint: endpoint}), do: dial(endpoint, URI.parse(endpoint))
+
+  defp dial(endpoint, url) do
     options = [adapter: GRPC.Client.Adapters.Mint, codec: ElevenVox.Codec] ++ tls(url.scheme)
 
     address =
@@ -25,11 +48,9 @@ defmodule ElevenVox.Client do
         do: "ipv6:[#{url.host}]:#{url.port}",
         else: endpoint
 
-    connection = Task.async(fn -> GRPC.Stub.connect(address, options) end)
-
-    case Task.await(connection, :infinity) do
-      {:ok, ch} -> {:ok, %__MODULE__{channel: ch, source: source, endpoint: endpoint}}
-      {:error, reason} -> Error.rpc(reason, nil)
+    case GRPC.Stub.connect(address, options) do
+      {:ok, channel} -> {:ok, channel}
+      {:error, reason} -> Outcome.connect_failed(reason)
     end
   end
 
@@ -42,6 +63,9 @@ defmodule ElevenVox.Client do
     unless is_function(source, 0) or (is_nil(source) and local?(url.host)) do
       raise ArgumentError, "a remote Vox requires a token source"
     end
+
+    if Application.get_env(:grpc, :pool_enabled),
+      do: raise(ArgumentError, "ElevenVox requires config :grpc, pool_enabled: false")
   end
 
   defp local?("localhost"), do: true
@@ -61,72 +85,109 @@ defmodule ElevenVox.Client do
       cred: GRPC.Credential.new(ssl: [verify: :verify_peer, cacerts: :public_key.cacerts_get()])
     ]
 
-  @doc "Isolate the grpc 1.0.2 Mint adapter payload used to monitor stream cancellation."
-  def connection(%__MODULE__{channel: %{adapter_payload: %{conn_pid: pid}}}), do: pid
+  @doc "Monitor the client's lifetime. The monitor fires with `:DOWN` once the client is closed."
+  def watch(%__MODULE__{lifetime: lifetime}), do: Process.monitor(lifetime)
 
-  @doc "Give a stream its own connection so cancellation cannot race completed requests on the shared Mint channel."
-  def isolate(client) do
-    if Process.alive?(connection(client)),
-      do: connect(client.endpoint, client.source),
-      else: Error.fail(:closed, "channel closed")
-  end
+  @doc "Fail with a closed error once `close/1` has ended the client's lifetime."
+  def ensure_open(%__MODULE__{lifetime: lifetime}),
+    do: if(Process.alive?(lifetime), do: :ok, else: closed())
 
-  @doc "Stop a stranded Mint worker using the private grpc 1.0.2 stream.payload.stream_response_pid field."
-  def stop_response(%GRPC.Client.Stream{payload: %{stream_response_pid: pid}}) when is_pid(pid) do
-    if Process.alive?(pid) do
-      Process.unlink(pid)
-      Process.exit(pid, :shutdown)
-    end
-
-    :ok
-  end
-
-  @doc "Close the shared channel, interrupting active calls."
-  def close(%__MODULE__{channel: ch}) do
-    case GRPC.Stub.disconnect(ch) do
+  @doc "Close a grpc channel and its connection manager. Closing a closed channel succeeds."
+  def disconnect(channel) do
+    case GRPC.Stub.disconnect(channel) do
       {:ok, _} -> :ok
-      {:error, e} -> Error.rpc(e, nil)
+      {:error, error} -> Outcome.result({:error, error}, nil)
     end
   catch
     :exit, {why, _} when why in [:noproc, :normal] -> :ok
+  end
+
+  @doc """
+  End the client lifetime before disconnecting the shared channel.
+  Open sessions and streams see the lifetime end. After this returns every check
+  reports the client closed.
+  """
+  def close(%__MODULE__{channel: channel, lifetime: lifetime}) do
+    monitor = Process.monitor(lifetime)
+    Process.exit(lifetime, :shutdown)
+
+    receive do
+      {:DOWN, ^monitor, _, _, _} -> disconnect(channel)
+    end
   end
 
   @doc "Start an authorized unary RPC, translating transport failures."
   def request(client, method, message) do
     ElevenVox.Arguments.encode!(message)
 
-    with {:ok, token} <- resolve(client.source) do
-      method.(client.channel, message, options(token)) |> result(token)
+    with :ok <- ensure_open(client),
+         {:ok, token} <- authorize(client.source) do
+      unary(client, fn ->
+        Outcome.call(
+          fn -> client.channel |> method.(message, metadata(token)) |> Outcome.result(token) end,
+          token,
+          "request"
+        )
+      end)
     end
-  catch
-    :exit, _ -> Error.fail(:closed, "channel closed")
   end
 
-  @doc "Authorize and open a server or bidirectional stream."
-  def open(client, method) do
-    with {:ok, token} <- resolve(client.source) do
-      case method.(client.channel, Keyword.put(options(token), :timeout, :infinity)) do
-        {:error, e} -> result({:error, e}, token)
-        {:ok, items} -> {:ok, Stream.map(items, &result(&1, token))}
-        %GRPC.Client.Stream{} = stream -> {:ok, stream, token}
+  defp unary(client, invoke) do
+    lifetime = watch(client)
+
+    try do
+      with :ok <- ensure_open(client) do
+        {worker, monitor} = start_worker(invoke)
+        await_reply(client, lifetime, worker, monitor)
       end
+    after
+      Process.demonitor(lifetime, [:flush])
     end
-  catch
-    :exit, _ -> Error.fail(:closed, "channel closed")
   end
 
-  defp options(nil), do: []
-  defp options(token), do: [metadata: %{"authorization" => "Bearer " <> token}]
+  defp start_worker(invoke) do
+    callers = [self() | Process.get(:"$callers", [])]
+    metadata = :logger.get_process_metadata()
 
-  @doc "Translate one gRPC response, redacting sensitive diagnostics."
-  def result({:ok, %Error{} = error}, _), do: {:error, error}
-  def result({:ok, _} = ok, _), do: ok
-  def result({:error, %{status: _} = e}, token), do: Error.rpc(e, token)
-  def result({:error, _}, _), do: Error.fail(:closed, "stream interrupted")
+    spawn_monitor(fn ->
+      Process.put(:"$callers", callers)
+      if is_map(metadata), do: :logger.set_process_metadata(metadata)
+      exit({:shutdown, worker_result(invoke)})
+    end)
+  end
 
-  defp resolve(nil), do: {:ok, nil}
+  defp worker_result(invoke) do
+    {:reply, invoke.()}
+  catch
+    kind, reason -> {:raised, kind, reason, __STACKTRACE__}
+  end
 
-  defp resolve(source) do
+  defp await_reply(client, lifetime, worker, monitor) do
+    receive do
+      {:DOWN, ^lifetime, :process, _, _} ->
+        Process.exit(worker, :kill)
+        Process.demonitor(monitor, [:flush])
+        closed()
+
+      {:DOWN, ^monitor, :process, _, {:shutdown, {:raised, kind, reason, stack}}} ->
+        :erlang.raise(kind, reason, stack)
+
+      {:DOWN, ^monitor, :process, _, {:shutdown, {:reply, reply}}} ->
+        with :ok <- ensure_open(client), do: reply
+
+      {:DOWN, ^monitor, :process, _, _} ->
+        Outcome.interrupted()
+    end
+  end
+
+  @doc "The request options for a bearer, or none when the client has no token source."
+  def metadata(nil), do: []
+  def metadata(token), do: [metadata: %{"authorization" => "Bearer " <> token}]
+
+  @doc "Resolve a fresh bearer from the token source. A nil source needs none."
+  def authorize(nil), do: {:ok, nil}
+
+  def authorize(source) do
     source.() |> token()
   rescue
     e -> Error.fail(:token_unavailable, "token unavailable", e)

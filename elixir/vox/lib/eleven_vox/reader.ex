@@ -1,34 +1,37 @@
 defmodule ElevenVox.Reader do
   @moduledoc false
-  alias ElevenVox.{Client, Error, Event}
+  alias ElevenVox.{Error, Event, Outcome}
 
   @doc "Read from the adapter once, synchronizing delivery with the bounded call queue."
   def run(owner, stream, token) do
-    case GRPC.Stub.recv(stream, timeout: :infinity) do
-      {:ok, items} -> Enum.reduce_while(items, :ok, fn item, _ -> forward(owner, item, token) end)
-      {:error, e} -> send(owner, Client.result({:error, e}, token))
+    outcome = Outcome.call(fn -> read(owner, stream, token) end, token, "reading")
+    if match?({:error, _}, outcome), do: send(owner, outcome)
+  end
+
+  defp read(owner, stream, token) do
+    with {:ok, items} <- Outcome.result(GRPC.Stub.recv(stream, timeout: :infinity), token) do
+      Enum.reduce_while(items, :ok, fn item, _ -> forward(owner, item, token) end)
     end
-  catch
-    :exit, _ -> send(owner, Error.fail(:closed, "stream interrupted"))
   end
 
   defp forward(owner, item, token) do
-    case Client.result(item, token) do
+    case Outcome.result(item, token) do
       {:ok, msg} ->
         forward_decoded(owner, Event.decode(msg), token)
 
       {:error, _} = failure ->
-        send(owner, failure)
-        {:halt, :error}
+        {:halt, failure}
     end
   end
 
-  defp forward_decoded(owner, {:error, %Error{}} = failure, _) do
-    send(owner, failure)
-    {:halt, :error}
-  end
+  defp forward_decoded(_, {:error, %Error{}} = failure, _), do: {:halt, failure}
 
-  defp forward_decoded(owner, event, token), do: {:cont, deliver(owner, event, token)}
+  defp forward_decoded(owner, event, token) do
+    case deliver(owner, event, token) do
+      :ok -> {:cont, :ok}
+      {:error, %Error{kind: :closed}} -> {:halt, :ok}
+    end
+  end
 
   defp deliver(_, :skip, _), do: :ok
 

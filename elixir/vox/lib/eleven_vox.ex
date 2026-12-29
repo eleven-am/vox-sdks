@@ -5,6 +5,9 @@ defmodule ElevenVox do
   The process opening a call must stay alive. Its exit cancels the RPC.
   A command write waiting more than five seconds cancels the call.
   Configure acknowledgements and response-start outcomes have their own waits.
+
+  See [Failures and reconnects](readme.html#failures-and-reconnects) for transport
+  errors, cancellation and connection lifetimes.
   """
   alias ElevenVox.{Client, Audio, Session, Event}
   @opening_timeout 5_000
@@ -25,7 +28,11 @@ defmodule ElevenVox do
   @typedoc "A successful unary response or SDK failure."
   @type result(value) :: {:ok, value} | failure()
 
-  @doc "Connect to an origin with a zero-argument raw token provider. Only loopback may omit it."
+  @doc """
+  Connect to an origin with a zero-argument raw token provider. Only loopback may omit it.
+  Raises `ArgumentError` for a malformed origin, a missing provider on a remote origin, or
+  when grpc's connection pool is enabled.
+  """
   @spec connect(String.t(), (-> term()) | nil) :: result(client())
   defdelegate connect(endpoint, source \\ nil), to: Client
 

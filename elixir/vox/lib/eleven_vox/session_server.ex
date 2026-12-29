@@ -1,7 +1,8 @@
 defmodule ElevenVox.SessionServer do
   @moduledoc false
   use GenServer
-  alias ElevenVox.{Client, Error, PendingStarts, Reader, SessionState, SessionUpdates}
+  alias ElevenVox.{Client, Error, Outcome, PendingStarts, Reader, SessionState}
+  alias ElevenVox.{SessionUpdates, StreamChannel}
   @limit 4096
   @trailer_timeout 5_000
 
@@ -10,15 +11,13 @@ defmodule ElevenVox.SessionServer do
 
   @impl true
   def handle_call({:open, client, method, first, expected}, from, s) do
-    case Client.isolate(client) do
-      {:ok, private} ->
-        state =
-          %{s | private: private, connection: Process.monitor(Client.connection(client))}
-
+    case StreamChannel.connect(client) do
+      {:ok, channel} ->
+        state = %{s | channel: channel, lifetime: Client.watch(client)}
         open_stream(state, method, first, {:opening, from, expected})
 
       failure ->
-        {:stop, :normal, failure, s}
+        open_failed(s, failure)
     end
   end
 
@@ -95,14 +94,13 @@ defmodule ElevenVox.SessionServer do
   def handle_call(_, _, s), do: {:reply, closed(), s}
 
   defp open_stream(s, method, first, phase) do
-    case Client.open(s.private, method) do
+    case StreamChannel.open(s.channel, method) do
       {:ok, stream, token} -> start_reader(%{s | stream: stream, phase: phase}, first, token)
-      {:error, %Error{kind: :closed}} = failure -> shutdown_linked_response_worker(s, failure)
-      failure -> {:stop, :normal, failure, s}
+      failure -> open_failed(s, failure)
     end
   end
 
-  defp shutdown_linked_response_worker(s, failure), do: {:stop, :shutdown, failure, s}
+  defp open_failed(s, failure), do: {:stop, :shutdown, failure, s}
 
   defp start_reader(s, first, token) do
     case write(s.stream, first) do
@@ -116,11 +114,11 @@ defmodule ElevenVox.SessionServer do
            | stream: started,
              reader: reader,
              config: SessionUpdates.new(first),
-             transport: Process.monitor(Client.connection(s.private))
+             transport: StreamChannel.watch(s.channel)
          }}
 
       failure ->
-        {:stop, :normal, failure, s}
+        open_failed(s, failure)
     end
   end
 
@@ -238,11 +236,14 @@ defmodule ElevenVox.SessionServer do
 
   def handle_info(:close_timeout, s), do: {:noreply, s}
 
-  def handle_info({:DOWN, ref, _, _, _}, %{connection: ref} = s),
-    do: terminate_stream(s, Error.fail(:closed, "channel closed"))
+  def handle_info({:DOWN, ref, _, _, _}, %{lifetime: ref} = s),
+    do: terminate_stream(s, Client.closed())
 
-  def handle_info({:DOWN, ref, _, _, _}, %{transport: ref} = s),
-    do: terminate_stream(s, closed())
+  def handle_info({:DOWN, ref, _, _, reason}, %{transport: ref} = s) do
+    if StreamChannel.stranded?(reason),
+      do: terminate_stream(s, Outcome.interrupted()),
+      else: {:noreply, s}
+  end
 
   def handle_info({:DOWN, _, _, _, :normal}, s), do: terminate_stream(s, nil)
   def handle_info({:DOWN, _, _, _, _}, s), do: terminate_stream(s, closed())
@@ -268,7 +269,7 @@ defmodule ElevenVox.SessionServer do
     reply_opening(s.phase, failure)
 
     notify_end(s.phase, reason)
-    Process.demonitor(s.connection, [:flush])
+    if s.lifetime, do: Process.demonitor(s.lifetime, [:flush])
     settled = SessionState.settle(s, failure || closed())
     if s.waiting, do: GenServer.reply(s.waiting, failure || :end)
     Enum.each(closers(s.phase), &GenServer.reply(&1, :ok))

@@ -50,7 +50,7 @@ defmodule ElevenVox.ContractTest do
     assert [{:final, %{text: "hi"}}] = Enum.to_list(V.events(call))
   end
 
-  for reply <- [{[], 14}, {[{:raw, <<255>>}], :done}] do
+  for reply <- [{[], GRPC.Status.unavailable()}, {[{:raw, <<255>>}], :done}] do
     test "default setup propagates terminal #{inspect(reply)} without sending close" do
       c =
         client(%{
@@ -208,12 +208,15 @@ defmodule ElevenVox.ContractTest do
     end
   end
 
-  test "the pinned Mint adapter supplies a monitorable process" do
+  test "the pinned Mint adapter supplies a monitorable stream transport" do
     c = client(%{})
-    pid = V.Client.connection(c)
+    {:ok, stream} = V.StreamChannel.connect(c)
+    pid = stream.transport
     assert is_pid(pid) and Process.alive?(pid)
-    ref = Process.monitor(pid)
-    assert :ok = V.close(c)
+    ref = V.StreamChannel.watch(stream)
+    assert :ok = V.StreamChannel.close(stream)
     assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    assert :ok = V.close(c)
+    assert {:error, %{kind: :closed, message: "channel closed"}} = V.StreamChannel.connect(c)
   end
 end
