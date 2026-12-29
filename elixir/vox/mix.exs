@@ -1,7 +1,7 @@
 defmodule ElevenVox.MixProject do
   use Mix.Project
 
-  @version "0.2.0"
+  @version "0.1.1"
   @source_url "https://github.com/eleven-am/vox-sdks"
   @source_ref "elixir/vox/v#{@version}"
 
