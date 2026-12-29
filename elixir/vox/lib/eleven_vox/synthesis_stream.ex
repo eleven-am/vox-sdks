@@ -1,8 +1,8 @@
 defmodule ElevenVox.SynthesisStream do
   @moduledoc false
-  alias ElevenVox.{Error, Client}
+  alias ElevenVox.{Client, Error, Outcome, StreamChannel}
 
-  @doc "Read one item per demand and interrupt blocked reads when the Mint connection exits."
+  @doc "Read one item per demand and interrupt blocked reads when the client closes or the stream's transport crashes."
   def stream(client, open, decode) do
     Stream.resource(fn -> start(client, open, decode) end, &next/1, &stop/1)
   end
@@ -10,7 +10,7 @@ defmodule ElevenVox.SynthesisStream do
   defp start(client, open, decode) do
     owner = self()
     ref = make_ref()
-    channel = Process.monitor(Client.connection(client))
+    channel = Client.watch(client)
 
     {pid, reader} =
       spawn_monitor(fn ->
@@ -32,7 +32,7 @@ defmodule ElevenVox.SynthesisStream do
 
     receive do
       {^guard, {:ok, private}} ->
-        case Client.open(private, open) do
+        case StreamChannel.open(private, open) do
           {:ok, items} -> Enum.each(items, fn item -> deliver(recipient, decode.(item)) end)
           failure -> deliver(recipient, failure)
         end
@@ -48,21 +48,32 @@ defmodule ElevenVox.SynthesisStream do
   defp guard(client, owner, reader) do
     read = Process.monitor(reader)
     caller = Process.monitor(owner)
-    channel = Process.monitor(Client.connection(client))
-    result = Client.isolate(client)
+    channel = Client.watch(client)
+    result = StreamChannel.connect(client)
     send(reader, {self(), result})
 
     with {:ok, private} <- result do
-      receive do
-        :stop -> :ok
-        {:DOWN, watch, _, _, _} when watch in [caller, channel, read] -> :ok
-      end
+      transport = StreamChannel.watch(private)
 
       try do
-        Client.close(private)
+        await_end(transport, [caller, channel, read])
       after
+        StreamChannel.close(private)
         Process.exit(reader, :kill)
       end
+    end
+  end
+
+  defp await_end(transport, watched) do
+    receive do
+      :stop ->
+        :ok
+
+      {:DOWN, ^transport, _, _, reason} ->
+        if StreamChannel.stranded?(reason), do: :ok, else: await_end(transport, watched)
+
+      {:DOWN, watch, _, _, _} ->
+        if watch in watched, do: :ok, else: await_end(transport, watched)
     end
   end
 
@@ -88,8 +99,11 @@ defmodule ElevenVox.SynthesisStream do
       {:DOWN, ^reader, _, _, :normal} ->
         {:halt, s}
 
-      {:DOWN, watch, _, _, _} when watch in [channel, reader] ->
-        last(s, Error.fail(:closed, "stream interrupted"))
+      {:DOWN, ^channel, _, _, _} ->
+        last(s, Error.fail(:closed, "channel closed"))
+
+      {:DOWN, ^reader, _, _, _} ->
+        last(s, Outcome.interrupted())
     end
   end
 

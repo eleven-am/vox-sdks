@@ -33,6 +33,11 @@ defmodule ElevenVox.Fixtures do
   defp synthesize(%{input: "stall"}), do: {[], :hold}
   defp synthesize(%{input: "disconnect"}), do: {[], :drop}
 
+  defp synthesize(%{input: "partial-drop"}),
+    do: {[%Vox.AudioChunk{audio: <<0::32>>, sample_rate: 24000}], :drop}
+
+  defp synthesize(%{input: "unavailable"}), do: {[], {14, "overloaded"}}
+
   defp synthesize(%{input: "malformed"}),
     do:
       {[%Vox.AudioChunk{audio: <<1>>}, %Vox.AudioChunk{audio: <<0::32>>, sample_rate: 24000}],
@@ -77,6 +82,8 @@ defmodule ElevenVox.Fixtures do
 
   defp converse(%{msg: {:response_start, %{generation_id: "reject"}}}), do: rejected("reject")
   defp converse(%{msg: {:response_start, %{generation_id: "silent"}}}), do: {[], :open}
+  defp converse(%{msg: {:response_start, %{generation_id: "drop"}}}), do: {[], :drop}
+  defp converse(%{msg: {:response_start, %{generation_id: "goaway"}}}), do: {[], :goaway}
 
   defp converse(%{msg: {:response_start, m}}) do
     ack = %Vox.ConversationResponseCreated{

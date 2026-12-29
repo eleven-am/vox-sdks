@@ -24,3 +24,23 @@ defmodule ElevenVox.ClientTest do
     assert :ok = V.close(client)
   end
 end
+
+defmodule ElevenVox.PoolGuardTest do
+  use ExUnit.Case, async: false
+
+  test "connect rejects grpc's connection pool" do
+    previous = Application.fetch_env(:grpc, :pool_enabled)
+    Application.put_env(:grpc, :pool_enabled, true)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:grpc, :pool_enabled, value)
+        :error -> Application.delete_env(:grpc, :pool_enabled)
+      end
+    end)
+
+    assert_raise ArgumentError, ~r/pool_enabled/, fn ->
+      ElevenVox.connect("http://127.0.0.1:1")
+    end
+  end
+end

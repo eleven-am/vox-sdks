@@ -12,6 +12,25 @@ alias ElevenVox, as: V
 
 Use vox:transcribe for recognition, vox:speak for playback and voice discovery, vox:converse for calls and vox:admin for voice storage. Any grant allows model reads. Unary failures return `{:error, %ElevenVox.Error{}}`. Unknown or duplicate options and malformed origins raise `ArgumentError`.
 
+## Failures and reconnects
+
+A failure that carries a gRPC status is `kind: :rpc` with that status, whoever raised it. grpc reports a lost transport as UNAVAILABLE (14), so a dropped connection is `:rpc` 14, like a status sent by Vox. `:closed` is for ends the SDK observes itself.
+
+| Case | Result |
+| --- | --- |
+| Transport drop during a unary call or a stream | `:rpc` 14 `"the connection is closed"`. Later commands on an ended call return `:closed` |
+| Shared channel redialing | `:rpc` 14 `"no healthy connection available"`. The client stays open and unary calls work again after the redial |
+| Server GOAWAY while draining, request never sent | `:rpc` 14 with the transport text. Retry the call |
+| GOAWAY on a stream's connection | `:rpc` 14 on `events/1` after the next write |
+| Server UNAVAILABLE or any other status | `:rpc` with the server's code and message |
+| Busy transport | `:timeout` named `request` or `opening` |
+| `close/1` on the client | open calls and streams end `:closed` `"channel closed"`, and so do later calls |
+| `close/1` on a call, cancel, owner exit | `:closed` |
+
+Unary calls reuse the client's shared channel, which grpc redials after a drop. Each session and synthesis stream has its own connection and never reconnects: a drop ends it. A drop of the shared channel does not touch open streams.
+
+The SDK requires grpc's default connection settings. `V.connect/2` raises `ArgumentError` when `config :grpc, pool_enabled: true`, because the pool replaces the per-stream connection the SDK watches.
+
 Stream events are ordered and single-reader. All three stream enumerables raise `ElevenVox.Error` on failure. Synthesis yields PCM16 chunks with the sample rate. The collecting helper `synthesize_all/3` returns an error tuple on failure. Each streaming call or synthesis enumeration obtains a fresh token and uses a separate connection. This isolates cancellation from other calls. Closing the parent client ends all its streams. A stalled reader ends the call at 4,096 buffered events.
 
 Keep the process that opened a stream alive for the entire call. Its exit cancels the RPC. A normal command waiting more than five seconds for a write returns a command timeout and cancels the call. Opening has a separate timeout. Configure acknowledgements and response-start outcomes have separate waits.

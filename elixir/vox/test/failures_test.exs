@@ -6,7 +6,7 @@ defmodule ElevenVox.FailuresTest do
     {_, url} = V.Fake.start(self())
     {:ok, c} = V.connect(url)
     on_exit(fn -> V.close(c) end)
-    %{client: c}
+    %{client: c, url: url}
   end
 
   test "status survives absent grpc-message", %{client: c} do
@@ -19,7 +19,46 @@ defmodule ElevenVox.FailuresTest do
   end
 
   test "a disconnected stream interrupts synthesis", %{client: c} do
-    assert {:error, %{kind: :closed}} = V.synthesize_all(c, "disconnect")
+    assert {:error, %{kind: :rpc, code: 14}} = V.synthesize_all(c, "disconnect")
+  end
+
+  test "a server drop mid-Converse ends events with rpc 14 and later commands with closed", %{
+    client: c,
+    url: url
+  } do
+    transport = [:grpc, :client, :transport, :connected]
+    disconnected = [:grpc, :client, :connection, :disconnected]
+    V.Probe.forward([transport, disconnected], V.Probe.target(url))
+    {:ok, call} = V.converse(c)
+    assert_receive {:telemetry, ^transport, %{logical_connection_ref: private}}
+
+    reader = Task.async(fn -> assert_raise V.Error, fn -> Enum.to_list(V.events(call)) end end)
+
+    assert {:error, %{kind: :rpc, code: 14}} =
+             V.start_response_and_wait(call, [generation_id: "drop"], 2000)
+
+    assert %{kind: :rpc, code: 14} = Task.await(reader)
+    assert {:error, %{kind: :closed}} = V.configure(call, [])
+    assert {:ok, _} = V.health(c)
+    assert_receive {:telemetry, ^disconnected, %{name: ^private}}, 2000
+  end
+
+  test "an UNAVAILABLE status sent by the server stays an rpc error", %{client: c} do
+    assert {:error, %V.Error{kind: :rpc, code: 14, message: "overloaded"}} =
+             V.synthesize_all(c, "unavailable")
+
+    assert {:ok, _} = V.health(c)
+  end
+
+  test "a drop mid-synthesis ends the stream with rpc 14", %{client: c} do
+    {:ok, chunks} = V.synthesize(c, "partial-drop")
+    owner = self()
+
+    error =
+      assert_raise V.Error, fn -> Enum.each(chunks, &send(owner, {:chunk, &1})) end
+
+    assert %{kind: :rpc, code: 14} = error
+    assert_received {:chunk, %{sample_rate: 24000}}
   end
 
   test "a missing SDP payload is malformed" do

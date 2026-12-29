@@ -1,19 +1,19 @@
 defmodule ElevenVox.Reader do
   @moduledoc false
-  alias ElevenVox.{Client, Error, Event}
+  alias ElevenVox.{Error, Event, Outcome}
 
   @doc "Read from the adapter once, synchronizing delivery with the bounded call queue."
   def run(owner, stream, token) do
     case GRPC.Stub.recv(stream, timeout: :infinity) do
       {:ok, items} -> Enum.reduce_while(items, :ok, fn item, _ -> forward(owner, item, token) end)
-      {:error, e} -> send(owner, Client.result({:error, e}, token))
+      {:error, e} -> send(owner, Outcome.result({:error, e}, token))
     end
   catch
-    :exit, _ -> send(owner, Error.fail(:closed, "stream interrupted"))
+    :exit, _ -> send(owner, Outcome.interrupted())
   end
 
   defp forward(owner, item, token) do
-    case Client.result(item, token) do
+    case Outcome.result(item, token) do
       {:ok, msg} ->
         forward_decoded(owner, Event.decode(msg), token)
 

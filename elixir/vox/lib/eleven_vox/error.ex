@@ -1,6 +1,5 @@
 defmodule ElevenVox.Error do
   @moduledoc "Typed SDK failure. Inspect cause explicitly for provider errors."
-  @unknown_status 2
   @derive {Inspect, except: [:cause]}
   defexception [:kind, :code, :cause, :message, :generation_id, :recoverable]
 
@@ -42,7 +41,4 @@ defmodule ElevenVox.Error do
     safe = redact(message, token)
     {:error, %__MODULE__{kind: :rpc, code: code, message: safe}}
   end
-
-  def rpc(_, _),
-    do: {:error, %__MODULE__{kind: :rpc, code: @unknown_status, message: "transport failure"}}
 end

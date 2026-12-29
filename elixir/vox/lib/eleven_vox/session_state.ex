@@ -1,12 +1,12 @@
 defmodule ElevenVox.SessionState do
   @moduledoc false
-  alias ElevenVox.{Client, PendingStarts, SessionUpdates}
+  alias ElevenVox.{PendingStarts, StreamChannel, SessionUpdates}
 
   @enforce_keys [:owner]
   defstruct [
     :owner,
-    :connection,
-    :private,
+    :client,
+    :channel,
     :stream,
     :transport,
     :reader,
@@ -27,13 +27,13 @@ defmodule ElevenVox.SessionState do
   end
 
   @doc "Release the resources acquired so far, including a stream whose first write failed."
-  def release(%__MODULE__{private: nil}), do: :ok
+  def release(%__MODULE__{channel: nil}), do: :ok
 
   def release(s) do
     if s.transport, do: Process.demonitor(s.transport, [:flush])
     if s.reader, do: Process.exit(elem(s.reader, 0), :shutdown)
-    Client.close(s.private)
+    StreamChannel.close(s.channel)
   after
-    if s.stream, do: Client.stop_response(s.stream)
+    if s.stream, do: StreamChannel.stop_response(s.stream)
   end
 end

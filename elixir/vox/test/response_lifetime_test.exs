@@ -4,6 +4,7 @@ defmodule ElevenVox.ResponseLifetimeTest do
   alias GRPC.Client.Adapters.Mint.StreamResponseProcess
 
   @deadline 1500
+  @first %Vox.ConverseClientMessage{msg: {:session_update, %Vox.ConversationSessionUpdate{}}}
 
   setup context do
     routes = if context[:stall], do: %{"Converse" => fn _ -> {[], :hold} end}, else: %{}
@@ -30,29 +31,81 @@ defmodule ElevenVox.ResponseLifetimeTest do
     assert_released(watch, before)
   end
 
-  test "a disconnect during header submission releases the worker before a stream is returned", %{
+  test "a header submission on a disconnected private connection fails typed without a worker",
+       %{client: client, baseline: before} do
+    owner = self()
+
+    method = fn channel, opts ->
+      transport = Process.monitor(channel.adapter_payload.conn_pid)
+      {:ok, _} = GRPC.Stub.disconnect(channel)
+      assert_receive {:DOWN, ^transport, _, _, _}, @deadline
+
+      try do
+        Vox.ConversationService.Stub.converse(channel, opts)
+      after
+        send(owner, {:started, MapSet.difference(responses(), before)})
+      end
+    end
+
+    assert {:error, %V.Error{kind: :rpc, code: 14}} =
+             V.Session.open(client, method, @first,
+               expected: :session_created,
+               timeout: @deadline
+             )
+
+    assert_receive {:started, started}
+    assert started == MapSet.new()
+  end
+
+  test "a response worker started before its transport dies is released", %{
     client: client,
     baseline: before
   } do
     owner = self()
 
     method = fn channel, opts ->
-      {:ok, _} = GRPC.Stub.disconnect(channel)
+      send(owner, {:opening, self(), channel.adapter_payload.conn_pid})
 
-      try do
-        Vox.ConversationService.Stub.converse(channel, opts)
-      after
-        send(owner, {:started, MapSet.difference(responses(), before) |> MapSet.to_list()})
+      receive do
+        :go -> Vox.ConversationService.Stub.converse(channel, opts)
       end
     end
 
-    first = %Vox.ConverseClientMessage{msg: {:session_update, %Vox.ConversationSessionUpdate{}}}
+    opening =
+      Task.async(fn ->
+        V.Session.open(client, method, @first, expected: :session_created, timeout: @deadline)
+      end)
 
-    assert {:error, %V.Error{kind: :closed}} =
-             V.Session.open(client, method, first, expected: :session_created, timeout: @deadline)
+    assert_receive {:opening, server, transport}, @deadline
+    :erlang.trace(server, true, [:procs])
+    :sys.suspend(transport)
+    send(server, :go)
+    assert_receive {:trace, ^server, :spawn, worker, _}, @deadline
+    watch = Process.monitor(worker)
 
-    assert_receive {:started, [pid]}
-    assert_released(Process.monitor(pid), before)
+    ExUnit.CaptureLog.capture_log(fn ->
+      Process.exit(transport, :kill)
+      assert {:error, %V.Error{kind: :closed}} = Task.await(opening, @deadline * 2)
+    end)
+
+    assert_released(watch, before)
+  end
+
+  test "a crashed stream transport ends the session as closed", %{
+    client: client,
+    baseline: before
+  } do
+    {:ok, call} = V.converse(client)
+    watch = watch_response(before)
+    transport = :sys.get_state(V.Call.pid(call)).channel.transport
+    events = Task.async(fn -> assert_raise V.Error, fn -> Enum.to_list(V.events(call)) end end)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Process.exit(transport, :kill)
+      assert %{kind: :closed} = Task.await(events, @deadline)
+    end)
+
+    assert_released(watch, before)
   end
 
   @tag :stall

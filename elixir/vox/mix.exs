@@ -33,7 +33,7 @@ defmodule ElevenVox.MixProject do
 
   defp deps do
     [
-      {:grpc, "~> 1.0.2"},
+      {:grpc, "~> 1.1.0"},
       {:jason, "~> 1.4"},
       {:mint, "~> 1.12 and >= 1.12.2"},
       {:plug, "~> 1.21"},

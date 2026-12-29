@@ -2,7 +2,12 @@ defmodule ElevenVox.Fake do
   @moduledoc "Small in-process HTTP/2 gRPC test server for the generated Vox messages."
   import Bitwise
 
-  @doc "Serve loopback connections and report each request to the test process."
+  @doc """
+  Serve loopback connections and report each request to the test process. A route answers
+  with frames and a status: an integer, `:done`, `:hold`, `:open`,
+  `{status, message}`, `:drop` (close the socket) or `:goaway` (send GOAWAY and hold the stream until the test
+  sends `:end_drain` to the pid reported by `{:draining, pid}`).
+  """
   def start(owner, overrides \\ %{}) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listener)
@@ -13,13 +18,31 @@ defmodule ElevenVox.Fake do
     {pid, "http://127.0.0.1:#{port}"}
   end
 
+  @doc "Answer successive calls with successive `{frames, status}` steps, repeating the last."
+  def sequence(steps) do
+    counter = :counters.new(1, [])
+
+    fn _msg ->
+      :counters.add(counter, 1, 1)
+      Enum.at(steps, min(:counters.get(counter, 1), length(steps)) - 1)
+    end
+  end
+
   defp accept(listener, owner, overrides) do
     with {:ok, socket} <- :gen_tcp.accept(listener) do
       spawn_link(fn -> accept(listener, owner, overrides) end)
 
       with {:ok, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"} <- :gen_tcp.recv(socket, 24) do
         frame(socket, {4, 0, 0}, <<>>)
-        loop(socket, %{table: HPAX.new(4096), paths: %{}, owner: owner, overrides: overrides})
+
+        loop(socket, %{
+          table: HPAX.new(4096),
+          paths: %{},
+          owner: owner,
+          overrides: overrides,
+          held: nil
+        })
+
         send(owner, {:disconnected, self()})
       end
     end
@@ -50,22 +73,44 @@ defmodule ElevenVox.Fake do
     %{state | table: table, paths: Map.put(state.paths, id, path)}
   end
 
+  defp handle(_, {0, _, id, <<>>}, %{held: id} = state), do: state
+
   defp handle(socket, {0, flags, id, data}, state) do
     path = state.paths[id]
     status = request(socket, id, {path, data}, state)
 
     cond do
-      status == :drop -> :gen_tcp.close(socket)
+      status == :drop -> :gen_tcp.shutdown(socket, :write)
       status == :hold -> :ok
+      status == :goaway -> goaway(socket, id)
+      match?({_, _}, status) -> failure(socket, id, status)
       is_integer(status) -> headers(socket, id, 5, [{"grpc-status", to_string(status)}])
       status == :done or (flags &&& 1) == 1 -> headers(socket, id, 5, [{"grpc-status", "0"}])
       true -> :ok
     end
 
-    state
+    if status == :goaway, do: %{state | held: id}, else: state
+  end
+
+  defp handle(socket, {6, flags, 0, _}, %{held: id} = state)
+       when id != nil and (flags &&& 1) == 1 do
+    send(state.owner, {:draining, self()})
+
+    receive do
+      :end_drain -> headers(socket, id, 5, [{"grpc-status", "0"}])
+    end
+
+    %{state | held: nil}
   end
 
   defp handle(_, _, state), do: state
+
+  defp goaway(socket, id) do
+    :gen_tcp.send(socket, [
+      encode_frame({7, 0, 0}, <<0::1, id::31, 0::32>>),
+      encode_frame({6, 0, 0}, <<0::64>>)
+    ])
+  end
 
   defp request(_, _, {"Synthesize", <<>>}, _), do: :hold
   defp request(_, _, {_, <<>>}, _), do: :done
@@ -84,6 +129,9 @@ defmodule ElevenVox.Fake do
     status
   end
 
+  defp failure(socket, id, {status, message}),
+    do: headers(socket, id, 5, [{"grpc-status", to_string(status)}, {"grpc-message", message}])
+
   defp headers(socket, id, flags, list) do
     {data, _} = HPAX.encode(:no_store, list, HPAX.new(4096))
     frame(socket, {1, flags, id}, IO.iodata_to_binary(data))
@@ -92,7 +140,8 @@ defmodule ElevenVox.Fake do
   defp encode({:raw, bytes}), do: bytes
   defp encode(value), do: Protobuf.encode(value)
 
-  defp frame(socket, {type, flags, id}, data) do
-    :gen_tcp.send(socket, <<byte_size(data)::24, type, flags, 0::1, id::31, data::binary>>)
-  end
+  defp frame(socket, header, data), do: :gen_tcp.send(socket, encode_frame(header, data))
+
+  defp encode_frame({type, flags, id}, data),
+    do: <<byte_size(data)::24, type, flags, 0::1, id::31, data::binary>>
 end
