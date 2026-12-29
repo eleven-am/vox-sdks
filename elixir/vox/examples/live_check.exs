@@ -2,7 +2,7 @@ defmodule LiveCheck do
   @moduledoc "Operator-only Vox acceptance, using one recording synthesized by Vox."
   alias ElevenVox, as: V
   @issuer_timeout 10_000
-  @steps [:health, :models, :synthesize, :transcribe, :stream, :converse, :rtc, :voices]
+  @steps [:health, :models, :synthesize, :mp3, :transcribe, :stream, :converse, :rtc, :voices]
   @step_timeout 60_000
   @frame_ms 20
 
@@ -97,6 +97,15 @@ defmodule LiveCheck do
     with {:ok, pcm, rate} when byte_size(pcm) > 0 <-
            V.synthesize_all(s.client, "This is a Vox SDK check.") do
       {:ok, %{pcm: pcm, rate: rate, wav: wave(pcm, rate)}}
+    end
+  end
+
+  defp step(:mp3, s) do
+    case V.synthesize_file(s.client, "Hello.", :mp3) do
+      {:ok, <<"ID3", _::binary>>} -> {:ok, %{}}
+      {:ok, <<0x7FF::11, _::bitstring>>} -> {:ok, %{}}
+      {:ok, _} -> :invalid_mp3
+      failure -> failure
     end
   end
 

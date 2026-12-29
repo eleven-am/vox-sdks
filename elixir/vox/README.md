@@ -1,6 +1,6 @@
 # ElevenVox
 
-Elixir gRPC client for Vox. Requires Elixir 1.19.5 or later in the 1.x series. CI tests the minimum Elixir and the pinned current release. Add `{:eleven_vox, "~> 0.1.0"}` once available on Hex. Use a confidential backend for remote calls. Each RPC requests a fresh raw token. The provider may return a Task, a token, `{:ok, token}` or `{:error, cause}`. Only loopback allows an omitted provider.
+Elixir gRPC client for Vox. Requires Elixir 1.19.5 or later in the 1.x series. CI tests the minimum Elixir and the pinned current release. Add `{:eleven_vox, "~> 0.2.0"}` once available on Hex. Use a confidential backend for remote calls. Each RPC requests a fresh raw token. The provider may return a Task, a token, `{:ok, token}` or `{:error, cause}`. Only loopback allows an omitted provider.
 
 ```elixir
 alias ElevenVox, as: V
@@ -31,7 +31,9 @@ Unary calls reuse the client's shared channel, which grpc redials after a drop. 
 
 The SDK requires grpc's default connection settings. `V.connect/2` raises `ArgumentError` when `config :grpc, pool_enabled: true`, because the pool replaces the per-stream connection the SDK watches.
 
-Stream events are ordered and single-reader. All three stream enumerables raise `ElevenVox.Error` on failure. Synthesis yields PCM16 chunks with the sample rate. The collecting helper `synthesize_all/3` returns an error tuple on failure. Each streaming call or synthesis enumeration obtains a fresh token and uses a separate connection. This isolates cancellation from other calls. Closing the parent client ends all its streams. A stalled reader ends the call at 4,096 buffered events.
+Use `V.synthesize_file(client, "Hello", :mp3)` for a complete file or `V.synthesize_encoded(client, "Hello", :opus)` for Ogg Opus chunks. Both accept either format and the same options as PCM. Each chunk has data, sample_rate and is_final. A missing or wrong format echo raises a protocol error during enumeration. A final chunk requires successful trailers. The collector returns an error tuple on failure.
+
+Stream events are ordered and single-reader. All stream enumerables raise `ElevenVox.Error` on failure. Synthesis yields PCM16 chunks with the sample rate. The collecting helper `synthesize_all/3` returns an error tuple on failure. Each streaming call or synthesis enumeration obtains a fresh token and uses a separate connection. This isolates cancellation from other calls. Closing the parent client ends all its streams. A stalled reader ends the call at 4,096 buffered events.
 
 Keep the process that opened a stream alive for the entire call. Its exit cancels the RPC. A normal command waiting more than five seconds for a write returns a command timeout and cancels the call. Opening has a separate timeout. Configure acknowledgements and response-start outcomes have separate waits.
 

@@ -47,7 +47,7 @@ defmodule LocalRun do
   @doc "Require the issuer bearer on every exercised gRPC method."
   def verify_bearers do
     for method <-
-          ~w(Health List Synthesize Transcribe StreamTranscribe Converse CreateSession Control ListVoices CreateVoice DeleteVoice) do
+          ~w(Health List Synthesize Synthesize Transcribe StreamTranscribe Converse CreateSession Control ListVoices CreateVoice DeleteVoice) do
       receive do
         {:headers, ^method, "Bearer fixture"} -> :ok
         {:headers, ^method, _} -> raise "invalid bearer on #{method}"
@@ -87,9 +87,20 @@ IO.puts("Operator check with loopback fixtures")
 {_, origin} =
   ElevenVox.Fake.start(self(), %{
     "Transcribe" => fn _ -> {[%Vox.TranscribeResponse{text: "check"}], :done} end,
-    "Synthesize" => fn _ ->
-      {[%Vox.AudioChunk{audio: <<0.5::float-little-32>>, sample_rate: 16000, is_final: true}],
-       :done}
+    "Synthesize" => fn
+      %{format: :SPEECH_FORMAT_MP3} ->
+        {[
+           %Vox.AudioChunk{
+             audio: "ID3",
+             sample_rate: 24_000,
+             is_final: true,
+             format: :SPEECH_FORMAT_MP3
+           }
+         ], :done}
+
+      _ ->
+        {[%Vox.AudioChunk{audio: <<0.5::float-little-32>>, sample_rate: 16000, is_final: true}],
+         :done}
     end,
     "Converse" => &LocalRun.converse/1,
     "CreateVoice" => fn _ ->

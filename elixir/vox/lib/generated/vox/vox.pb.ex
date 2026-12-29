@@ -1,11 +1,25 @@
 # Generated from proto/vox.proto. Do not edit.
-# vox.proto SHA-256 d788b39151c8c82ee8cacfc4351685134975c96ec06d4958433d76d0c8a59623
+# vox.proto SHA-256 979fbaa0bc61900720be8f8e18ae3e1eb904aa1e02090533fd25a8fd20ba8bf6
+defmodule Vox.SpeechFormat do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "vox.SpeechFormat",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:SPEECH_FORMAT_PCM, 0)
+  field(:SPEECH_FORMAT_MP3, 1)
+  field(:SPEECH_FORMAT_OPUS, 2)
+end
+
 defmodule Vox.HealthRequest do
   @moduledoc false
 
   use Protobuf,
     full_name: "vox.HealthRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 end
 
@@ -14,7 +28,7 @@ defmodule Vox.HealthResponse do
 
   use Protobuf,
     full_name: "vox.HealthResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:status, 1, type: :string)
@@ -26,7 +40,7 @@ defmodule Vox.ListLoadedRequest do
 
   use Protobuf,
     full_name: "vox.ListLoadedRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 end
 
@@ -35,7 +49,7 @@ defmodule Vox.ListLoadedResponse do
 
   use Protobuf,
     full_name: "vox.ListLoadedResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:models, 1, repeated: true, type: Vox.LoadedModel)
@@ -44,7 +58,7 @@ end
 defmodule Vox.LoadedModel do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.LoadedModel", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.LoadedModel", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:name, 1, type: :string)
   field(:tag, 2, type: :string)
@@ -59,7 +73,7 @@ end
 defmodule Vox.PullRequest do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.PullRequest", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.PullRequest", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:name, 1, type: :string)
   field(:variant, 2, type: :string)
@@ -70,7 +84,7 @@ defmodule Vox.PullProgress do
 
   use Protobuf,
     full_name: "vox.PullProgress",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:status, 1, type: :string)
@@ -84,7 +98,7 @@ defmodule Vox.ListModelsRequest do
 
   use Protobuf,
     full_name: "vox.ListModelsRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 end
 
@@ -93,7 +107,7 @@ defmodule Vox.ListModelsResponse do
 
   use Protobuf,
     full_name: "vox.ListModelsResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:models, 1, repeated: true, type: Vox.ModelInfo)
@@ -102,7 +116,7 @@ end
 defmodule Vox.ModelInfo do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.ModelInfo", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.ModelInfo", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:name, 1, type: :string)
   field(:type, 2, type: :string)
@@ -115,7 +129,7 @@ end
 defmodule Vox.ShowRequest do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.ShowRequest", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.ShowRequest", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:name, 1, type: :string)
 end
@@ -126,7 +140,7 @@ defmodule Vox.ShowResponse.ConfigEntry do
   use Protobuf,
     full_name: "vox.ShowResponse.ConfigEntry",
     map: true,
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:key, 1, type: :string)
@@ -138,7 +152,7 @@ defmodule Vox.ShowResponse do
 
   use Protobuf,
     full_name: "vox.ShowResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:name, 1, type: :string)
@@ -149,7 +163,7 @@ end
 defmodule Vox.LayerInfo do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.LayerInfo", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.LayerInfo", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:media_type, 1, type: :string, json_name: "mediaType")
   field(:digest, 2, type: :string)
@@ -162,7 +176,7 @@ defmodule Vox.DeleteRequest do
 
   use Protobuf,
     full_name: "vox.DeleteRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:name, 1, type: :string)
@@ -173,7 +187,7 @@ defmodule Vox.DeleteResponse do
 
   use Protobuf,
     full_name: "vox.DeleteResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:status, 1, type: :string)
@@ -184,7 +198,7 @@ defmodule Vox.TranscribeRequest do
 
   use Protobuf,
     full_name: "vox.TranscribeRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:audio, 1, type: :bytes)
@@ -201,7 +215,7 @@ defmodule Vox.TranscribeResponse do
 
   use Protobuf,
     full_name: "vox.TranscribeResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:model, 1, type: :string)
@@ -218,7 +232,7 @@ end
 defmodule Vox.Entity do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.Entity", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.Entity", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:type, 1, type: :string)
   field(:text, 2, type: :string)
@@ -231,7 +245,7 @@ defmodule Vox.AnnotateRequest do
 
   use Protobuf,
     full_name: "vox.AnnotateRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:text, 1, type: :string)
@@ -243,7 +257,7 @@ defmodule Vox.AnnotateResponse do
 
   use Protobuf,
     full_name: "vox.AnnotateResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:entities, 1, repeated: true, type: Vox.Entity)
@@ -255,7 +269,7 @@ defmodule Vox.TranscriptSegment do
 
   use Protobuf,
     full_name: "vox.TranscriptSegment",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:text, 1, type: :string)
@@ -269,7 +283,7 @@ defmodule Vox.WordTimestamp do
 
   use Protobuf,
     full_name: "vox.WordTimestamp",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:word, 1, type: :string)
@@ -283,7 +297,7 @@ defmodule Vox.SynthesizeRequest do
 
   use Protobuf,
     full_name: "vox.SynthesizeRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:model, 1, type: :string)
@@ -292,22 +306,24 @@ defmodule Vox.SynthesizeRequest do
   field(:speed, 4, type: :float)
   field(:language, 5, type: :string)
   field(:params, 7, type: Google.Protobuf.Struct)
+  field(:format, 8, type: Vox.SpeechFormat, enum: true)
 end
 
 defmodule Vox.AudioChunk do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.AudioChunk", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.AudioChunk", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:audio, 1, type: :bytes)
   field(:sample_rate, 2, type: :int32, json_name: "sampleRate")
   field(:is_final, 3, type: :bool, json_name: "isFinal")
+  field(:format, 4, type: Vox.SpeechFormat, enum: true)
 end
 
 defmodule Vox.StreamInput do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.StreamInput", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.StreamInput", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   oneof(:msg, 0)
 
@@ -321,7 +337,7 @@ end
 defmodule Vox.EndOfStream do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.EndOfStream", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.EndOfStream", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 end
 
 defmodule Vox.StreamConfig do
@@ -329,7 +345,7 @@ defmodule Vox.StreamConfig do
 
   use Protobuf,
     full_name: "vox.StreamConfig",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:language, 1, type: :string)
@@ -346,7 +362,7 @@ end
 defmodule Vox.AudioFrame do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.AudioFrame", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.AudioFrame", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:pcm16, 1, type: :bytes)
   field(:sample_rate, 2, type: :uint32, json_name: "sampleRate")
@@ -355,7 +371,7 @@ end
 defmodule Vox.OpusFrame do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.OpusFrame", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.OpusFrame", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:data, 1, type: :bytes)
   field(:sample_rate, 2, type: :uint32, json_name: "sampleRate")
@@ -367,7 +383,7 @@ defmodule Vox.EncodedAudioFrame do
 
   use Protobuf,
     full_name: "vox.EncodedAudioFrame",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:data, 1, type: :bytes)
@@ -379,7 +395,7 @@ defmodule Vox.StreamOutput do
 
   use Protobuf,
     full_name: "vox.StreamOutput",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   oneof(:msg, 0)
@@ -394,7 +410,7 @@ end
 defmodule Vox.StreamReady do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.StreamReady", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.StreamReady", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 end
 
 defmodule Vox.StreamSpeechStarted do
@@ -402,7 +418,7 @@ defmodule Vox.StreamSpeechStarted do
 
   use Protobuf,
     full_name: "vox.StreamSpeechStarted",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:timestamp_ms, 1, type: :uint32, json_name: "timestampMs")
@@ -413,7 +429,7 @@ defmodule Vox.StreamSpeechStopped do
 
   use Protobuf,
     full_name: "vox.StreamSpeechStopped",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:timestamp_ms, 1, type: :uint32, json_name: "timestampMs")
@@ -424,7 +440,7 @@ defmodule Vox.StreamTranscriptResult do
 
   use Protobuf,
     full_name: "vox.StreamTranscriptResult",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:text, 1, type: :string)
@@ -447,7 +463,7 @@ defmodule Vox.StreamErrorMessage do
 
   use Protobuf,
     full_name: "vox.StreamErrorMessage",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:message, 1, type: :string)
@@ -458,7 +474,7 @@ defmodule Vox.ListVoicesRequest do
 
   use Protobuf,
     full_name: "vox.ListVoicesRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:model, 1, type: :string)
@@ -469,7 +485,7 @@ defmodule Vox.ListVoicesResponse do
 
   use Protobuf,
     full_name: "vox.ListVoicesResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:voices, 1, repeated: true, type: Vox.VoiceInfo)
@@ -480,7 +496,7 @@ defmodule Vox.CreateVoiceRequest do
 
   use Protobuf,
     full_name: "vox.CreateVoiceRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:name, 1, type: :string)
@@ -496,7 +512,7 @@ defmodule Vox.CreateVoiceResponse do
 
   use Protobuf,
     full_name: "vox.CreateVoiceResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:voice, 1, type: Vox.VoiceInfo)
@@ -508,7 +524,7 @@ defmodule Vox.DeleteVoiceRequest do
 
   use Protobuf,
     full_name: "vox.DeleteVoiceRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:id, 1, type: :string)
@@ -519,7 +535,7 @@ defmodule Vox.DeleteVoiceResponse do
 
   use Protobuf,
     full_name: "vox.DeleteVoiceResponse",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:id, 1, type: :string)
@@ -529,7 +545,7 @@ end
 defmodule Vox.VoiceInfo do
   @moduledoc false
 
-  use Protobuf, full_name: "vox.VoiceInfo", protoc_gen_elixir_version: "0.17.0", syntax: :proto3
+  use Protobuf, full_name: "vox.VoiceInfo", protoc_gen_elixir_version: "0.17.1", syntax: :proto3
 
   field(:id, 1, type: :string)
   field(:name, 2, type: :string)
@@ -545,7 +561,7 @@ defmodule Vox.RtcCreateSessionRequest do
 
   use Protobuf,
     full_name: "vox.RtcCreateSessionRequest",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:browser_events, 1, proto3_optional: true, type: :bool, json_name: "browserEvents")
@@ -556,7 +572,7 @@ defmodule Vox.RtcIceServer do
 
   use Protobuf,
     full_name: "vox.RtcIceServer",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:urls, 1, repeated: true, type: :string)
@@ -569,7 +585,7 @@ defmodule Vox.RtcSessionBootstrap do
 
   use Protobuf,
     full_name: "vox.RtcSessionBootstrap",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:session_id, 1, type: :string, json_name: "sessionId")
@@ -583,7 +599,7 @@ defmodule Vox.RtcSessionDescription do
 
   use Protobuf,
     full_name: "vox.RtcSessionDescription",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:type, 1, type: :string)
@@ -595,7 +611,7 @@ defmodule Vox.RtcControlAnswer do
 
   use Protobuf,
     full_name: "vox.RtcControlAnswer",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:session_id, 1, type: :string, json_name: "sessionId")
@@ -608,7 +624,7 @@ defmodule Vox.RtcIceCandidate do
 
   use Protobuf,
     full_name: "vox.RtcIceCandidate",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:candidate, 1, type: :string)
@@ -629,7 +645,7 @@ defmodule Vox.RtcIceCandidatesComplete do
 
   use Protobuf,
     full_name: "vox.RtcIceCandidatesComplete",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:generation, 1, proto3_optional: true, type: :uint64)
@@ -640,7 +656,7 @@ defmodule Vox.RtcControlOffer do
 
   use Protobuf,
     full_name: "vox.RtcControlOffer",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:offer, 1, type: Vox.RtcSessionDescription)
@@ -653,7 +669,7 @@ defmodule Vox.RtcControlClose do
 
   use Protobuf,
     full_name: "vox.RtcControlClose",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:reason, 1, type: :string)
@@ -664,7 +680,7 @@ defmodule Vox.RtcControlClosed do
 
   use Protobuf,
     full_name: "vox.RtcControlClosed",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:session_id, 1, type: :string, json_name: "sessionId")
@@ -676,7 +692,7 @@ defmodule Vox.RtcSignalingError do
 
   use Protobuf,
     full_name: "vox.RtcSignalingError",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:message, 1, type: :string)
@@ -691,7 +707,7 @@ defmodule Vox.RtcWireEvent do
 
   use Protobuf,
     full_name: "vox.RtcWireEvent",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:type, 1, type: :string)
@@ -703,7 +719,7 @@ defmodule Vox.ConverseClientMessage do
 
   use Protobuf,
     full_name: "vox.ConverseClientMessage",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   oneof(:msg, 0)
@@ -752,7 +768,7 @@ defmodule Vox.RtcControlClientMessage do
 
   use Protobuf,
     full_name: "vox.RtcControlClientMessage",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   oneof(:msg, 0)
@@ -814,7 +830,7 @@ defmodule Vox.RtcControlServerMessage do
 
   use Protobuf,
     full_name: "vox.RtcControlServerMessage",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   oneof(:msg, 0)
@@ -841,7 +857,7 @@ defmodule Vox.RtcControlAttach do
 
   use Protobuf,
     full_name: "vox.RtcControlAttach",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:session_id, 1, type: :string, json_name: "sessionId")
@@ -852,7 +868,7 @@ defmodule Vox.ConverseServerMessage do
 
   use Protobuf,
     full_name: "vox.ConverseServerMessage",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   oneof(:msg, 0)
@@ -969,7 +985,7 @@ defmodule Vox.RtcSessionAttached do
 
   use Protobuf,
     full_name: "vox.RtcSessionAttached",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:session_id, 1, type: :string, json_name: "sessionId")
@@ -981,7 +997,7 @@ defmodule Vox.RtcClientEvent do
 
   use Protobuf,
     full_name: "vox.RtcClientEvent",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:event, 1, type: :string)
@@ -993,7 +1009,7 @@ defmodule Vox.ConversationResponseCommitted do
 
   use Protobuf,
     full_name: "vox.ConversationResponseCommitted",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1005,7 +1021,7 @@ defmodule Vox.ConversationTurnPolicy do
 
   use Protobuf,
     full_name: "vox.ConversationTurnPolicy",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:allow_interrupt_while_speaking, 1,
@@ -1100,7 +1116,7 @@ defmodule Vox.ConversationSessionUpdate do
 
   use Protobuf,
     full_name: "vox.ConversationSessionUpdate",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:stt_model, 1, type: :string, json_name: "sttModel")
@@ -1122,7 +1138,7 @@ defmodule Vox.ConversationAudioAppend do
 
   use Protobuf,
     full_name: "vox.ConversationAudioAppend",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:pcm16, 1, type: :bytes)
@@ -1134,7 +1150,7 @@ defmodule Vox.ConversationResponseOutput do
 
   use Protobuf,
     full_name: "vox.ConversationResponseOutput",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:model, 1, proto3_optional: true, type: :string)
@@ -1149,7 +1165,7 @@ defmodule Vox.ConversationResponseStart do
 
   use Protobuf,
     full_name: "vox.ConversationResponseStart",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:allow_interruptions, 1,
@@ -1168,7 +1184,7 @@ defmodule Vox.ConversationResponseDelta do
 
   use Protobuf,
     full_name: "vox.ConversationResponseDelta",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:delta, 1, type: :string)
@@ -1187,7 +1203,7 @@ defmodule Vox.ConversationResponseCommit do
 
   use Protobuf,
     full_name: "vox.ConversationResponseCommit",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:generation_id, 1, type: :string, json_name: "generationId")
@@ -1198,7 +1214,7 @@ defmodule Vox.ConversationResponseCancel do
 
   use Protobuf,
     full_name: "vox.ConversationResponseCancel",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:generation_id, 1, type: :string, json_name: "generationId")
@@ -1209,7 +1225,7 @@ defmodule Vox.ConversationResponseReplaceText do
 
   use Protobuf,
     full_name: "vox.ConversationResponseReplaceText",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:text, 1, type: :string)
@@ -1226,7 +1242,7 @@ defmodule Vox.ConversationSessionCreated do
 
   use Protobuf,
     full_name: "vox.ConversationSessionCreated",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:turn_profile, 1, type: :string, json_name: "turnProfile")
@@ -1246,7 +1262,7 @@ defmodule Vox.ConversationSpeechStarted do
 
   use Protobuf,
     full_name: "vox.ConversationSpeechStarted",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:timestamp_ms, 1, type: :uint32, json_name: "timestampMs")
@@ -1257,7 +1273,7 @@ defmodule Vox.ConversationSpeechStopped do
 
   use Protobuf,
     full_name: "vox.ConversationSpeechStopped",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:timestamp_ms, 1, type: :uint32, json_name: "timestampMs")
@@ -1268,7 +1284,7 @@ defmodule Vox.ConversationTranscriptDelta do
 
   use Protobuf,
     full_name: "vox.ConversationTranscriptDelta",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:delta, 1, type: :string)
@@ -1281,7 +1297,7 @@ defmodule Vox.ConversationTurnPreview do
 
   use Protobuf,
     full_name: "vox.ConversationTurnPreview",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:preview_id, 1, type: :uint64, json_name: "previewId")
@@ -1295,7 +1311,7 @@ defmodule Vox.ConversationTurnPreviewRevoked do
 
   use Protobuf,
     full_name: "vox.ConversationTurnPreviewRevoked",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:preview_id, 1, type: :uint64, json_name: "previewId")
@@ -1306,7 +1322,7 @@ defmodule Vox.ConversationTranscriptDone do
 
   use Protobuf,
     full_name: "vox.ConversationTranscriptDone",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:transcript, 1, type: :string)
@@ -1326,7 +1342,7 @@ defmodule Vox.ConversationResponseCreated do
 
   use Protobuf,
     full_name: "vox.ConversationResponseCreated",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1340,7 +1356,7 @@ defmodule Vox.ConversationAudioDelta do
 
   use Protobuf,
     full_name: "vox.ConversationAudioDelta",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:audio, 1, type: :bytes)
@@ -1354,7 +1370,7 @@ defmodule Vox.ConversationAudioClear do
 
   use Protobuf,
     full_name: "vox.ConversationAudioClear",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1368,7 +1384,7 @@ defmodule Vox.ConversationAudioSuspend do
 
   use Protobuf,
     full_name: "vox.ConversationAudioSuspend",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1381,7 +1397,7 @@ defmodule Vox.ConversationAudioResume do
 
   use Protobuf,
     full_name: "vox.ConversationAudioResume",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1394,7 +1410,7 @@ defmodule Vox.ConversationInterruptionDetected do
 
   use Protobuf,
     full_name: "vox.ConversationInterruptionDetected",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1408,7 +1424,7 @@ defmodule Vox.ConversationInterruptionFalsePositive do
 
   use Protobuf,
     full_name: "vox.ConversationInterruptionFalsePositive",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1423,7 +1439,7 @@ defmodule Vox.ConversationTurnEouPredicted do
 
   use Protobuf,
     full_name: "vox.ConversationTurnEouPredicted",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:probability, 1, type: :float)
@@ -1441,7 +1457,7 @@ defmodule Vox.ConversationResponseDone do
 
   use Protobuf,
     full_name: "vox.ConversationResponseDone",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1453,7 +1469,7 @@ defmodule Vox.ConversationResponseCancelled do
 
   use Protobuf,
     full_name: "vox.ConversationResponseCancelled",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1467,7 +1483,7 @@ defmodule Vox.ConversationResponseSpokenText do
 
   use Protobuf,
     full_name: "vox.ConversationResponseSpokenText",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:response_id, 1, type: :string, json_name: "responseId")
@@ -1482,7 +1498,7 @@ defmodule Vox.ConversationStateChanged do
 
   use Protobuf,
     full_name: "vox.ConversationStateChanged",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:state, 1, type: :string)
@@ -1494,7 +1510,7 @@ defmodule Vox.ConversationError do
 
   use Protobuf,
     full_name: "vox.ConversationError",
-    protoc_gen_elixir_version: "0.17.0",
+    protoc_gen_elixir_version: "0.17.1",
     syntax: :proto3
 
   field(:message, 1, type: :string)
@@ -1506,7 +1522,7 @@ end
 defmodule Vox.HealthService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.HealthService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.HealthService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:Health, Vox.HealthRequest, Vox.HealthResponse)
 
@@ -1522,7 +1538,7 @@ end
 defmodule Vox.ModelService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.ModelService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.ModelService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:Pull, Vox.PullRequest, stream(Vox.PullProgress))
 
@@ -1542,7 +1558,7 @@ end
 defmodule Vox.TranscriptionService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.TranscriptionService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.TranscriptionService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:Transcribe, Vox.TranscribeRequest, Vox.TranscribeResponse)
 
@@ -1558,7 +1574,7 @@ end
 defmodule Vox.SynthesisService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.SynthesisService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.SynthesisService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:Synthesize, Vox.SynthesizeRequest, stream(Vox.AudioChunk))
 
@@ -1578,7 +1594,7 @@ end
 defmodule Vox.StreamingService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.StreamingService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.StreamingService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:StreamTranscribe, stream(Vox.StreamInput), stream(Vox.StreamOutput))
 end
@@ -1592,7 +1608,7 @@ end
 defmodule Vox.ConversationService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.ConversationService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.ConversationService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:Converse, stream(Vox.ConverseClientMessage), stream(Vox.ConverseServerMessage))
 end
@@ -1606,7 +1622,7 @@ end
 defmodule Vox.RtcService.Service do
   @moduledoc false
 
-  use GRPC.Service, name: "vox.RtcService", protoc_gen_elixir_version: "0.17.0"
+  use GRPC.Service, name: "vox.RtcService", protoc_gen_elixir_version: "0.17.1"
 
   rpc(:CreateSession, Vox.RtcCreateSessionRequest, Vox.RtcSessionBootstrap)
 
