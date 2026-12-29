@@ -13,7 +13,14 @@ import urllib.parse
 import uuid
 import wave
 from eleven_vox import TokenUnavailable, Rejected, Rpc, CommandRejected, Timeout
-from eleven_vox import Client, SessionConfig, StreamConfig, TranscriptDone, Final
+from eleven_vox import (
+    EncodedFormat,
+    Client,
+    SessionConfig,
+    StreamConfig,
+    TranscriptDone,
+    Final,
+)
 from eleven_vox.vox_pb2 import ConversationResponseDone
 
 ORIGIN = "https://vox.horus.maix.ovh"
@@ -102,6 +109,17 @@ class Checks:
             raise EOFError
         self.wav = wav(self.pcm, self.rate)
 
+    async def mp3(self):
+        """Check the format echo and an MP3 header."""
+        data = await self.client.synthesize_file("Hello.", EncodedFormat.MP3)
+        if not (
+            data.startswith(b"ID3")
+            or len(data) >= 2
+            and data[0] == 255
+            and data[1] & 224 == 224
+        ):
+            raise EOFError
+
     async def transcribe(self):
         """Exercise the transcribe step against Vox."""
         result = await self.client.transcribe(self.wav, format_hint="wav")
@@ -182,6 +200,7 @@ async def main():
             c.health,
             c.models,
             c.synthesize,
+            c.mp3,
             c.transcribe,
             c.stream,
             c.converse,

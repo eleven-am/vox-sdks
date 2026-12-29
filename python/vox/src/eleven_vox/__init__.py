@@ -2,7 +2,7 @@
 
 from .gateway import Gateway, SessionRefusal
 
-from .client import Client, AudioChunk, Audio
+from .client import Client, AudioChunk, Audio, EncodedChunk, EncodedFormat
 from .transport import TokenSource
 from .speech_context import Span, SpeechContext
 from .errors import (
@@ -53,6 +53,8 @@ __all__ = [
     "SessionRefusal",
     "Client",
     "AudioChunk",
+    "EncodedChunk",
+    "EncodedFormat",
     "VoxError",
     "InvalidToken",
     "TokenUnavailable",

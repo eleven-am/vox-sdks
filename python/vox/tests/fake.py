@@ -44,6 +44,27 @@ class Server(
 
     async def Synthesize(self, r, c):
         self.auth(c)
+        if r.format:
+            self.inputs.append(r)
+            yield p.AudioChunk(
+                audio=b"\xff\x00",
+                sample_rate=24000,
+                format=0 if r.input == "old" else r.format,
+            )
+            if r.input == "missing":
+                return
+            last = p.AudioChunk(
+                audio=b"B",
+                sample_rate=24000,
+                format=99 if r.input == "wrong" else r.format,
+                is_final=True,
+            )
+            yield last
+            if r.input == "extra":
+                yield last
+            if r.input == "late":
+                await c.abort(grpc.StatusCode.UNAVAILABLE, "interrupted")
+            return
         if r.input == "stall":
             yield p.AudioChunk(audio=bytes(4), sample_rate=16000)
             await asyncio.Event().wait()
