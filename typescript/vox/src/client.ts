@@ -16,7 +16,12 @@ import {
   type RtcBootstrap,
 } from "./rtc/bootstrap.js";
 import { attachRtc, type RtcCall } from "./rtc/call.js";
-import { synthesize, synthesizeAll, synthesizeEncoded } from "./speech/synthesize.js";
+import {
+  synthesize,
+  synthesizeAll,
+  synthesizeEncoded,
+  synthesizeFile,
+} from "./speech/synthesize.js";
 import type {
   AudioChunk,
   EncodedChunk,
@@ -110,6 +115,7 @@ export class Client {
    * @param format - The requested encoding.
    * @param options - As for PCM synthesis.
    * @returns A stream that marks the final chunk after successful trailers.
+   * @throws {TypeError} For an unsupported format.
    * @throws {VoxError} On RPC failure or a malformed reply.
    */
   synthesizeEncoded(
@@ -127,16 +133,15 @@ export class Client {
    * @param format - The requested encoding.
    * @param options - As for PCM synthesis.
    * @returns The encoded bytes in order.
+   * @throws {TypeError} For an unsupported format.
    * @throws {VoxError} On failure, including a late RPC error.
    */
-  async synthesizeFile(
+  synthesizeFile(
     text: string,
     format: EncodedFormat,
     options?: SynthesizeOptions,
   ): Promise<Uint8Array> {
-    const parts: Uint8Array[] = [];
-    for await (const chunk of this.synthesizeEncoded(text, format, options)) parts.push(chunk.data);
-    return Buffer.concat(parts);
+    return synthesizeFile(this.#transport, text, format, options);
   }
 
   /**

@@ -59,14 +59,18 @@ export interface DeletedVoice {
 }
 
 /** Compressed audio formats supported by Synthesize. */
-export enum EncodedFormat {
-  MP3 = "SPEECH_FORMAT_MP3",
-  OPUS = "SPEECH_FORMAT_OPUS",
-}
+export const EncodedFormat = {
+  MP3: "SPEECH_FORMAT_MP3",
+  OPUS: "SPEECH_FORMAT_OPUS",
+} as const;
+
+/** Wire encoding requested for compressed speech. */
+export type EncodedFormat = (typeof EncodedFormat)[keyof typeof EncodedFormat];
 
 /** Part of a single encoded file. Frames may span multiple chunks. */
 export interface EncodedChunk {
-  readonly ["data"]: Uint8Array;
+  // eslint-disable-next-line id-denylist -- proto field name
+  readonly data: Uint8Array;
   readonly sampleRate: number;
   readonly isFinal: boolean;
 }

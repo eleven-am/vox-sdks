@@ -3,10 +3,15 @@ import { jsonToStruct } from "../json.js";
 import { methods } from "../rpc.js";
 import type { Transport } from "../transport.js";
 import { float32ToPcm16 } from "./pcm.js";
-import type { AudioChunk, SynthesizedAudio, SynthesizeOptions } from "./types.js";
+import {
+  EncodedFormat,
+  type EncodedChunk,
+  type AudioChunk,
+  type SynthesizedAudio,
+  type SynthesizeOptions,
+} from "./types.js";
 import { optionalField } from "../wire/fields.js";
 
-import { EncodedFormat, type EncodedChunk } from "./types.js";
 function speechRequest(text: string, options: SynthesizeOptions) {
   return {
     model: options.model ?? "",
@@ -94,13 +99,14 @@ export async function* synthesizeEncoded(
   options: SynthesizeOptions = {},
 ): AsyncGenerator<EncodedChunk, void> {
   if (!Object.values(EncodedFormat).includes(format)) throw new TypeError("expected MP3 or OPUS");
-  const request = { ...speechRequest(text, options), format: format.toString() };
+  const request = { ...speechRequest(text, options), format };
   let last: EncodedChunk | undefined;
   for await (const chunk of transport.serverStream(methods.synthesize, request)) {
     if (last) throw protocolError("audio after final chunk");
     if (chunk.format !== request.format) throw protocolError("unexpected speech format");
     const encoded = {
-      ["data"]: chunk.audio,
+      // eslint-disable-next-line id-denylist -- proto field name
+      data: chunk.audio,
       sampleRate: chunk.sample_rate,
       isFinal: chunk.is_final,
     };
@@ -109,4 +115,27 @@ export async function* synthesizeEncoded(
   }
   if (!last) throw protocolError("missing final audio chunk");
   yield last;
+}
+
+/**
+ * Collect a complete encoded file after successful trailers.
+ *
+ * @param transport - The Vox channel.
+ * @param text - Text to speak.
+ * @param format - The requested encoding.
+ * @param options - Speech settings.
+ * @returns The encoded bytes in order.
+ * @throws {TypeError} For an unsupported format.
+ * @throws {VoxError} On an invalid stream or RPC failure.
+ */
+export async function synthesizeFile(
+  transport: Transport,
+  text: string,
+  format: EncodedFormat,
+  options: SynthesizeOptions = {},
+): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  for await (const chunk of synthesizeEncoded(transport, text, format, options))
+    parts.push(chunk.data);
+  return Buffer.concat(parts);
 }

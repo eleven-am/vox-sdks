@@ -73,7 +73,7 @@ export interface WireSynthesizeRequest {
 
 /** Decoded `AudioChunk`. */
 export interface WireAudioChunk {
-  format: string;
+  format: string | number;
   audio: Uint8Array;
   sample_rate: number;
   is_final: boolean;
