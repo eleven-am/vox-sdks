@@ -14,6 +14,9 @@ defmodule ElevenVox.EncodedTest do
     last = %{first | is_final: true, audio: <<2>>}
 
     case text do
+      "unknown" -> {[%{first | format: 7}, last], :done}
+      "drop" -> {[first, last], :drop}
+      "held" -> {[first], :hold}
       "empty" -> {[], :done}
       "old" -> {[%{first | format: :SPEECH_FORMAT_PCM}], :done}
       "wrong" -> {[first, %{last | format: :SPEECH_FORMAT_OPUS}], :done}
@@ -26,7 +29,11 @@ defmodule ElevenVox.EncodedTest do
 
   test "MP3 and Ogg Opus bytes pass through unchanged", %{client: c} do
     for {format, wire} <- [mp3: :SPEECH_FORMAT_MP3, opus: :SPEECH_FORMAT_OPUS] do
-      assert {:ok, <<255, 0, 2>>} = V.synthesize_file(c, "hi", format, voice: "v")
+      got = V.synthesize_file(c, "hi", format, voice: "v")
+
+      assert got == {:ok, <<255, 0, 2>>},
+             "input #{format}, got #{inspect(got)}, want bytes 255,0,2"
+
       assert_receive {:request, "Synthesize", %{format: ^wire, voice: "v"}}
     end
   end
@@ -45,9 +52,30 @@ defmodule ElevenVox.EncodedTest do
   end
 
   test "mismatched format and malformed endings fail the file", %{client: c} do
-    for input <- ~w(empty old wrong missing extra) do
-      assert {:error, %V.Error{kind: :protocol}} = V.synthesize_file(c, input, :mp3)
+    for input <- ~w(unknown empty old wrong missing extra) do
+      got = V.synthesize_file(c, input, :mp3)
+
+      assert match?({:error, %V.Error{kind: :protocol}}, got),
+             "input #{input}, got #{inspect(got)}, want protocol"
     end
+  end
+
+  test "a transport drop discards the file", %{client: c} do
+    assert {:error, %V.Error{kind: :rpc, code: code}} = V.synthesize_file(c, "drop", :mp3)
+    assert code == GRPC.Status.unavailable()
+  end
+
+  test "closing the client ends a held synthesis", %{client: c} do
+    task = Task.async(fn -> V.synthesize_file(c, "held", :opus) end)
+    assert_receive {:request, "Synthesize", %{input: "held"}}, 1000
+    :ok = V.close(c)
+    assert {:error, %V.Error{kind: :closed}} = Task.await(task, 1000)
+  end
+
+  test "ending enumeration early leaves the client usable", %{client: c} do
+    assert {:ok, stream} = V.synthesize_encoded(c, "held", :opus)
+    assert [%{is_final: false}] = Enum.take(stream, 1)
+    assert {:ok, <<255, 0, 2>>} = V.synthesize_file(c, "hi", :mp3)
   end
 
   test "late status prevents a final chunk or file", %{client: c} do

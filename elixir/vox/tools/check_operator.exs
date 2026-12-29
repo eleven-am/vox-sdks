@@ -44,7 +44,7 @@ defmodule LocalRun do
     end
   end
 
-  @doc "Require the issuer bearer on every exercised gRPC method."
+  @doc "Require a bearer on each RPC, including separate PCM and MP3 Synthesize calls."
   def verify_bearers do
     for method <-
           ~w(Health List Synthesize Synthesize Transcribe StreamTranscribe Converse CreateSession Control ListVoices CreateVoice DeleteVoice) do

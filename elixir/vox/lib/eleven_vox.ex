@@ -140,6 +140,7 @@ defmodule ElevenVox do
 
   @doc """
   Stream :data, :sample_rate and :is_final with the options of synthesize/3.
+  Unsupported formats (anything except :mp3 or :opus) and bad options raise ArgumentError.
   Enumeration raises ElevenVox.Error on failure. Only a successful stream yields a final chunk.
   """
   @spec synthesize_encoded(client(), String.t(), encoded_format(), keyword()) ::
@@ -148,7 +149,11 @@ defmodule ElevenVox do
     {:ok, Stream.map(encoded(client, text, format, opts), &unwrap/1)}
   end
 
-  @doc "Collect a complete MP3 or Ogg Opus file, discarding partial audio on error."
+  @doc """
+  Collect a complete MP3 or Ogg Opus file, discarding partial audio on error.
+  Returns {:error, %ElevenVox.Error{}} with :protocol for an invalid stream or :rpc
+  for a server failure. Unsupported formats and bad options raise ArgumentError.
+  """
   @spec synthesize_file(client(), String.t(), encoded_format(), keyword()) :: result(binary())
   def synthesize_file(client, text, format, opts \\ []) do
     Encoded.collect(encoded(client, text, format, opts))

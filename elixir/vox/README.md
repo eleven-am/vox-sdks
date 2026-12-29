@@ -31,7 +31,7 @@ Unary calls reuse the client's shared channel, which grpc redials after a drop. 
 
 The SDK requires grpc's default connection settings. `V.connect/2` raises `ArgumentError` when `config :grpc, pool_enabled: true`, because the pool replaces the per-stream connection the SDK watches.
 
-Use `V.synthesize_file(client, "Hello", :mp3)` for a complete file or `V.synthesize_encoded(client, "Hello", :opus)` for Ogg Opus chunks. Both accept either format and the same options as PCM. Each chunk has data, sample_rate and is_final. A missing or wrong format echo raises a protocol error during enumeration. A final chunk requires successful trailers. The collector returns an error tuple on failure.
+Use `V.synthesize_file(client, "Hello", :mp3)` for a complete file or `V.synthesize_encoded(client, "Hello", :opus)` for Ogg Opus chunks. Both accept either format and the same options as PCM. Each chunk has data, sample_rate and is_final. A missing or wrong format echo raises a protocol error during enumeration. A final chunk requires successful trailers. The collector returns `{:error, %ElevenVox.Error{}}` with `:protocol` for invalid streams or `:rpc` for server failures. Formats other than `:mp3` and `:opus`, or bad options, raise `ArgumentError`.
 
 Stream events are ordered and single-reader. All stream enumerables raise `ElevenVox.Error` on failure. Synthesis yields PCM16 chunks with the sample rate. The collecting helper `synthesize_all/3` returns an error tuple on failure. Each streaming call or synthesis enumeration obtains a fresh token and uses a separate connection. This isolates cancellation from other calls. Closing the parent client ends all its streams. A stalled reader ends the call at 4,096 buffered events.
 
