@@ -75,6 +75,8 @@ defmodule ElevenVox.EncodedTest do
   test "ending enumeration early leaves the client usable", %{client: c} do
     assert {:ok, stream} = V.synthesize_encoded(c, "held", :opus)
     assert [%{is_final: false}] = Enum.take(stream, 1)
+    assert_receive {:connection, "Synthesize", pid}
+    assert_receive {:disconnected, ^pid}, 1000
     assert {:ok, <<255, 0, 2>>} = V.synthesize_file(c, "hi", :mp3)
   end
 
