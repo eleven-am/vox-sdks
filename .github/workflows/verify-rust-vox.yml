@@ -1,12 +1,28 @@
 name: Verify Rust Vox SDK
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/vox/**"
+      - "proto/**"
+      - "fixtures/**"
+      - ".github/workflows/verify-rust-vox.yml"
+      - ".github/workflows/publish-rust.yml"
+      - ".github/actions/setup-rust/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   pull_request:
     paths:
       - "rust/vox/**"
       - "proto/**"
       - "fixtures/**"
       - ".github/workflows/verify-rust-vox.yml"
+      - ".github/workflows/publish-rust.yml"
+      - ".github/actions/setup-rust/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
+  workflow_call:
 
 permissions:
   contents: read
@@ -18,6 +34,13 @@ jobs:
       run:
         working-directory: rust/vox
     steps:
-      - uses: actions/checkout@v7
-      - run: rustup component add rustfmt clippy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
       - run: ./verify
+      - run: |
+          minimum="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')"
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" build --all-targets --locked
+          cargo "+$minimum" test --locked

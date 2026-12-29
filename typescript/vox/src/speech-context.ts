@@ -1,4 +1,11 @@
-import { structToJson, type JsonObject, type JsonValue, type WireStruct } from "./json.js";
+import { isVoxError } from "./errors.js";
+import {
+  structToJson,
+  type JsonObject,
+  type JsonValue,
+  type WireStruct,
+  type WireValue,
+} from "./json.js";
 
 /** A labelled time span of a transcript. */
 export interface SpeechContextSpan {
@@ -72,7 +79,8 @@ function decodeSpan(value: JsonValue): SpeechContextSpan | undefined {
 function decodeSoundSpan(value: JsonValue): SpeechContextSoundSpan | undefined {
   const span = decodeSpan(value);
   const score = isObject(value) ? value["score"] : undefined;
-  if (span === undefined || typeof score !== "number" || score < 0 || score > 1) return undefined;
+  if (span === undefined || typeof score !== "number" || !(score >= 0 && score <= 1))
+    return undefined;
   return { ...span, score };
 }
 
@@ -177,12 +185,61 @@ export function encodeSpeechContext(context: SpeechContext): JsonObject {
   return document;
 }
 
+const HEADER_KEYS = ["schema_version", "status", "unavailable"];
+const SPAN_KEYS = ["label", "start_ms", "end_ms"];
+const SOUND_KEYS = [...SPAN_KEYS, "score"];
+const TRACK_SPAN_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["emotions", SPAN_KEYS],
+  ["vocal", SPAN_KEYS],
+  ["sounds", SOUND_KEYS],
+]);
+const ROOT_KEYS = [...HEADER_KEYS, ...TRACK_SPAN_KEYS.keys()];
+
+function keepKeys(struct: WireStruct, keys: readonly string[]): WireStruct {
+  const fields = Object.entries(struct.fields ?? {}).filter(([key]) => keys.includes(key));
+  return { fields: Object.fromEntries(fields) };
+}
+
+function knownSpanKeys(entry: WireValue, spanKeys: readonly string[]): WireValue {
+  return entry.structValue
+    ? { ...entry, structValue: keepKeys(entry.structValue, spanKeys) }
+    : entry;
+}
+
+function knownTrackKeys(track: WireValue, spanKeys: readonly string[]): WireValue {
+  const values = track.listValue?.values;
+  return values
+    ? { ...track, listValue: { values: values.map((entry) => knownSpanKeys(entry, spanKeys)) } }
+    : track;
+}
+
+function knownKeysOnly(struct: WireStruct): WireStruct {
+  const root = keepKeys(struct, ROOT_KEYS);
+  const fields = Object.entries(root.fields ?? {}).map(([key, value]): [string, WireValue] => {
+    const spanKeys = TRACK_SPAN_KEYS.get(key);
+    return [key, spanKeys ? knownTrackKeys(value, spanKeys) : value];
+  });
+  return { fields: Object.fromEntries(fields) };
+}
+
+function structToKnownJson(struct: WireStruct): JsonObject | undefined {
+  try {
+    return structToJson(knownKeysOnly(struct));
+  } catch (failure) {
+    if (isVoxError(failure) && failure.detail.kind === "protocol") return undefined;
+    throw failure;
+  }
+}
+
 /**
- * Decodes an optional speech-context struct from the wire.
+ * Decodes an optional speech-context struct from the wire. Only the schema's
+ * known keys are read, so unknown keys, whatever they hold, never matter.
  *
  * @param struct - The decoded struct, or null when absent.
- * @returns The typed context, or undefined when absent or not schema version 2.
+ * @returns The typed context, or undefined when absent or malformed (including an
+ *   unset Value in a known field).
  */
 export function decodeOptionalSpeechContext(struct: WireStruct | null): SpeechContext | undefined {
-  return struct === null ? undefined : decodeSpeechContext(structToJson(struct));
+  const known = struct === null ? undefined : structToKnownJson(struct);
+  return known === undefined ? undefined : decodeSpeechContext(known);
 }

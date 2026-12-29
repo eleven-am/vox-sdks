@@ -1,8 +1,6 @@
 defmodule ElevenVox.Client do
   @moduledoc false
   @token_timeout 10_000
-  @typedoc "Opaque connection returned by ElevenVox.connect/2."
-  @opaque t :: %__MODULE__{}
   alias ElevenVox.Error
   @derive {Inspect, except: [:channel, :source]}
   @enforce_keys [:channel, :source]

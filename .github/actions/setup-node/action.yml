@@ -1,0 +1,23 @@
+name: Set up Node
+description: Install the Node toolchain and the pinned npm used by the TypeScript SDKs
+inputs:
+  node-version:
+    description: Node major version; empty uses the pinned version
+    default: ""
+  cache-dependency-path:
+    description: Lock file for the npm cache; empty disables caching
+    default: ""
+  registry-url:
+    description: npm registry to authenticate against; empty leaves the default
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: ${{ inputs.node-version || '24' }}
+        cache: ${{ inputs.cache-dependency-path != '' && 'npm' || '' }}
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+        registry-url: ${{ inputs.registry-url }}
+    - shell: bash
+      run: npm install -g npm@11.16.0

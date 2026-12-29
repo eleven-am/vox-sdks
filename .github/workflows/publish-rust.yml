@@ -1,0 +1,85 @@
+name: Publish Rust Vox SDK
+
+on:
+  push:
+    tags:
+      - "rust/vox/v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/require-main-ancestry
+      - id: manifest
+        run: |
+          echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("rust/vox/Cargo.toml", "rb"))["package"]["version"])')" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: rust/vox
+          package-version: ${{ steps.manifest.outputs.version }}
+
+  exists:
+    needs: resolve
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.lookup.outputs.published }}
+    steps:
+      - id: lookup
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' -H 'User-Agent: eleven-am/vox-sdks publish workflow' "https://crates.io/api/v1/crates/eleven-vox/$VERSION")"
+          case "$status" in
+            200) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected registry status $status" >&2; exit 1 ;;
+          esac
+
+  test:
+    needs: resolve
+    uses: ./.github/workflows/verify-rust-vox.yml
+
+  build:
+    needs: [resolve, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - working-directory: rust/vox
+        run: cargo package --locked
+
+  publish:
+    needs: [exists, build]
+    if: needs.exists.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - working-directory: rust/vox
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --no-verify

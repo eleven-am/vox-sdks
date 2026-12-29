@@ -58,6 +58,7 @@ type ConversationError struct {
 }
 
 // TranscriptDone commits the final transcript for a user turn.
+// SpeechContext is nil for absent, malformed or unsupported enrichment.
 type TranscriptDone struct {
 	Transcript, Language string
 	StartMS, EndMS       uint32
@@ -295,10 +296,7 @@ func decodeConverseServerMessage(msg *pb.ConverseServerMessage) ConversationEven
 		return &SpeechStopped{x.SpeechStopped}
 	case *pb.ConverseServerMessage_TranscriptDone:
 		t := x.TranscriptDone
-		sc, err := speechContext(t.SpeechContext)
-		if err != nil {
-			return &invalidEvent{err}
-		}
+		sc := speechContext(t.SpeechContext)
 		return &TranscriptDone{t.Transcript, t.Language, t.StartMs, t.EndMs, t.EouProbability, t.Words, sc, t.PreviewId}
 	case *pb.ConverseServerMessage_ResponseCreated:
 		if x.ResponseCreated.GetOutput() == nil {

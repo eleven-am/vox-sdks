@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-
 	"sync/atomic"
 	"testing"
 
@@ -14,9 +13,11 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type scenario struct {
+	unaryContext    *structpb.Struct
 	expireOnAttach  bool
 	endControl      <-chan error
 	transcribe      func(grpc.ServerStream) error
@@ -71,7 +72,7 @@ func (script scenario) client(t *testing.T) *Client {
 		case "/vox.RtcService/Control":
 			return script.fakeControl(s)
 		default:
-			return fakeRequest(method, s)
+			return script.fakeRequest(method, s)
 		}
 	}))
 	go server.Serve(l)
@@ -91,7 +92,7 @@ func exchange(s grpc.ServerStream, req any, result func() any) error {
 	return s.SendMsg(result())
 }
 
-func fakeRequest(method string, s grpc.ServerStream) error {
+func (script scenario) fakeRequest(method string, s grpc.ServerStream) error {
 	switch method {
 	case "/vox.HealthService/Health":
 		return exchange(s, &pb.HealthRequest{}, func() any { return &pb.HealthResponse{Status: "ok"} })
@@ -114,7 +115,9 @@ func fakeRequest(method string, s grpc.ServerStream) error {
 		return exchange(s, r, func() any { return &pb.AudioChunk{Audio: []byte{0, 0, 0, 63}, SampleRate: 24000, IsFinal: true} })
 	case "/vox.TranscriptionService/Transcribe":
 		r := new(pb.TranscribeRequest)
-		return exchange(s, r, func() any { return &pb.TranscribeResponse{Text: string(r.Audio), Language: r.Language} })
+		return exchange(s, r, func() any {
+			return &pb.TranscribeResponse{Text: string(r.Audio), Language: r.Language, SpeechContext: script.unaryContext}
+		})
 	case "/vox.RtcService/CreateSession":
 		return exchange(s, &pb.RtcCreateSessionRequest{}, func() any { return &pb.RtcSessionBootstrap{SessionId: "owner"} })
 	}

@@ -1,0 +1,22 @@
+name: Set up Elixir
+description: Install the Erlang, Elixir, Hex and rebar3 toolchain used by the Elixir SDK
+inputs:
+  otp-version:
+    description: Erlang/OTP version; empty uses the pinned version
+    default: ""
+  elixir-version:
+    description: Elixir version; empty uses the pinned version
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+      with:
+        otp-version: ${{ inputs.otp-version || '29.1.3' }}
+        elixir-version: ${{ inputs.elixir-version || '1.20.5' }}
+        rebar3-version: "3.28.1"
+        version-type: strict
+    - shell: bash
+      run: |
+        mix local.hex 2.8.0 --force
+        mix local.rebar rebar3 "$(command -v rebar3)" --force

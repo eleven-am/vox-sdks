@@ -1,0 +1,79 @@
+name: Publish TypeScript Vox RTC Client
+
+on:
+  push:
+    tags:
+      - "typescript/vox-rtc-client/v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.manifest.outputs.name }}
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/require-main-ancestry
+      - id: manifest
+        run: |
+          echo "name=$(node -p "require('./typescript/vox-rtc-client/package.json').name")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./typescript/vox-rtc-client/package.json').version")" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: typescript/vox-rtc-client
+          package-version: ${{ steps.manifest.outputs.version }}
+
+  exists:
+    needs: resolve
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.lookup.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: lookup
+        uses: ./.github/actions/npm-exists
+        with:
+          name: ${{ needs.resolve.outputs.name }}
+          version: ${{ needs.resolve.outputs.version }}
+
+  test:
+    needs: resolve
+    uses: ./.github/workflows/verify-typescript-rtc-client.yml
+
+  build:
+    needs: [resolve, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/npm-pack
+        with:
+          package-dir: typescript/vox-rtc-client
+
+  publish:
+    needs: [exists, build]
+    if: needs.exists.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/npm-publish

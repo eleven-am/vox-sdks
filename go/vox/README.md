@@ -1,4 +1,4 @@
-# Vox Go SDK 0.1.0
+# Vox Go SDK
 
 Use Go 1.25.2 or newer. Import github.com/eleven-am/vox-sdks/go/vox.
 NewClient takes an HTTP or HTTPS origin and a TokenSource func(context.Context)

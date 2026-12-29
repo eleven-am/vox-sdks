@@ -1,26 +1,53 @@
 name: Verify Elixir Vox SDK
+
 on:
+  push:
+    branches: [main]
+    paths:
+      - "elixir/vox/**"
+      - "proto/**"
+      - "fixtures/**"
+      - ".github/workflows/verify-elixir-vox.yml"
+      - ".github/workflows/publish-elixir.yml"
+      - ".github/actions/setup-elixir/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
   pull_request:
     paths:
       - "elixir/vox/**"
       - "proto/**"
+      - "fixtures/**"
       - ".github/workflows/verify-elixir-vox.yml"
+      - ".github/workflows/publish-elixir.yml"
+      - ".github/actions/setup-elixir/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
+  workflow_call:
+
 permissions:
   contents: read
+
 jobs:
   verify:
+    name: verify (${{ matrix.elixir-version || 'pinned' }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - otp-version: ""
+            elixir-version: ""
+          - otp-version: "28.5.0.9"
+            elixir-version: "1.19.5-otp-28"
     defaults:
       run:
         working-directory: elixir/vox
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          otp-version: "29.1.3"
-          elixir-version: "1.20.5"
-          version-type: strict
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
+          persist-credentials: false
+      - uses: ./.github/actions/setup-elixir
+        with:
+          otp-version: ${{ matrix.otp-version }}
+          elixir-version: ${{ matrix.elixir-version }}
       - run: mix deps.get --check-locked
       - run: ./verify

@@ -3,6 +3,7 @@ defmodule ElevenVox.MixProject do
 
   @version "0.1.0"
   @source_url "https://github.com/eleven-am/vox-sdks"
+  @source_ref "elixir/vox/v#{@version}"
 
   def project do
     [
@@ -15,7 +16,12 @@ defmodule ElevenVox.MixProject do
       description: "Elixir gRPC SDK for Vox speech and realtime calls",
       package: package(),
       source_url: @source_url,
-      docs: [main: "readme", extras: ["README.md"]]
+      docs: [
+        main: "readme",
+        extras: ["README.md"],
+        source_ref: @source_ref,
+        source_url_pattern: "#{@source_url}/blob/#{@source_ref}/elixir/vox/%{path}#L%{line}"
+      ]
     ]
   end
 
@@ -43,9 +49,9 @@ defmodule ElevenVox.MixProject do
 
   defp package do
     [
-      licenses: ["GPL-3.0-or-later"],
+      licenses: ["GPL-3.0-only"],
       links: %{"GitHub" => @source_url},
-      files: ["lib", "mix.exs", "README.md"]
+      files: ["LICENSE", "lib", "mix.exs", "README.md"]
     ]
   end
 end

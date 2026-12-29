@@ -160,6 +160,27 @@ test("transcribe maps options and the transcript, leaving out entities and topic
   });
 });
 
+test("transcribe delivers the transcript without a speech context of an unsupported version", async () => {
+  fake.unary("TranscriptionService.Transcribe", () => ({
+    model: "parakeet",
+    text: "still here",
+    language: "en",
+    duration_ms: 10,
+    processing_ms: 1,
+    segments: [],
+    speech_context: jsonToStruct({ schema_version: 3, status: "complete" }),
+  }));
+  const transcript = await client.transcribe(new Uint8Array([1]), { speechContext: true });
+  expectEqual("transcript", "Transcribe with schema_version 3", transcript, {
+    model: "parakeet",
+    text: "still here",
+    language: "en",
+    durationMs: 10,
+    processingMs: 1,
+    segments: [],
+  });
+});
+
 test("transcribe rejects audio over 64 MiB locally and accepts exactly 64 MiB", async () => {
   fake.calls.length = 0;
   fake.unary("TranscriptionService.Transcribe", () => ({ model: "m", text: "ok", language: "en" }));

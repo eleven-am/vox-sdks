@@ -12,6 +12,8 @@ defmodule ElevenVox do
   @response_timeout 10_000
   @max_audio 64 * 1024 * 1024
 
+  @typedoc "A connection returned by connect/2. Pass it to close/1 when finished."
+  @opaque client :: %Client{}
   @typedoc "A caller-owned handle to one open stream."
   @type call :: ElevenVox.Call.t()
   @typedoc "A typed transport, protocol, authentication or command failure."
@@ -24,31 +26,31 @@ defmodule ElevenVox do
   @type result(value) :: {:ok, value} | failure()
 
   @doc "Connect to an origin with a zero-argument raw token provider. Only loopback may omit it."
-  @spec connect(String.t(), (-> term()) | nil) :: result(Client.t())
+  @spec connect(String.t(), (-> term()) | nil) :: result(client())
   defdelegate connect(endpoint, source \\ nil), to: Client
 
   @doc "Close a client and its calls, or close one call with the default reason. Closing a call waits at most five seconds."
-  @spec close(Client.t() | call()) :: submitted()
+  @spec close(client() | call()) :: submitted()
   def close(%Client{} = client), do: Client.close(client)
   def close(call), do: close(call, "")
 
   @doc "Read service health with a fresh token."
-  @spec health(Client.t()) :: result(%Vox.HealthResponse{})
+  @spec health(client()) :: result(%Vox.HealthResponse{})
   def health(client),
     do: Client.request(client, &Vox.HealthService.Stub.health/3, %Vox.HealthRequest{})
 
   @doc "List available engines."
-  @spec list_models(Client.t()) :: result(%Vox.ListModelsResponse{})
+  @spec list_models(client()) :: result(%Vox.ListModelsResponse{})
   def list_models(client),
     do: Client.request(client, &Vox.ModelService.Stub.list/3, %Vox.ListModelsRequest{})
 
   @doc "Look up model configuration and layers."
-  @spec show_model(Client.t(), String.t()) :: result(%Vox.ShowResponse{})
+  @spec show_model(client(), String.t()) :: result(%Vox.ShowResponse{})
   def show_model(client, name),
     do: Client.request(client, &Vox.ModelService.Stub.show/3, %Vox.ShowRequest{name: name})
 
   @doc "List voices optionally filtered by model."
-  @spec list_voices(Client.t(), String.t()) :: result(%Vox.ListVoicesResponse{})
+  @spec list_voices(client(), String.t()) :: result(%Vox.ListVoicesResponse{})
   def list_voices(client, model \\ ""),
     do:
       Client.request(client, &Vox.SynthesisService.Stub.list_voices/3, %Vox.ListVoicesRequest{
@@ -56,7 +58,7 @@ defmodule ElevenVox do
       })
 
   @doc "Store a WAV voice reference with optional gender, language and reference text."
-  @spec create_voice(Client.t(), String.t(), binary(), keyword()) ::
+  @spec create_voice(client(), String.t(), binary(), keyword()) ::
           result(%Vox.CreateVoiceResponse{})
   def create_voice(client, name, audio, opts \\ []) do
     msg =
@@ -74,15 +76,18 @@ defmodule ElevenVox do
   end
 
   @doc "Remove a stored voice by ID."
-  @spec delete_voice(Client.t(), String.t()) :: result(%Vox.DeleteVoiceResponse{})
+  @spec delete_voice(client(), String.t()) :: result(%Vox.DeleteVoiceResponse{})
   def delete_voice(client, id),
     do:
       Client.request(client, &Vox.SynthesisService.Stub.delete_voice/3, %Vox.DeleteVoiceRequest{
         id: id
       })
 
-  @doc "Recognize up to 64 MiB with optional timing and speech context."
-  @spec transcribe(Client.t(), binary(), keyword()) :: result(map())
+  @doc """
+  Recognize up to 64 MiB and return `{:ok, transcript}` or `{:error, reason}`.
+  The transcript includes optional timing and nil for absent or invalid speech context.
+  """
+  @spec transcribe(client(), binary(), keyword()) :: result(map())
   def transcribe(client, audio, opts \\ [])
 
   def transcribe(_, audio, _) when byte_size(audio) > @max_audio,
@@ -106,7 +111,7 @@ defmodule ElevenVox do
              request
              | audio: audio
            }) do
-      Event.transcript(r)
+      {:ok, Event.transcript(r)}
     end
   end
 
@@ -115,7 +120,7 @@ defmodule ElevenVox do
   and a JSON object in :params. Invalid inputs raise ArgumentError. Enumeration
   opens the RPC and raises ElevenVox.Error on failure.
   """
-  @spec synthesize(Client.t(), String.t(), keyword()) :: result(Enumerable.t())
+  @spec synthesize(client(), String.t(), keyword()) :: result(Enumerable.t())
   def synthesize(client, text, opts \\ []) do
     {:ok, Stream.map(synthesis(client, text, opts), &unwrap/1)}
   end
@@ -145,14 +150,14 @@ defmodule ElevenVox do
   end
 
   @doc "Collect one synthesized recording and its sample rate."
-  @spec synthesize_all(Client.t(), String.t(), keyword()) ::
+  @spec synthesize_all(client(), String.t(), keyword()) ::
           {:ok, binary(), pos_integer()} | failure()
   def synthesize_all(client, text, opts \\ []) do
     Audio.collect(synthesis(client, text, opts))
   end
 
   @doc "Create an RTC session whose control may only be attached by its creator."
-  @spec create_rtc_session(Client.t(), boolean() | nil) :: result(%Vox.RtcSessionBootstrap{})
+  @spec create_rtc_session(client(), boolean() | nil) :: result(%Vox.RtcSessionBootstrap{})
   def create_rtc_session(client, browser_events \\ nil) do
     Client.request(client, &Vox.RtcService.Stub.create_session/3, %Vox.RtcCreateSessionRequest{
       browser_events: browser_events
@@ -165,7 +170,7 @@ defmodule ElevenVox do
   :temperature and :speech_context. Invalid inputs raise ArgumentError. StreamErrorMessage
   supplies only a message, so a startup rejection has nil code and recoverable fields.
   """
-  @spec stream_transcription(Client.t(), keyword()) :: result(call())
+  @spec stream_transcription(client(), keyword()) :: result(call())
   def stream_transcription(client, opts \\ []) do
     first = %Vox.StreamInput{
       msg:
@@ -223,7 +228,7 @@ defmodule ElevenVox do
   ArgumentError. Timeout is in milliseconds. The caller cancels device echoes,
   plays audio and obeys suspend, resume and clear.
   """
-  @spec converse(Client.t(), keyword(), non_neg_integer()) :: result(call())
+  @spec converse(client(), keyword(), non_neg_integer()) :: result(call())
   def converse(client, config \\ [], timeout \\ @opening_timeout) do
     first = %Vox.ConverseClientMessage{msg: {:session_update, settings(config)}}
 
@@ -238,7 +243,7 @@ defmodule ElevenVox do
   or a typed failure after waiting up to timeout milliseconds for Attached.
   Backend control cannot reattach. ResponseDone marks transmission, not playout.
   """
-  @spec attach_rtc(Client.t(), String.t(), non_neg_integer()) :: result(call())
+  @spec attach_rtc(client(), String.t(), non_neg_integer()) :: result(call())
   def attach_rtc(client, id, timeout \\ @attach_timeout) do
     first = %Vox.RtcControlClientMessage{msg: {:attach, %Vox.RtcControlAttach{session_id: id}}}
 

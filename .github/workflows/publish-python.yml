@@ -1,0 +1,92 @@
+name: Publish Python Vox SDK
+
+on:
+  push:
+    tags:
+      - "python/vox/v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/require-main-ancestry
+      - id: manifest
+        run: |
+          echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("python/vox/pyproject.toml", "rb"))["project"]["version"])')" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: python/vox
+          package-version: ${{ steps.manifest.outputs.version }}
+
+  exists:
+    needs: resolve
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.lookup.outputs.published }}
+    steps:
+      - id: lookup
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          body="$(mktemp)"
+          status="$(curl -sS -o "$body" -w '%{http_code}' "https://pypi.org/pypi/eleven-vox/$VERSION/json")"
+          case "$status" in
+            200)
+              if ! jq -e '([.urls[].packagetype] | index("sdist") != null and index("bdist_wheel") != null)' "$body" >/dev/null; then
+                echo "Version exists but could not verify wheel and source distribution. Check the registry before retrying." >&2
+                exit 1
+              fi
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected registry status $status" >&2; exit 1 ;;
+          esac
+
+  test:
+    needs: resolve
+    uses: ./.github/workflows/verify-python-vox.yml
+
+  build:
+    needs: [resolve, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+      - run: uv build
+        working-directory: python/vox
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-package
+          path: python/vox/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [exists, build]
+    if: needs.exists.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

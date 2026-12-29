@@ -1,0 +1,95 @@
+name: Publish Elixir Vox SDK
+
+on:
+  push:
+    tags:
+      - "elixir/vox/v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/require-main-ancestry
+      - id: manifest
+        run: |
+          echo "version=$(sed -nE 's/^  @version "([^"]+)"$/\1/p' elixir/vox/mix.exs)" >> "$GITHUB_OUTPUT"
+      - id: package
+        uses: ./.github/actions/check-release-tag
+        with:
+          package-dir: elixir/vox
+          package-version: ${{ steps.manifest.outputs.version }}
+
+  exists:
+    needs: resolve
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.lookup.outputs.published }}
+    steps:
+      - id: lookup
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          body="$(mktemp)"
+          status="$(curl -sS -o "$body" -w '%{http_code}' "https://hex.pm/api/packages/eleven_vox/releases/$VERSION")"
+          case "$status" in
+            200)
+              if ! jq -e '.has_docs == true' "$body" >/dev/null; then
+                echo "Version exists but could not verify Hex documentation. Check the registry before retrying." >&2
+                exit 1
+              fi
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected registry status $status" >&2; exit 1 ;;
+          esac
+
+  test:
+    needs: resolve
+    uses: ./.github/workflows/verify-elixir-vox.yml
+
+  build:
+    needs: [resolve, test]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: elixir/vox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-elixir
+      - run: mix deps.get --check-locked
+      - run: mix hex.build
+      - run: mix docs --warnings-as-errors
+
+  publish:
+    needs: [exists, build]
+    if: needs.exists.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: elixir/vox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-elixir
+      - run: mix deps.get --check-locked
+      - run: mix hex.publish --yes

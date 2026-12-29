@@ -1,0 +1,31 @@
+name: Check npm release
+description: Report whether a package version is on npm; fail on anything but a found version or a 404.
+inputs:
+  name:
+    description: npm package name
+    required: true
+  version:
+    description: Version to look up
+    required: true
+outputs:
+  published:
+    description: "true when the version is on npm, false when npm answers 404"
+    value: ${{ steps.lookup.outputs.published }}
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-node
+    - id: lookup
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        if found="$(npm view "$NAME@$VERSION" version --json 2>/dev/null)"; then
+          echo "published=true" >> "$GITHUB_OUTPUT"
+        elif jq -e '.error.code == "E404"' <<< "$found" >/dev/null 2>&1; then
+          echo "published=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Unexpected registry result for $NAME@$VERSION: $found" >&2
+          exit 1
+        fi

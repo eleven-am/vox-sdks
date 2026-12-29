@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { JsonObject } from "../src/json.js";
 import { decodeSpeechContext, encodeSpeechContext } from "../src/speech-context.js";
 import { expectEqual } from "./expect.js";
+
+const sharedFixture = new URL("../../../fixtures/speech-context-v2.json", import.meta.url);
 
 const span = { label: "calm", start_ms: 0, end_ms: 400 };
 const sound = { label: "laugh", start_ms: 10, end_ms: 20, score: 0.5 };
@@ -99,4 +102,18 @@ test("invalid or unrecognised documents decode to undefined", () => {
   for (const [label, document] of invalid) {
     expectEqual(`decoded ${label}`, document, decodeSpeechContext(document), undefined);
   }
+});
+
+test("the shared fixture decodes to its typed fields", () => {
+  const fixture = JSON.parse(readFileSync(sharedFixture, "utf8")) as JsonObject;
+  expectEqual("decoded fixture", "fixtures/speech-context-v2.json", decodeSpeechContext(fixture), {
+    schemaVersion: 2,
+    status: "complete",
+    emotions: [{ label: "surprised", startMs: 0, endMs: 2500 }],
+    vocal: [{ label: "laughter", startMs: 7000, endMs: 10500 }],
+    sounds: [
+      { label: "fireworks", startMs: 3360, endMs: 4320, score: 0.42 },
+      { label: "inside, small room", startMs: 3840, endMs: 5280, score: 0.31 },
+    ],
+  });
 });

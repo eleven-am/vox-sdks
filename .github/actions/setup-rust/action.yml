@@ -1,0 +1,9 @@
+name: Set up Rust
+description: Install the pinned Rust toolchain used by the Rust SDK
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+        rustup default 1.100.1

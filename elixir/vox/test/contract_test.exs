@@ -100,21 +100,20 @@ defmodule ElevenVox.ContractTest do
     assert :ok = V.close(call)
   end
 
-  test "speech context distinguishes absence and invalid input and reads the canonical fixture" do
-    assert {:ok, nil} = V.SpeechContext.decode(nil)
-    assert {:error, :invalid} = V.SpeechContext.decode(%Google.Protobuf.Struct{})
+  test "speech context omits absent and invalid data and reads the canonical fixture" do
+    assert is_nil(V.SpeechContext.decode(nil))
+    assert is_nil(V.SpeechContext.decode(%Google.Protobuf.Struct{}))
 
     value =
       File.read!("../../fixtures/speech-context-v2.json")
       |> Jason.decode!()
       |> Google.Protobuf.from_map()
 
-    assert {:ok,
-            %{
-              status: :complete,
-              schema_version: 2,
-              sounds: [%{score: 0.42}, %{label: "inside, small room"}]
-            }} = V.SpeechContext.decode(value)
+    assert %{
+             status: :complete,
+             schema_version: 2,
+             sounds: [%{score: 0.42}, %{label: "inside, small room"}]
+           } = V.SpeechContext.decode(value)
   end
 
   test "failed speech context requires both unavailable tracks in either order" do
@@ -125,11 +124,87 @@ defmodule ElevenVox.ContractTest do
     end
 
     for tracks <- [["speaker", "sounds"], ["sounds", "speaker"]] do
-      assert {:ok, %{status: :failed}} = decode.(tracks)
+      assert %{status: :failed} = decode.(tracks)
     end
 
     for tracks <- [[], ["speaker"], ["sounds"], ["sounds", "sounds"], ["speaker", "other"]] do
-      assert {:error, :invalid} = decode.(tracks)
+      assert is_nil(decode.(tracks))
+    end
+  end
+
+  test "final transcripts survive malformed and non-v2 enrichment" do
+    for context <- [
+          %{},
+          %{
+            "schema_version" => 2,
+            "status" => "partial",
+            "unavailable" => ["speaker"],
+            "sounds" => [
+              %{
+                "label" => "x",
+                "start_ms" => 0,
+                "end_ms" => 9_007_199_254_740_992,
+                "score" => 0.42
+              }
+            ]
+          },
+          %{"schema_version" => 1},
+          %{"schema_version" => 2, "status" => "complete"}
+        ] do
+      transcript = %Vox.StreamTranscriptResult{
+        text: "heard",
+        speech_context: Google.Protobuf.from_map(context)
+      }
+
+      assert {:final, %{text: "heard", speech_context: nil}} =
+               V.Event.decode(%Vox.StreamOutput{msg: {:transcript, transcript}})
+    end
+  end
+
+  test "null and untyped protobuf values cannot invalidate the transcript" do
+    partial = %{
+      "schema_version" => 2,
+      "status" => "partial",
+      "unavailable" => ["speaker"],
+      "sounds" => [],
+      "emotions" => nil
+    }
+
+    unset = %Google.Protobuf.Struct{fields: %{"status" => %Google.Protobuf.Value{}}}
+
+    for context <- [Google.Protobuf.from_map(partial), unset] do
+      transcript = %Vox.StreamTranscriptResult{text: "heard", speech_context: context}
+      assert %{text: "heard", speech_context: nil} = V.Event.transcript(transcript)
+    end
+  end
+
+  test "untyped unknown fields at the root and in spans preserve valid enrichment" do
+    value =
+      Google.Protobuf.from_map(%{
+        "schema_version" => 2,
+        "status" => "partial",
+        "unavailable" => ["speaker"],
+        "sounds" => [%{"label" => "rain", "start_ms" => 0, "end_ms" => 8, "score" => 0.6}]
+      })
+
+    {:list_value, list} = value.fields["sounds"].kind
+    [%{kind: {:struct_value, span}}] = list.values
+    extra = %Google.Protobuf.Value{}
+    extended = %{span | fields: Map.put(span.fields, "future", extra)}
+    items = [%Google.Protobuf.Value{kind: {:struct_value, extended}}]
+    sounds = %Google.Protobuf.Value{kind: {:list_value, %{list | values: items}}}
+
+    for fields <- [
+          Map.put(value.fields, "future", extra),
+          Map.put(value.fields, "sounds", sounds)
+        ] do
+      transcript = %Vox.StreamTranscriptResult{
+        text: "heard",
+        speech_context: %{value | fields: fields}
+      }
+
+      assert %{text: "heard", speech_context: %{sounds: [%{label: "rain"}]}} =
+               V.Event.transcript(transcript)
     end
   end
 

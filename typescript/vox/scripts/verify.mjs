@@ -16,6 +16,9 @@ new Client({ endpoint: "http://127.0.0.1:1" }).close();
 `;
 
 const STEPS = [
+  ["typecheck", ["npm", "run", "typecheck"]],
+  ["lint", ["npm", "run", "lint"]],
+  ["format", ["npm", "run", "format:check"]],
   ["build", ["npx", "tsc", "-p", "tsconfig.build.json", "--outDir", buildDirectory]],
   ["compiled entry point", ["node", "--input-type=module", "-e", SMOKE_IMPORT]],
   ["tests", ["npm", "test"]],

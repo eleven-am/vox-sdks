@@ -122,7 +122,7 @@ defmodule ElevenVox.Event do
     if t.is_partial do
       {:partial, Map.take(t, [:text, :start_ms, :end_ms])}
     else
-      project(:final, t)
+      {:final, transcript(t)}
     end
   end
 
@@ -130,7 +130,7 @@ defmodule ElevenVox.Event do
   def decode(%Vox.StreamOutput{msg: {:error, m}}), do: {:error, %{message: m.message}}
   def decode(%Vox.RtcControlServerMessage{msg: {:error, e}}), do: {:signaling_error, details(e)}
   def decode(%{msg: {:error, e}}), do: {:error, details(e)}
-  def decode(%{msg: {:transcript_done, m}}), do: project(:transcript_done, m)
+  def decode(%{msg: {:transcript_done, m}}), do: {:transcript_done, transcript(m)}
 
   def decode(%{msg: {:state_changed, s}}) do
     {:state_changed,
@@ -170,25 +170,12 @@ defmodule ElevenVox.Event do
 
   def decode(%{msg: pair}), do: pair
 
-  defp project(kind, message) do
-    with {:ok, result} <- transcript(message), do: {kind, result}
-  end
-
-  @doc "Project a transcript or report an invalid speech context as a protocol failure."
-  def transcript(m) do
-    case SpeechContext.decode(m.speech_context) do
-      {:ok, context} ->
-        result =
-          m
-          |> Map.from_struct()
-          |> Map.drop([:entities, :topics, :__unknown_fields__, :is_partial])
-          |> Map.put(:speech_context, context)
-
-        {:ok, result}
-
-      {:error, :invalid} ->
-        Error.fail(:protocol, "invalid speech context")
-    end
+  @doc "Return the transcript map with nil for absent or invalid speech context."
+  def transcript(message) do
+    message
+    |> Map.from_struct()
+    |> Map.drop([:entities, :topics, :__unknown_fields__, :is_partial])
+    |> Map.put(:speech_context, SpeechContext.decode(message.speech_context))
   end
 
   defp details(m) do

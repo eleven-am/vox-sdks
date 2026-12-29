@@ -1,34 +1,57 @@
 name: Verify TypeScript Vox SDK
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "typescript/vox/**"
+      - "typescript/vox-rtc-client/**"
+      - "proto/**"
+      - "fixtures/**"
+      - ".github/workflows/verify-typescript-vox.yml"
+      - ".github/workflows/publish-typescript.yml"
+      - ".github/actions/setup-node/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
+      - ".github/actions/npm-exists/**"
+      - ".github/actions/npm-pack/**"
+      - ".github/actions/npm-publish/**"
   pull_request:
     paths:
       - "typescript/vox/**"
       - "typescript/vox-rtc-client/**"
       - "proto/**"
+      - "fixtures/**"
       - ".github/workflows/verify-typescript-vox.yml"
+      - ".github/workflows/publish-typescript.yml"
+      - ".github/actions/setup-node/**"
+      - ".github/actions/require-main-ancestry/**"
+      - ".github/actions/check-release-tag/**"
+      - ".github/actions/npm-exists/**"
+      - ".github/actions/npm-pack/**"
+      - ".github/actions/npm-publish/**"
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   verify:
+    name: verify (${{ matrix.node-version || 'pinned' }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [20, 24]
+        node-version: ["", 20]
     defaults:
       run:
         working-directory: typescript/vox
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
         with:
           node-version: ${{ matrix.node-version }}
-          cache: npm
           cache-dependency-path: typescript/vox/package-lock.json
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run format:check
       - run: npm run verify
