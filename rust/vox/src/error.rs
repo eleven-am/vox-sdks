@@ -134,23 +134,22 @@ impl Error {
         }
     }
 
-    /// Tonic can report a broken HTTP/2 body as Unknown with a local cause.
-    /// Preserve explicit gRPC statuses, including Unknown sent by Vox.
+    /// Converts stream failures with the same rules as unary calls and stream opens.
     pub(crate) fn from_stream(status: tonic::Status) -> Self {
-        if status.code() == Code::Unknown && std::error::Error::source(&status).is_some() {
-            return Self::Rpc {
-                code: Code::Unavailable,
-                message: status.message().to_owned(),
-            };
-        }
         Self::from(status)
     }
 }
 
 impl From<tonic::Status> for Error {
+    /// Tonic can report a dropped connection as Unknown with a local cause.
+    /// Preserve explicit gRPC statuses, including Unknown sent by Vox.
     fn from(status: tonic::Status) -> Self {
+        let code = match status.code() {
+            Code::Unknown if std::error::Error::source(&status).is_some() => Code::Unavailable,
+            code => code,
+        };
         Self::Rpc {
-            code: status.code(),
+            code,
             message: status.message().to_owned(),
         }
     }
@@ -159,6 +158,23 @@ impl From<tonic::Status> for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_with_a_transport_cause_is_rpc_unavailable() {
+        let mut status = tonic::Status::unknown("transport failure");
+        status.set_source(Arc::new(std::io::Error::other("connection dropped")));
+        let got = Error::from(status);
+        assert!(
+            matches!(
+                got,
+                Error::Rpc {
+                    code: Code::Unavailable,
+                    ..
+                }
+            ),
+            "input Unknown with source, got {got:?}, want Rpc Unavailable"
+        );
+    }
 
     #[test]
     fn explicit_stream_statuses_keep_their_rpc_code() {

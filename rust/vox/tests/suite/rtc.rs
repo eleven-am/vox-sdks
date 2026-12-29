@@ -1,4 +1,4 @@
-use super::fake::{Running, start};
+use super::fake::{HELD_MODEL, Running, start};
 use super::open_client;
 use eleven_vox::{
     ConversationCommands, Error, Event, IceCandidate, RtcCall, RtcEvent, RtcSessionOptions,
@@ -311,6 +311,33 @@ async fn tunnel(mut inbound: tokio::net::TcpStream, target: String) {
         return;
     };
     drop(tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await);
+}
+
+#[tokio::test]
+async fn a_broken_transport_gives_rpc_unavailable_to_a_pending_unary_call() {
+    let vox = start().await;
+    let proxy = proxy_to(&vox).await;
+    let client = eleven_vox::Client::loopback(&proxy.endpoint).unwrap();
+    let call = tokio::spawn(async move { client.show_model(HELD_MODEL).await });
+    tokio::time::timeout(PATIENCE, async {
+        while vox.log.authorizations().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    proxy.task.abort();
+    let got = tokio::time::timeout(PATIENCE, call).await.unwrap().unwrap();
+    assert!(
+        matches!(
+            got,
+            Err(Error::Rpc {
+                code: Code::Unavailable,
+                ..
+            })
+        ),
+        "input: transport cut during ShowModel, got {got:?}, want Rpc Unavailable"
+    );
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ use tonic::{Request, Response, Status};
 pub const PCM_ECHO: &str = "old";
 pub const UNKNOWN_FINAL: &str = "wrong";
 pub const EXTRA_CHUNK: &str = "extra";
+pub const HELD_MODEL: &str = "held";
 pub const MISSING_MODEL: &str = "missing";
 pub const MISSING_FINAL: &str = "missing";
 pub const LATE_STATUS: &str = "late";
@@ -70,6 +71,9 @@ impl model_service_server::ModelService for FakeVox {
     async fn show(&self, request: Request<ShowRequest>) -> Result<Response<ShowResponse>, Status> {
         self.log.note("ShowModel", &request);
         let name = request.into_inner().name;
+        if name == HELD_MODEL {
+            return std::future::pending().await;
+        }
         if name == MISSING_MODEL {
             return Err(Status::not_found("no such model"));
         }
