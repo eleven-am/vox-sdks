@@ -6,6 +6,18 @@ import { float32ToPcm16 } from "./pcm.js";
 import type { AudioChunk, SynthesizedAudio, SynthesizeOptions } from "./types.js";
 import { optionalField } from "../wire/fields.js";
 
+import { EncodedFormat, type EncodedChunk } from "./types.js";
+function speechRequest(text: string, options: SynthesizeOptions) {
+  return {
+    model: options.model ?? "",
+    input: text,
+    voice: options.voice ?? "",
+    speed: options.speed ?? 0,
+    language: options.language ?? "",
+    ...optionalField("params", options.params && jsonToStruct(options.params)),
+  };
+}
+
 /**
  * Synthesizes speech with `SynthesisService.Synthesize`.
  *
@@ -24,14 +36,7 @@ export async function* synthesize(
   text: string,
   options: SynthesizeOptions = {},
 ): AsyncGenerator<AudioChunk> {
-  const request = {
-    model: options.model ?? "",
-    input: text,
-    voice: options.voice ?? "",
-    speed: options.speed ?? 0,
-    language: options.language ?? "",
-    ...optionalField("params", options.params && jsonToStruct(options.params)),
-  };
+  const request = speechRequest(text, options);
   for await (const chunk of transport.serverStream(methods.synthesize, request)) {
     yield {
       pcm16: float32ToPcm16(chunk.audio),
@@ -69,4 +74,39 @@ export async function synthesizeAll(
   }
   if (sampleRate === undefined) throw protocolError("Vox sent no audio");
   return { pcm16: Buffer.concat(parts), sampleRate };
+}
+
+/**
+ * Return compressed chunks after validating the requested encoding.
+ *
+ * @param transport - The Vox channel.
+ * @param text - Text to speak.
+ * @param format - The expected wire format.
+ * @param options - Speech settings.
+ * @yields Bytes in stream order, with the final chunk held until successful completion.
+ * @throws {TypeError} For an unsupported format.
+ * @throws {VoxError} On an invalid stream or RPC failure.
+ */
+export async function* synthesizeEncoded(
+  transport: Transport,
+  text: string,
+  format: EncodedFormat,
+  options: SynthesizeOptions = {},
+): AsyncGenerator<EncodedChunk, void> {
+  if (!Object.values(EncodedFormat).includes(format)) throw new TypeError("expected MP3 or OPUS");
+  const request = { ...speechRequest(text, options), format: format.toString() };
+  let last: EncodedChunk | undefined;
+  for await (const chunk of transport.serverStream(methods.synthesize, request)) {
+    if (last) throw protocolError("audio after final chunk");
+    if (chunk.format !== request.format) throw protocolError("unexpected speech format");
+    const encoded = {
+      ["data"]: chunk.audio,
+      sampleRate: chunk.sample_rate,
+      isFinal: chunk.is_final,
+    };
+    if (chunk.is_final) last = encoded;
+    else yield encoded;
+  }
+  if (!last) throw protocolError("missing final audio chunk");
+  yield last;
 }

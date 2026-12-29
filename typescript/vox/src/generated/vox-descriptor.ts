@@ -456,6 +456,13 @@ export const voxDescriptor: Record<string, unknown> = {
             }
           }
         },
+        "SpeechFormat": {
+          "values": {
+            "SPEECH_FORMAT_PCM": 0,
+            "SPEECH_FORMAT_MP3": 1,
+            "SPEECH_FORMAT_OPUS": 2
+          }
+        },
         "SynthesizeRequest": {
           "fields": {
             "model": {
@@ -481,6 +488,10 @@ export const voxDescriptor: Record<string, unknown> = {
             "params": {
               "type": "google.protobuf.Struct",
               "id": 7
+            },
+            "format": {
+              "type": "SpeechFormat",
+              "id": 8
             }
           },
           "reserved": [
@@ -504,6 +515,10 @@ export const voxDescriptor: Record<string, unknown> = {
             "is_final": {
               "type": "bool",
               "id": 3
+            },
+            "format": {
+              "type": "SpeechFormat",
+              "id": 4
             }
           }
         },

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { env, exit } from "node:process";
 import {
   Client,
+  EncodedFormat,
   isVoxError,
   type Conversation,
   type ConversationEvent,
@@ -158,6 +159,16 @@ async function main(): Promise<void> {
 
   await report.step("health", async () => (await client.health()).status);
   await report.step("list models", async () => `${(await client.listModels()).length} models`);
+  await report.step("mp3", async () => {
+    const audioFile = await client.synthesizeFile(PHRASE, EncodedFormat.MP3);
+    const header = Buffer.from(audioFile.subarray(0, 3));
+    if (
+      header.toString("ascii") !== "ID3" &&
+      !(header.length >= 2 && (header.readUInt16BE() & 0xffe0) === 0xffe0)
+    )
+      throw new Error("Missing MP3 header");
+    return "MP3";
+  });
   await report.step("synthesize", async () => {
     audio = await client.synthesizeAll(PHRASE);
     return `${audio.pcm16.byteLength} bytes at ${audio.sampleRate} Hz`;

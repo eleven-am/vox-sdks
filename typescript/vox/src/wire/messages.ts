@@ -62,6 +62,7 @@ export interface WireTranscribeResponse {
 
 /** Encodable `SynthesizeRequest`. */
 export interface WireSynthesizeRequest {
+  format?: string;
   model: string;
   input: string;
   voice: string;
@@ -72,6 +73,7 @@ export interface WireSynthesizeRequest {
 
 /** Decoded `AudioChunk`. */
 export interface WireAudioChunk {
+  format: string;
   audio: Uint8Array;
   sample_rate: number;
   is_final: boolean;

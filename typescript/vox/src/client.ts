@@ -16,9 +16,11 @@ import {
   type RtcBootstrap,
 } from "./rtc/bootstrap.js";
 import { attachRtc, type RtcCall } from "./rtc/call.js";
-import { synthesize, synthesizeAll } from "./speech/synthesize.js";
+import { synthesize, synthesizeAll, synthesizeEncoded } from "./speech/synthesize.js";
 import type {
   AudioChunk,
+  EncodedChunk,
+  EncodedFormat,
   CreatedVoice,
   CreateVoiceOptions,
   DeletedVoice,
@@ -99,6 +101,42 @@ export class Client {
     options?: WaitOptions,
   ): Promise<StreamingTranscription> {
     return streamTranscription(this.#transport, config, options);
+  }
+
+  /**
+   * Stream MP3 or Ogg Opus bytes, checking every format echo.
+   *
+   * @param text - The text to speak.
+   * @param format - The requested encoding.
+   * @param options - As for PCM synthesis.
+   * @returns A stream that marks the final chunk after successful trailers.
+   * @throws {VoxError} On RPC failure or a malformed reply.
+   */
+  synthesizeEncoded(
+    text: string,
+    format: EncodedFormat,
+    options?: SynthesizeOptions,
+  ): AsyncGenerator<EncodedChunk, void> {
+    return synthesizeEncoded(this.#transport, text, format, options);
+  }
+
+  /**
+   * Collect one complete file.
+   *
+   * @param text - The text to speak.
+   * @param format - The requested encoding.
+   * @param options - As for PCM synthesis.
+   * @returns The encoded bytes in order.
+   * @throws {VoxError} On failure, including a late RPC error.
+   */
+  async synthesizeFile(
+    text: string,
+    format: EncodedFormat,
+    options?: SynthesizeOptions,
+  ): Promise<Uint8Array> {
+    const parts: Uint8Array[] = [];
+    for await (const chunk of this.synthesizeEncoded(text, format, options)) parts.push(chunk.data);
+    return Buffer.concat(parts);
   }
 
   /**
