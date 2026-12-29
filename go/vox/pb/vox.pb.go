@@ -22,6 +22,56 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Mono synthesis output. PCM is little-endian float32. Opus uses an Ogg container.
+type SpeechFormat int32
+
+const (
+	SpeechFormat_SPEECH_FORMAT_PCM  SpeechFormat = 0
+	SpeechFormat_SPEECH_FORMAT_MP3  SpeechFormat = 1
+	SpeechFormat_SPEECH_FORMAT_OPUS SpeechFormat = 2
+)
+
+// Enum value maps for SpeechFormat.
+var (
+	SpeechFormat_name = map[int32]string{
+		0: "SPEECH_FORMAT_PCM",
+		1: "SPEECH_FORMAT_MP3",
+		2: "SPEECH_FORMAT_OPUS",
+	}
+	SpeechFormat_value = map[string]int32{
+		"SPEECH_FORMAT_PCM":  0,
+		"SPEECH_FORMAT_MP3":  1,
+		"SPEECH_FORMAT_OPUS": 2,
+	}
+)
+
+func (x SpeechFormat) Enum() *SpeechFormat {
+	p := new(SpeechFormat)
+	*p = x
+	return p
+}
+
+func (x SpeechFormat) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SpeechFormat) Descriptor() protoreflect.EnumDescriptor {
+	return file_vox_proto_enumTypes[0].Descriptor()
+}
+
+func (SpeechFormat) Type() protoreflect.EnumType {
+	return &file_vox_proto_enumTypes[0]
+}
+
+func (x SpeechFormat) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SpeechFormat.Descriptor instead.
+func (SpeechFormat) EnumDescriptor() ([]byte, []int) {
+	return file_vox_proto_rawDescGZIP(), []int{0}
+}
+
 type HealthRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1343,13 +1393,15 @@ func (x *WordTimestamp) GetConfidence() float32 {
 }
 
 type SynthesizeRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Model         string                 `protobuf:"bytes,1,opt,name=model,proto3" json:"model,omitempty"`
-	Input         string                 `protobuf:"bytes,2,opt,name=input,proto3" json:"input,omitempty"`
-	Voice         string                 `protobuf:"bytes,3,opt,name=voice,proto3" json:"voice,omitempty"`
-	Speed         float32                `protobuf:"fixed32,4,opt,name=speed,proto3" json:"speed,omitempty"`
-	Language      string                 `protobuf:"bytes,5,opt,name=language,proto3" json:"language,omitempty"`
-	Params        *structpb.Struct       `protobuf:"bytes,7,opt,name=params,proto3" json:"params,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Model    string                 `protobuf:"bytes,1,opt,name=model,proto3" json:"model,omitempty"`
+	Input    string                 `protobuf:"bytes,2,opt,name=input,proto3" json:"input,omitempty"`
+	Voice    string                 `protobuf:"bytes,3,opt,name=voice,proto3" json:"voice,omitempty"`
+	Speed    float32                `protobuf:"fixed32,4,opt,name=speed,proto3" json:"speed,omitempty"`
+	Language string                 `protobuf:"bytes,5,opt,name=language,proto3" json:"language,omitempty"`
+	Params   *structpb.Struct       `protobuf:"bytes,7,opt,name=params,proto3" json:"params,omitempty"`
+	// Omit for the original PCM stream.
+	Format        SpeechFormat `protobuf:"varint,8,opt,name=format,proto3,enum=vox.SpeechFormat" json:"format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1426,11 +1478,21 @@ func (x *SynthesizeRequest) GetParams() *structpb.Struct {
 	return nil
 }
 
+func (x *SynthesizeRequest) GetFormat() SpeechFormat {
+	if x != nil {
+		return x.Format
+	}
+	return SpeechFormat_SPEECH_FORMAT_PCM
+}
+
+// Append bytes in order. Only the last chunk of a successful stream is final.
 type AudioChunk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Audio         []byte                 `protobuf:"bytes,1,opt,name=audio,proto3" json:"audio,omitempty"`
-	SampleRate    int32                  `protobuf:"varint,2,opt,name=sample_rate,json=sampleRate,proto3" json:"sample_rate,omitempty"`
-	IsFinal       bool                   `protobuf:"varint,3,opt,name=is_final,json=isFinal,proto3" json:"is_final,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Audio      []byte                 `protobuf:"bytes,1,opt,name=audio,proto3" json:"audio,omitempty"`
+	SampleRate int32                  `protobuf:"varint,2,opt,name=sample_rate,json=sampleRate,proto3" json:"sample_rate,omitempty"`
+	IsFinal    bool                   `protobuf:"varint,3,opt,name=is_final,json=isFinal,proto3" json:"is_final,omitempty"`
+	// Actual encoding. Older servers always return PCM.
+	Format        SpeechFormat `protobuf:"varint,4,opt,name=format,proto3,enum=vox.SpeechFormat" json:"format,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1484,6 +1546,13 @@ func (x *AudioChunk) GetIsFinal() bool {
 		return x.IsFinal
 	}
 	return false
+}
+
+func (x *AudioChunk) GetFormat() SpeechFormat {
+	if x != nil {
+		return x.Format
+	}
+	return SpeechFormat_SPEECH_FORMAT_PCM
 }
 
 type StreamInput struct {
@@ -6813,20 +6882,22 @@ const file_vox_proto_rawDesc = "" +
 	"\n" +
 	"confidence\x18\x04 \x01(\x02H\x00R\n" +
 	"confidence\x88\x01\x01B\r\n" +
-	"\v_confidence\"\xcf\x01\n" +
+	"\v_confidence\"\xfa\x01\n" +
 	"\x11SynthesizeRequest\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12\x14\n" +
 	"\x05input\x18\x02 \x01(\tR\x05input\x12\x14\n" +
 	"\x05voice\x18\x03 \x01(\tR\x05voice\x12\x14\n" +
 	"\x05speed\x18\x04 \x01(\x02R\x05speed\x12\x1a\n" +
 	"\blanguage\x18\x05 \x01(\tR\blanguage\x12/\n" +
-	"\x06params\x18\a \x01(\v2\x17.google.protobuf.StructR\x06paramsJ\x04\b\x06\x10\aR\x0fresponse_format\"^\n" +
+	"\x06params\x18\a \x01(\v2\x17.google.protobuf.StructR\x06params\x12)\n" +
+	"\x06format\x18\b \x01(\x0e2\x11.vox.SpeechFormatR\x06formatJ\x04\b\x06\x10\aR\x0fresponse_format\"\x89\x01\n" +
 	"\n" +
 	"AudioChunk\x12\x14\n" +
 	"\x05audio\x18\x01 \x01(\fR\x05audio\x12\x1f\n" +
 	"\vsample_rate\x18\x02 \x01(\x05R\n" +
 	"sampleRate\x12\x19\n" +
-	"\bis_final\x18\x03 \x01(\bR\aisFinal\"\x92\x02\n" +
+	"\bis_final\x18\x03 \x01(\bR\aisFinal\x12)\n" +
+	"\x06format\x18\x04 \x01(\x0e2\x11.vox.SpeechFormatR\x06format\"\x92\x02\n" +
 	"\vStreamInput\x12+\n" +
 	"\x06config\x18\x01 \x01(\v2\x11.vox.StreamConfigH\x00R\x06config\x12'\n" +
 	"\x05audio\x18\x02 \x01(\v2\x0f.vox.AudioFrameH\x00R\x05audio\x12/\n" +
@@ -7277,7 +7348,11 @@ const file_vox_proto_rawDesc = "" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12 \n" +
 	"\vrecoverable\x18\x03 \x01(\bR\vrecoverable\x12#\n" +
-	"\rgeneration_id\x18\x04 \x01(\tR\fgenerationId2\x81\x01\n" +
+	"\rgeneration_id\x18\x04 \x01(\tR\fgenerationId*T\n" +
+	"\fSpeechFormat\x12\x15\n" +
+	"\x11SPEECH_FORMAT_PCM\x10\x00\x12\x15\n" +
+	"\x11SPEECH_FORMAT_MP3\x10\x01\x12\x16\n" +
+	"\x12SPEECH_FORMAT_OPUS\x10\x022\x81\x01\n" +
 	"\rHealthService\x121\n" +
 	"\x06Health\x12\x12.vox.HealthRequest\x1a\x13.vox.HealthResponse\x12=\n" +
 	"\n" +
@@ -7319,227 +7394,231 @@ func file_vox_proto_rawDescGZIP() []byte {
 	return file_vox_proto_rawDescData
 }
 
+var file_vox_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_vox_proto_msgTypes = make([]protoimpl.MessageInfo, 93)
 var file_vox_proto_goTypes = []any{
-	(*HealthRequest)(nil),                         // 0: vox.HealthRequest
-	(*HealthResponse)(nil),                        // 1: vox.HealthResponse
-	(*ListLoadedRequest)(nil),                     // 2: vox.ListLoadedRequest
-	(*ListLoadedResponse)(nil),                    // 3: vox.ListLoadedResponse
-	(*LoadedModel)(nil),                           // 4: vox.LoadedModel
-	(*PullRequest)(nil),                           // 5: vox.PullRequest
-	(*PullProgress)(nil),                          // 6: vox.PullProgress
-	(*ListModelsRequest)(nil),                     // 7: vox.ListModelsRequest
-	(*ListModelsResponse)(nil),                    // 8: vox.ListModelsResponse
-	(*ModelInfo)(nil),                             // 9: vox.ModelInfo
-	(*ShowRequest)(nil),                           // 10: vox.ShowRequest
-	(*ShowResponse)(nil),                          // 11: vox.ShowResponse
-	(*LayerInfo)(nil),                             // 12: vox.LayerInfo
-	(*DeleteRequest)(nil),                         // 13: vox.DeleteRequest
-	(*DeleteResponse)(nil),                        // 14: vox.DeleteResponse
-	(*TranscribeRequest)(nil),                     // 15: vox.TranscribeRequest
-	(*TranscribeResponse)(nil),                    // 16: vox.TranscribeResponse
-	(*Entity)(nil),                                // 17: vox.Entity
-	(*AnnotateRequest)(nil),                       // 18: vox.AnnotateRequest
-	(*AnnotateResponse)(nil),                      // 19: vox.AnnotateResponse
-	(*TranscriptSegment)(nil),                     // 20: vox.TranscriptSegment
-	(*WordTimestamp)(nil),                         // 21: vox.WordTimestamp
-	(*SynthesizeRequest)(nil),                     // 22: vox.SynthesizeRequest
-	(*AudioChunk)(nil),                            // 23: vox.AudioChunk
-	(*StreamInput)(nil),                           // 24: vox.StreamInput
-	(*EndOfStream)(nil),                           // 25: vox.EndOfStream
-	(*StreamConfig)(nil),                          // 26: vox.StreamConfig
-	(*AudioFrame)(nil),                            // 27: vox.AudioFrame
-	(*OpusFrame)(nil),                             // 28: vox.OpusFrame
-	(*EncodedAudioFrame)(nil),                     // 29: vox.EncodedAudioFrame
-	(*StreamOutput)(nil),                          // 30: vox.StreamOutput
-	(*StreamReady)(nil),                           // 31: vox.StreamReady
-	(*StreamSpeechStarted)(nil),                   // 32: vox.StreamSpeechStarted
-	(*StreamSpeechStopped)(nil),                   // 33: vox.StreamSpeechStopped
-	(*StreamTranscriptResult)(nil),                // 34: vox.StreamTranscriptResult
-	(*StreamErrorMessage)(nil),                    // 35: vox.StreamErrorMessage
-	(*ListVoicesRequest)(nil),                     // 36: vox.ListVoicesRequest
-	(*ListVoicesResponse)(nil),                    // 37: vox.ListVoicesResponse
-	(*CreateVoiceRequest)(nil),                    // 38: vox.CreateVoiceRequest
-	(*CreateVoiceResponse)(nil),                   // 39: vox.CreateVoiceResponse
-	(*DeleteVoiceRequest)(nil),                    // 40: vox.DeleteVoiceRequest
-	(*DeleteVoiceResponse)(nil),                   // 41: vox.DeleteVoiceResponse
-	(*VoiceInfo)(nil),                             // 42: vox.VoiceInfo
-	(*RtcCreateSessionRequest)(nil),               // 43: vox.RtcCreateSessionRequest
-	(*RtcIceServer)(nil),                          // 44: vox.RtcIceServer
-	(*RtcSessionBootstrap)(nil),                   // 45: vox.RtcSessionBootstrap
-	(*RtcSessionDescription)(nil),                 // 46: vox.RtcSessionDescription
-	(*RtcControlAnswer)(nil),                      // 47: vox.RtcControlAnswer
-	(*RtcIceCandidate)(nil),                       // 48: vox.RtcIceCandidate
-	(*RtcIceCandidatesComplete)(nil),              // 49: vox.RtcIceCandidatesComplete
-	(*RtcControlOffer)(nil),                       // 50: vox.RtcControlOffer
-	(*RtcControlClose)(nil),                       // 51: vox.RtcControlClose
-	(*RtcControlClosed)(nil),                      // 52: vox.RtcControlClosed
-	(*RtcSignalingError)(nil),                     // 53: vox.RtcSignalingError
-	(*RtcWireEvent)(nil),                          // 54: vox.RtcWireEvent
-	(*ConverseClientMessage)(nil),                 // 55: vox.ConverseClientMessage
-	(*RtcControlClientMessage)(nil),               // 56: vox.RtcControlClientMessage
-	(*RtcControlServerMessage)(nil),               // 57: vox.RtcControlServerMessage
-	(*RtcControlAttach)(nil),                      // 58: vox.RtcControlAttach
-	(*ConverseServerMessage)(nil),                 // 59: vox.ConverseServerMessage
-	(*RtcSessionAttached)(nil),                    // 60: vox.RtcSessionAttached
-	(*RtcClientEvent)(nil),                        // 61: vox.RtcClientEvent
-	(*ConversationResponseCommitted)(nil),         // 62: vox.ConversationResponseCommitted
-	(*ConversationTurnPolicy)(nil),                // 63: vox.ConversationTurnPolicy
-	(*ConversationSessionUpdate)(nil),             // 64: vox.ConversationSessionUpdate
-	(*ConversationAudioAppend)(nil),               // 65: vox.ConversationAudioAppend
-	(*ConversationResponseOutput)(nil),            // 66: vox.ConversationResponseOutput
-	(*ConversationResponseStart)(nil),             // 67: vox.ConversationResponseStart
-	(*ConversationResponseDelta)(nil),             // 68: vox.ConversationResponseDelta
-	(*ConversationResponseCommit)(nil),            // 69: vox.ConversationResponseCommit
-	(*ConversationResponseCancel)(nil),            // 70: vox.ConversationResponseCancel
-	(*ConversationResponseReplaceText)(nil),       // 71: vox.ConversationResponseReplaceText
-	(*ConversationSessionCreated)(nil),            // 72: vox.ConversationSessionCreated
-	(*ConversationSpeechStarted)(nil),             // 73: vox.ConversationSpeechStarted
-	(*ConversationSpeechStopped)(nil),             // 74: vox.ConversationSpeechStopped
-	(*ConversationTranscriptDelta)(nil),           // 75: vox.ConversationTranscriptDelta
-	(*ConversationTurnPreview)(nil),               // 76: vox.ConversationTurnPreview
-	(*ConversationTurnPreviewRevoked)(nil),        // 77: vox.ConversationTurnPreviewRevoked
-	(*ConversationTranscriptDone)(nil),            // 78: vox.ConversationTranscriptDone
-	(*ConversationResponseCreated)(nil),           // 79: vox.ConversationResponseCreated
-	(*ConversationAudioDelta)(nil),                // 80: vox.ConversationAudioDelta
-	(*ConversationAudioClear)(nil),                // 81: vox.ConversationAudioClear
-	(*ConversationAudioSuspend)(nil),              // 82: vox.ConversationAudioSuspend
-	(*ConversationAudioResume)(nil),               // 83: vox.ConversationAudioResume
-	(*ConversationInterruptionDetected)(nil),      // 84: vox.ConversationInterruptionDetected
-	(*ConversationInterruptionFalsePositive)(nil), // 85: vox.ConversationInterruptionFalsePositive
-	(*ConversationTurnEouPredicted)(nil),          // 86: vox.ConversationTurnEouPredicted
-	(*ConversationResponseDone)(nil),              // 87: vox.ConversationResponseDone
-	(*ConversationResponseCancelled)(nil),         // 88: vox.ConversationResponseCancelled
-	(*ConversationResponseSpokenText)(nil),        // 89: vox.ConversationResponseSpokenText
-	(*ConversationStateChanged)(nil),              // 90: vox.ConversationStateChanged
-	(*ConversationError)(nil),                     // 91: vox.ConversationError
-	nil,                                           // 92: vox.ShowResponse.ConfigEntry
-	(*structpb.Struct)(nil),                       // 93: google.protobuf.Struct
+	(SpeechFormat)(0),                             // 0: vox.SpeechFormat
+	(*HealthRequest)(nil),                         // 1: vox.HealthRequest
+	(*HealthResponse)(nil),                        // 2: vox.HealthResponse
+	(*ListLoadedRequest)(nil),                     // 3: vox.ListLoadedRequest
+	(*ListLoadedResponse)(nil),                    // 4: vox.ListLoadedResponse
+	(*LoadedModel)(nil),                           // 5: vox.LoadedModel
+	(*PullRequest)(nil),                           // 6: vox.PullRequest
+	(*PullProgress)(nil),                          // 7: vox.PullProgress
+	(*ListModelsRequest)(nil),                     // 8: vox.ListModelsRequest
+	(*ListModelsResponse)(nil),                    // 9: vox.ListModelsResponse
+	(*ModelInfo)(nil),                             // 10: vox.ModelInfo
+	(*ShowRequest)(nil),                           // 11: vox.ShowRequest
+	(*ShowResponse)(nil),                          // 12: vox.ShowResponse
+	(*LayerInfo)(nil),                             // 13: vox.LayerInfo
+	(*DeleteRequest)(nil),                         // 14: vox.DeleteRequest
+	(*DeleteResponse)(nil),                        // 15: vox.DeleteResponse
+	(*TranscribeRequest)(nil),                     // 16: vox.TranscribeRequest
+	(*TranscribeResponse)(nil),                    // 17: vox.TranscribeResponse
+	(*Entity)(nil),                                // 18: vox.Entity
+	(*AnnotateRequest)(nil),                       // 19: vox.AnnotateRequest
+	(*AnnotateResponse)(nil),                      // 20: vox.AnnotateResponse
+	(*TranscriptSegment)(nil),                     // 21: vox.TranscriptSegment
+	(*WordTimestamp)(nil),                         // 22: vox.WordTimestamp
+	(*SynthesizeRequest)(nil),                     // 23: vox.SynthesizeRequest
+	(*AudioChunk)(nil),                            // 24: vox.AudioChunk
+	(*StreamInput)(nil),                           // 25: vox.StreamInput
+	(*EndOfStream)(nil),                           // 26: vox.EndOfStream
+	(*StreamConfig)(nil),                          // 27: vox.StreamConfig
+	(*AudioFrame)(nil),                            // 28: vox.AudioFrame
+	(*OpusFrame)(nil),                             // 29: vox.OpusFrame
+	(*EncodedAudioFrame)(nil),                     // 30: vox.EncodedAudioFrame
+	(*StreamOutput)(nil),                          // 31: vox.StreamOutput
+	(*StreamReady)(nil),                           // 32: vox.StreamReady
+	(*StreamSpeechStarted)(nil),                   // 33: vox.StreamSpeechStarted
+	(*StreamSpeechStopped)(nil),                   // 34: vox.StreamSpeechStopped
+	(*StreamTranscriptResult)(nil),                // 35: vox.StreamTranscriptResult
+	(*StreamErrorMessage)(nil),                    // 36: vox.StreamErrorMessage
+	(*ListVoicesRequest)(nil),                     // 37: vox.ListVoicesRequest
+	(*ListVoicesResponse)(nil),                    // 38: vox.ListVoicesResponse
+	(*CreateVoiceRequest)(nil),                    // 39: vox.CreateVoiceRequest
+	(*CreateVoiceResponse)(nil),                   // 40: vox.CreateVoiceResponse
+	(*DeleteVoiceRequest)(nil),                    // 41: vox.DeleteVoiceRequest
+	(*DeleteVoiceResponse)(nil),                   // 42: vox.DeleteVoiceResponse
+	(*VoiceInfo)(nil),                             // 43: vox.VoiceInfo
+	(*RtcCreateSessionRequest)(nil),               // 44: vox.RtcCreateSessionRequest
+	(*RtcIceServer)(nil),                          // 45: vox.RtcIceServer
+	(*RtcSessionBootstrap)(nil),                   // 46: vox.RtcSessionBootstrap
+	(*RtcSessionDescription)(nil),                 // 47: vox.RtcSessionDescription
+	(*RtcControlAnswer)(nil),                      // 48: vox.RtcControlAnswer
+	(*RtcIceCandidate)(nil),                       // 49: vox.RtcIceCandidate
+	(*RtcIceCandidatesComplete)(nil),              // 50: vox.RtcIceCandidatesComplete
+	(*RtcControlOffer)(nil),                       // 51: vox.RtcControlOffer
+	(*RtcControlClose)(nil),                       // 52: vox.RtcControlClose
+	(*RtcControlClosed)(nil),                      // 53: vox.RtcControlClosed
+	(*RtcSignalingError)(nil),                     // 54: vox.RtcSignalingError
+	(*RtcWireEvent)(nil),                          // 55: vox.RtcWireEvent
+	(*ConverseClientMessage)(nil),                 // 56: vox.ConverseClientMessage
+	(*RtcControlClientMessage)(nil),               // 57: vox.RtcControlClientMessage
+	(*RtcControlServerMessage)(nil),               // 58: vox.RtcControlServerMessage
+	(*RtcControlAttach)(nil),                      // 59: vox.RtcControlAttach
+	(*ConverseServerMessage)(nil),                 // 60: vox.ConverseServerMessage
+	(*RtcSessionAttached)(nil),                    // 61: vox.RtcSessionAttached
+	(*RtcClientEvent)(nil),                        // 62: vox.RtcClientEvent
+	(*ConversationResponseCommitted)(nil),         // 63: vox.ConversationResponseCommitted
+	(*ConversationTurnPolicy)(nil),                // 64: vox.ConversationTurnPolicy
+	(*ConversationSessionUpdate)(nil),             // 65: vox.ConversationSessionUpdate
+	(*ConversationAudioAppend)(nil),               // 66: vox.ConversationAudioAppend
+	(*ConversationResponseOutput)(nil),            // 67: vox.ConversationResponseOutput
+	(*ConversationResponseStart)(nil),             // 68: vox.ConversationResponseStart
+	(*ConversationResponseDelta)(nil),             // 69: vox.ConversationResponseDelta
+	(*ConversationResponseCommit)(nil),            // 70: vox.ConversationResponseCommit
+	(*ConversationResponseCancel)(nil),            // 71: vox.ConversationResponseCancel
+	(*ConversationResponseReplaceText)(nil),       // 72: vox.ConversationResponseReplaceText
+	(*ConversationSessionCreated)(nil),            // 73: vox.ConversationSessionCreated
+	(*ConversationSpeechStarted)(nil),             // 74: vox.ConversationSpeechStarted
+	(*ConversationSpeechStopped)(nil),             // 75: vox.ConversationSpeechStopped
+	(*ConversationTranscriptDelta)(nil),           // 76: vox.ConversationTranscriptDelta
+	(*ConversationTurnPreview)(nil),               // 77: vox.ConversationTurnPreview
+	(*ConversationTurnPreviewRevoked)(nil),        // 78: vox.ConversationTurnPreviewRevoked
+	(*ConversationTranscriptDone)(nil),            // 79: vox.ConversationTranscriptDone
+	(*ConversationResponseCreated)(nil),           // 80: vox.ConversationResponseCreated
+	(*ConversationAudioDelta)(nil),                // 81: vox.ConversationAudioDelta
+	(*ConversationAudioClear)(nil),                // 82: vox.ConversationAudioClear
+	(*ConversationAudioSuspend)(nil),              // 83: vox.ConversationAudioSuspend
+	(*ConversationAudioResume)(nil),               // 84: vox.ConversationAudioResume
+	(*ConversationInterruptionDetected)(nil),      // 85: vox.ConversationInterruptionDetected
+	(*ConversationInterruptionFalsePositive)(nil), // 86: vox.ConversationInterruptionFalsePositive
+	(*ConversationTurnEouPredicted)(nil),          // 87: vox.ConversationTurnEouPredicted
+	(*ConversationResponseDone)(nil),              // 88: vox.ConversationResponseDone
+	(*ConversationResponseCancelled)(nil),         // 89: vox.ConversationResponseCancelled
+	(*ConversationResponseSpokenText)(nil),        // 90: vox.ConversationResponseSpokenText
+	(*ConversationStateChanged)(nil),              // 91: vox.ConversationStateChanged
+	(*ConversationError)(nil),                     // 92: vox.ConversationError
+	nil,                                           // 93: vox.ShowResponse.ConfigEntry
+	(*structpb.Struct)(nil),                       // 94: google.protobuf.Struct
 }
 var file_vox_proto_depIdxs = []int32{
-	4,   // 0: vox.ListLoadedResponse.models:type_name -> vox.LoadedModel
-	9,   // 1: vox.ListModelsResponse.models:type_name -> vox.ModelInfo
-	92,  // 2: vox.ShowResponse.config:type_name -> vox.ShowResponse.ConfigEntry
-	12,  // 3: vox.ShowResponse.layers:type_name -> vox.LayerInfo
-	20,  // 4: vox.TranscribeResponse.segments:type_name -> vox.TranscriptSegment
-	17,  // 5: vox.TranscribeResponse.entities:type_name -> vox.Entity
-	93,  // 6: vox.TranscribeResponse.speech_context:type_name -> google.protobuf.Struct
-	17,  // 7: vox.AnnotateResponse.entities:type_name -> vox.Entity
-	21,  // 8: vox.TranscriptSegment.words:type_name -> vox.WordTimestamp
-	93,  // 9: vox.SynthesizeRequest.params:type_name -> google.protobuf.Struct
-	26,  // 10: vox.StreamInput.config:type_name -> vox.StreamConfig
-	27,  // 11: vox.StreamInput.audio:type_name -> vox.AudioFrame
-	28,  // 12: vox.StreamInput.opus_frame:type_name -> vox.OpusFrame
-	29,  // 13: vox.StreamInput.encoded_audio:type_name -> vox.EncodedAudioFrame
-	25,  // 14: vox.StreamInput.end_of_stream:type_name -> vox.EndOfStream
-	31,  // 15: vox.StreamOutput.ready:type_name -> vox.StreamReady
-	32,  // 16: vox.StreamOutput.speech_started:type_name -> vox.StreamSpeechStarted
-	33,  // 17: vox.StreamOutput.speech_stopped:type_name -> vox.StreamSpeechStopped
-	34,  // 18: vox.StreamOutput.transcript:type_name -> vox.StreamTranscriptResult
-	35,  // 19: vox.StreamOutput.error:type_name -> vox.StreamErrorMessage
-	17,  // 20: vox.StreamTranscriptResult.entities:type_name -> vox.Entity
-	21,  // 21: vox.StreamTranscriptResult.words:type_name -> vox.WordTimestamp
-	20,  // 22: vox.StreamTranscriptResult.segments:type_name -> vox.TranscriptSegment
-	93,  // 23: vox.StreamTranscriptResult.speech_context:type_name -> google.protobuf.Struct
-	42,  // 24: vox.ListVoicesResponse.voices:type_name -> vox.VoiceInfo
-	42,  // 25: vox.CreateVoiceResponse.voice:type_name -> vox.VoiceInfo
-	44,  // 26: vox.RtcSessionBootstrap.ice_servers:type_name -> vox.RtcIceServer
-	46,  // 27: vox.RtcControlAnswer.answer:type_name -> vox.RtcSessionDescription
-	46,  // 28: vox.RtcControlOffer.offer:type_name -> vox.RtcSessionDescription
-	64,  // 29: vox.ConverseClientMessage.session_update:type_name -> vox.ConversationSessionUpdate
-	65,  // 30: vox.ConverseClientMessage.audio_append:type_name -> vox.ConversationAudioAppend
-	70,  // 31: vox.ConverseClientMessage.response_cancel:type_name -> vox.ConversationResponseCancel
-	67,  // 32: vox.ConverseClientMessage.response_start:type_name -> vox.ConversationResponseStart
-	68,  // 33: vox.ConverseClientMessage.response_delta:type_name -> vox.ConversationResponseDelta
-	69,  // 34: vox.ConverseClientMessage.response_commit:type_name -> vox.ConversationResponseCommit
-	71,  // 35: vox.ConverseClientMessage.response_replace_text:type_name -> vox.ConversationResponseReplaceText
-	58,  // 36: vox.RtcControlClientMessage.attach:type_name -> vox.RtcControlAttach
-	64,  // 37: vox.RtcControlClientMessage.session_update:type_name -> vox.ConversationSessionUpdate
-	70,  // 38: vox.RtcControlClientMessage.response_cancel:type_name -> vox.ConversationResponseCancel
-	67,  // 39: vox.RtcControlClientMessage.response_start:type_name -> vox.ConversationResponseStart
-	68,  // 40: vox.RtcControlClientMessage.response_delta:type_name -> vox.ConversationResponseDelta
-	69,  // 41: vox.RtcControlClientMessage.response_commit:type_name -> vox.ConversationResponseCommit
-	61,  // 42: vox.RtcControlClientMessage.client_event:type_name -> vox.RtcClientEvent
-	71,  // 43: vox.RtcControlClientMessage.response_replace_text:type_name -> vox.ConversationResponseReplaceText
-	50,  // 44: vox.RtcControlClientMessage.offer:type_name -> vox.RtcControlOffer
-	48,  // 45: vox.RtcControlClientMessage.candidate:type_name -> vox.RtcIceCandidate
-	49,  // 46: vox.RtcControlClientMessage.candidates_complete:type_name -> vox.RtcIceCandidatesComplete
-	51,  // 47: vox.RtcControlClientMessage.close:type_name -> vox.RtcControlClose
-	60,  // 48: vox.RtcControlServerMessage.attached:type_name -> vox.RtcSessionAttached
-	47,  // 49: vox.RtcControlServerMessage.answer:type_name -> vox.RtcControlAnswer
-	48,  // 50: vox.RtcControlServerMessage.candidate:type_name -> vox.RtcIceCandidate
-	49,  // 51: vox.RtcControlServerMessage.candidates_complete:type_name -> vox.RtcIceCandidatesComplete
-	59,  // 52: vox.RtcControlServerMessage.conversation:type_name -> vox.ConverseServerMessage
-	53,  // 53: vox.RtcControlServerMessage.error:type_name -> vox.RtcSignalingError
-	52,  // 54: vox.RtcControlServerMessage.closed:type_name -> vox.RtcControlClosed
-	61,  // 55: vox.RtcControlServerMessage.browser_event:type_name -> vox.RtcClientEvent
-	54,  // 56: vox.RtcControlServerMessage.event:type_name -> vox.RtcWireEvent
-	72,  // 57: vox.ConverseServerMessage.session_created:type_name -> vox.ConversationSessionCreated
-	73,  // 58: vox.ConverseServerMessage.speech_started:type_name -> vox.ConversationSpeechStarted
-	74,  // 59: vox.ConverseServerMessage.speech_stopped:type_name -> vox.ConversationSpeechStopped
-	78,  // 60: vox.ConverseServerMessage.transcript_done:type_name -> vox.ConversationTranscriptDone
-	79,  // 61: vox.ConverseServerMessage.response_created:type_name -> vox.ConversationResponseCreated
-	80,  // 62: vox.ConverseServerMessage.audio_delta:type_name -> vox.ConversationAudioDelta
-	87,  // 63: vox.ConverseServerMessage.response_done:type_name -> vox.ConversationResponseDone
-	88,  // 64: vox.ConverseServerMessage.response_cancelled:type_name -> vox.ConversationResponseCancelled
-	90,  // 65: vox.ConverseServerMessage.state_changed:type_name -> vox.ConversationStateChanged
-	91,  // 66: vox.ConverseServerMessage.error:type_name -> vox.ConversationError
-	62,  // 67: vox.ConverseServerMessage.response_committed:type_name -> vox.ConversationResponseCommitted
-	81,  // 68: vox.ConverseServerMessage.audio_clear:type_name -> vox.ConversationAudioClear
-	84,  // 69: vox.ConverseServerMessage.interruption_detected:type_name -> vox.ConversationInterruptionDetected
-	85,  // 70: vox.ConverseServerMessage.interruption_false_positive:type_name -> vox.ConversationInterruptionFalsePositive
-	86,  // 71: vox.ConverseServerMessage.turn_eou_predicted:type_name -> vox.ConversationTurnEouPredicted
-	75,  // 72: vox.ConverseServerMessage.transcript_delta:type_name -> vox.ConversationTranscriptDelta
-	82,  // 73: vox.ConverseServerMessage.audio_suspend:type_name -> vox.ConversationAudioSuspend
-	83,  // 74: vox.ConverseServerMessage.audio_resume:type_name -> vox.ConversationAudioResume
-	89,  // 75: vox.ConverseServerMessage.response_spoken_text:type_name -> vox.ConversationResponseSpokenText
-	76,  // 76: vox.ConverseServerMessage.turn_preview:type_name -> vox.ConversationTurnPreview
-	77,  // 77: vox.ConverseServerMessage.turn_preview_revoked:type_name -> vox.ConversationTurnPreviewRevoked
-	63,  // 78: vox.ConversationSessionUpdate.policy:type_name -> vox.ConversationTurnPolicy
-	93,  // 79: vox.ConversationResponseOutput.params:type_name -> google.protobuf.Struct
-	66,  // 80: vox.ConversationResponseStart.output:type_name -> vox.ConversationResponseOutput
-	63,  // 81: vox.ConversationSessionCreated.policy:type_name -> vox.ConversationTurnPolicy
-	17,  // 82: vox.ConversationTranscriptDone.entities:type_name -> vox.Entity
-	21,  // 83: vox.ConversationTranscriptDone.words:type_name -> vox.WordTimestamp
-	93,  // 84: vox.ConversationTranscriptDone.speech_context:type_name -> google.protobuf.Struct
-	66,  // 85: vox.ConversationResponseCreated.output:type_name -> vox.ConversationResponseOutput
-	0,   // 86: vox.HealthService.Health:input_type -> vox.HealthRequest
-	2,   // 87: vox.HealthService.ListLoaded:input_type -> vox.ListLoadedRequest
-	5,   // 88: vox.ModelService.Pull:input_type -> vox.PullRequest
-	7,   // 89: vox.ModelService.List:input_type -> vox.ListModelsRequest
-	10,  // 90: vox.ModelService.Show:input_type -> vox.ShowRequest
-	13,  // 91: vox.ModelService.Delete:input_type -> vox.DeleteRequest
-	15,  // 92: vox.TranscriptionService.Transcribe:input_type -> vox.TranscribeRequest
-	18,  // 93: vox.TranscriptionService.Annotate:input_type -> vox.AnnotateRequest
-	22,  // 94: vox.SynthesisService.Synthesize:input_type -> vox.SynthesizeRequest
-	36,  // 95: vox.SynthesisService.ListVoices:input_type -> vox.ListVoicesRequest
-	38,  // 96: vox.SynthesisService.CreateVoice:input_type -> vox.CreateVoiceRequest
-	40,  // 97: vox.SynthesisService.DeleteVoice:input_type -> vox.DeleteVoiceRequest
-	24,  // 98: vox.StreamingService.StreamTranscribe:input_type -> vox.StreamInput
-	55,  // 99: vox.ConversationService.Converse:input_type -> vox.ConverseClientMessage
-	43,  // 100: vox.RtcService.CreateSession:input_type -> vox.RtcCreateSessionRequest
-	56,  // 101: vox.RtcService.Control:input_type -> vox.RtcControlClientMessage
-	1,   // 102: vox.HealthService.Health:output_type -> vox.HealthResponse
-	3,   // 103: vox.HealthService.ListLoaded:output_type -> vox.ListLoadedResponse
-	6,   // 104: vox.ModelService.Pull:output_type -> vox.PullProgress
-	8,   // 105: vox.ModelService.List:output_type -> vox.ListModelsResponse
-	11,  // 106: vox.ModelService.Show:output_type -> vox.ShowResponse
-	14,  // 107: vox.ModelService.Delete:output_type -> vox.DeleteResponse
-	16,  // 108: vox.TranscriptionService.Transcribe:output_type -> vox.TranscribeResponse
-	19,  // 109: vox.TranscriptionService.Annotate:output_type -> vox.AnnotateResponse
-	23,  // 110: vox.SynthesisService.Synthesize:output_type -> vox.AudioChunk
-	37,  // 111: vox.SynthesisService.ListVoices:output_type -> vox.ListVoicesResponse
-	39,  // 112: vox.SynthesisService.CreateVoice:output_type -> vox.CreateVoiceResponse
-	41,  // 113: vox.SynthesisService.DeleteVoice:output_type -> vox.DeleteVoiceResponse
-	30,  // 114: vox.StreamingService.StreamTranscribe:output_type -> vox.StreamOutput
-	59,  // 115: vox.ConversationService.Converse:output_type -> vox.ConverseServerMessage
-	45,  // 116: vox.RtcService.CreateSession:output_type -> vox.RtcSessionBootstrap
-	57,  // 117: vox.RtcService.Control:output_type -> vox.RtcControlServerMessage
-	102, // [102:118] is the sub-list for method output_type
-	86,  // [86:102] is the sub-list for method input_type
-	86,  // [86:86] is the sub-list for extension type_name
-	86,  // [86:86] is the sub-list for extension extendee
-	0,   // [0:86] is the sub-list for field type_name
+	5,   // 0: vox.ListLoadedResponse.models:type_name -> vox.LoadedModel
+	10,  // 1: vox.ListModelsResponse.models:type_name -> vox.ModelInfo
+	93,  // 2: vox.ShowResponse.config:type_name -> vox.ShowResponse.ConfigEntry
+	13,  // 3: vox.ShowResponse.layers:type_name -> vox.LayerInfo
+	21,  // 4: vox.TranscribeResponse.segments:type_name -> vox.TranscriptSegment
+	18,  // 5: vox.TranscribeResponse.entities:type_name -> vox.Entity
+	94,  // 6: vox.TranscribeResponse.speech_context:type_name -> google.protobuf.Struct
+	18,  // 7: vox.AnnotateResponse.entities:type_name -> vox.Entity
+	22,  // 8: vox.TranscriptSegment.words:type_name -> vox.WordTimestamp
+	94,  // 9: vox.SynthesizeRequest.params:type_name -> google.protobuf.Struct
+	0,   // 10: vox.SynthesizeRequest.format:type_name -> vox.SpeechFormat
+	0,   // 11: vox.AudioChunk.format:type_name -> vox.SpeechFormat
+	27,  // 12: vox.StreamInput.config:type_name -> vox.StreamConfig
+	28,  // 13: vox.StreamInput.audio:type_name -> vox.AudioFrame
+	29,  // 14: vox.StreamInput.opus_frame:type_name -> vox.OpusFrame
+	30,  // 15: vox.StreamInput.encoded_audio:type_name -> vox.EncodedAudioFrame
+	26,  // 16: vox.StreamInput.end_of_stream:type_name -> vox.EndOfStream
+	32,  // 17: vox.StreamOutput.ready:type_name -> vox.StreamReady
+	33,  // 18: vox.StreamOutput.speech_started:type_name -> vox.StreamSpeechStarted
+	34,  // 19: vox.StreamOutput.speech_stopped:type_name -> vox.StreamSpeechStopped
+	35,  // 20: vox.StreamOutput.transcript:type_name -> vox.StreamTranscriptResult
+	36,  // 21: vox.StreamOutput.error:type_name -> vox.StreamErrorMessage
+	18,  // 22: vox.StreamTranscriptResult.entities:type_name -> vox.Entity
+	22,  // 23: vox.StreamTranscriptResult.words:type_name -> vox.WordTimestamp
+	21,  // 24: vox.StreamTranscriptResult.segments:type_name -> vox.TranscriptSegment
+	94,  // 25: vox.StreamTranscriptResult.speech_context:type_name -> google.protobuf.Struct
+	43,  // 26: vox.ListVoicesResponse.voices:type_name -> vox.VoiceInfo
+	43,  // 27: vox.CreateVoiceResponse.voice:type_name -> vox.VoiceInfo
+	45,  // 28: vox.RtcSessionBootstrap.ice_servers:type_name -> vox.RtcIceServer
+	47,  // 29: vox.RtcControlAnswer.answer:type_name -> vox.RtcSessionDescription
+	47,  // 30: vox.RtcControlOffer.offer:type_name -> vox.RtcSessionDescription
+	65,  // 31: vox.ConverseClientMessage.session_update:type_name -> vox.ConversationSessionUpdate
+	66,  // 32: vox.ConverseClientMessage.audio_append:type_name -> vox.ConversationAudioAppend
+	71,  // 33: vox.ConverseClientMessage.response_cancel:type_name -> vox.ConversationResponseCancel
+	68,  // 34: vox.ConverseClientMessage.response_start:type_name -> vox.ConversationResponseStart
+	69,  // 35: vox.ConverseClientMessage.response_delta:type_name -> vox.ConversationResponseDelta
+	70,  // 36: vox.ConverseClientMessage.response_commit:type_name -> vox.ConversationResponseCommit
+	72,  // 37: vox.ConverseClientMessage.response_replace_text:type_name -> vox.ConversationResponseReplaceText
+	59,  // 38: vox.RtcControlClientMessage.attach:type_name -> vox.RtcControlAttach
+	65,  // 39: vox.RtcControlClientMessage.session_update:type_name -> vox.ConversationSessionUpdate
+	71,  // 40: vox.RtcControlClientMessage.response_cancel:type_name -> vox.ConversationResponseCancel
+	68,  // 41: vox.RtcControlClientMessage.response_start:type_name -> vox.ConversationResponseStart
+	69,  // 42: vox.RtcControlClientMessage.response_delta:type_name -> vox.ConversationResponseDelta
+	70,  // 43: vox.RtcControlClientMessage.response_commit:type_name -> vox.ConversationResponseCommit
+	62,  // 44: vox.RtcControlClientMessage.client_event:type_name -> vox.RtcClientEvent
+	72,  // 45: vox.RtcControlClientMessage.response_replace_text:type_name -> vox.ConversationResponseReplaceText
+	51,  // 46: vox.RtcControlClientMessage.offer:type_name -> vox.RtcControlOffer
+	49,  // 47: vox.RtcControlClientMessage.candidate:type_name -> vox.RtcIceCandidate
+	50,  // 48: vox.RtcControlClientMessage.candidates_complete:type_name -> vox.RtcIceCandidatesComplete
+	52,  // 49: vox.RtcControlClientMessage.close:type_name -> vox.RtcControlClose
+	61,  // 50: vox.RtcControlServerMessage.attached:type_name -> vox.RtcSessionAttached
+	48,  // 51: vox.RtcControlServerMessage.answer:type_name -> vox.RtcControlAnswer
+	49,  // 52: vox.RtcControlServerMessage.candidate:type_name -> vox.RtcIceCandidate
+	50,  // 53: vox.RtcControlServerMessage.candidates_complete:type_name -> vox.RtcIceCandidatesComplete
+	60,  // 54: vox.RtcControlServerMessage.conversation:type_name -> vox.ConverseServerMessage
+	54,  // 55: vox.RtcControlServerMessage.error:type_name -> vox.RtcSignalingError
+	53,  // 56: vox.RtcControlServerMessage.closed:type_name -> vox.RtcControlClosed
+	62,  // 57: vox.RtcControlServerMessage.browser_event:type_name -> vox.RtcClientEvent
+	55,  // 58: vox.RtcControlServerMessage.event:type_name -> vox.RtcWireEvent
+	73,  // 59: vox.ConverseServerMessage.session_created:type_name -> vox.ConversationSessionCreated
+	74,  // 60: vox.ConverseServerMessage.speech_started:type_name -> vox.ConversationSpeechStarted
+	75,  // 61: vox.ConverseServerMessage.speech_stopped:type_name -> vox.ConversationSpeechStopped
+	79,  // 62: vox.ConverseServerMessage.transcript_done:type_name -> vox.ConversationTranscriptDone
+	80,  // 63: vox.ConverseServerMessage.response_created:type_name -> vox.ConversationResponseCreated
+	81,  // 64: vox.ConverseServerMessage.audio_delta:type_name -> vox.ConversationAudioDelta
+	88,  // 65: vox.ConverseServerMessage.response_done:type_name -> vox.ConversationResponseDone
+	89,  // 66: vox.ConverseServerMessage.response_cancelled:type_name -> vox.ConversationResponseCancelled
+	91,  // 67: vox.ConverseServerMessage.state_changed:type_name -> vox.ConversationStateChanged
+	92,  // 68: vox.ConverseServerMessage.error:type_name -> vox.ConversationError
+	63,  // 69: vox.ConverseServerMessage.response_committed:type_name -> vox.ConversationResponseCommitted
+	82,  // 70: vox.ConverseServerMessage.audio_clear:type_name -> vox.ConversationAudioClear
+	85,  // 71: vox.ConverseServerMessage.interruption_detected:type_name -> vox.ConversationInterruptionDetected
+	86,  // 72: vox.ConverseServerMessage.interruption_false_positive:type_name -> vox.ConversationInterruptionFalsePositive
+	87,  // 73: vox.ConverseServerMessage.turn_eou_predicted:type_name -> vox.ConversationTurnEouPredicted
+	76,  // 74: vox.ConverseServerMessage.transcript_delta:type_name -> vox.ConversationTranscriptDelta
+	83,  // 75: vox.ConverseServerMessage.audio_suspend:type_name -> vox.ConversationAudioSuspend
+	84,  // 76: vox.ConverseServerMessage.audio_resume:type_name -> vox.ConversationAudioResume
+	90,  // 77: vox.ConverseServerMessage.response_spoken_text:type_name -> vox.ConversationResponseSpokenText
+	77,  // 78: vox.ConverseServerMessage.turn_preview:type_name -> vox.ConversationTurnPreview
+	78,  // 79: vox.ConverseServerMessage.turn_preview_revoked:type_name -> vox.ConversationTurnPreviewRevoked
+	64,  // 80: vox.ConversationSessionUpdate.policy:type_name -> vox.ConversationTurnPolicy
+	94,  // 81: vox.ConversationResponseOutput.params:type_name -> google.protobuf.Struct
+	67,  // 82: vox.ConversationResponseStart.output:type_name -> vox.ConversationResponseOutput
+	64,  // 83: vox.ConversationSessionCreated.policy:type_name -> vox.ConversationTurnPolicy
+	18,  // 84: vox.ConversationTranscriptDone.entities:type_name -> vox.Entity
+	22,  // 85: vox.ConversationTranscriptDone.words:type_name -> vox.WordTimestamp
+	94,  // 86: vox.ConversationTranscriptDone.speech_context:type_name -> google.protobuf.Struct
+	67,  // 87: vox.ConversationResponseCreated.output:type_name -> vox.ConversationResponseOutput
+	1,   // 88: vox.HealthService.Health:input_type -> vox.HealthRequest
+	3,   // 89: vox.HealthService.ListLoaded:input_type -> vox.ListLoadedRequest
+	6,   // 90: vox.ModelService.Pull:input_type -> vox.PullRequest
+	8,   // 91: vox.ModelService.List:input_type -> vox.ListModelsRequest
+	11,  // 92: vox.ModelService.Show:input_type -> vox.ShowRequest
+	14,  // 93: vox.ModelService.Delete:input_type -> vox.DeleteRequest
+	16,  // 94: vox.TranscriptionService.Transcribe:input_type -> vox.TranscribeRequest
+	19,  // 95: vox.TranscriptionService.Annotate:input_type -> vox.AnnotateRequest
+	23,  // 96: vox.SynthesisService.Synthesize:input_type -> vox.SynthesizeRequest
+	37,  // 97: vox.SynthesisService.ListVoices:input_type -> vox.ListVoicesRequest
+	39,  // 98: vox.SynthesisService.CreateVoice:input_type -> vox.CreateVoiceRequest
+	41,  // 99: vox.SynthesisService.DeleteVoice:input_type -> vox.DeleteVoiceRequest
+	25,  // 100: vox.StreamingService.StreamTranscribe:input_type -> vox.StreamInput
+	56,  // 101: vox.ConversationService.Converse:input_type -> vox.ConverseClientMessage
+	44,  // 102: vox.RtcService.CreateSession:input_type -> vox.RtcCreateSessionRequest
+	57,  // 103: vox.RtcService.Control:input_type -> vox.RtcControlClientMessage
+	2,   // 104: vox.HealthService.Health:output_type -> vox.HealthResponse
+	4,   // 105: vox.HealthService.ListLoaded:output_type -> vox.ListLoadedResponse
+	7,   // 106: vox.ModelService.Pull:output_type -> vox.PullProgress
+	9,   // 107: vox.ModelService.List:output_type -> vox.ListModelsResponse
+	12,  // 108: vox.ModelService.Show:output_type -> vox.ShowResponse
+	15,  // 109: vox.ModelService.Delete:output_type -> vox.DeleteResponse
+	17,  // 110: vox.TranscriptionService.Transcribe:output_type -> vox.TranscribeResponse
+	20,  // 111: vox.TranscriptionService.Annotate:output_type -> vox.AnnotateResponse
+	24,  // 112: vox.SynthesisService.Synthesize:output_type -> vox.AudioChunk
+	38,  // 113: vox.SynthesisService.ListVoices:output_type -> vox.ListVoicesResponse
+	40,  // 114: vox.SynthesisService.CreateVoice:output_type -> vox.CreateVoiceResponse
+	42,  // 115: vox.SynthesisService.DeleteVoice:output_type -> vox.DeleteVoiceResponse
+	31,  // 116: vox.StreamingService.StreamTranscribe:output_type -> vox.StreamOutput
+	60,  // 117: vox.ConversationService.Converse:output_type -> vox.ConverseServerMessage
+	46,  // 118: vox.RtcService.CreateSession:output_type -> vox.RtcSessionBootstrap
+	58,  // 119: vox.RtcService.Control:output_type -> vox.RtcControlServerMessage
+	104, // [104:120] is the sub-list for method output_type
+	88,  // [88:104] is the sub-list for method input_type
+	88,  // [88:88] is the sub-list for extension type_name
+	88,  // [88:88] is the sub-list for extension extendee
+	0,   // [0:88] is the sub-list for field type_name
 }
 
 func init() { file_vox_proto_init() }
@@ -7638,13 +7717,14 @@ func file_vox_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_vox_proto_rawDesc), len(file_vox_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   93,
 			NumExtensions: 0,
 			NumServices:   7,
 		},
 		GoTypes:           file_vox_proto_goTypes,
 		DependencyIndexes: file_vox_proto_depIdxs,
+		EnumInfos:         file_vox_proto_enumTypes,
 		MessageInfos:      file_vox_proto_msgTypes,
 	}.Build()
 	File_vox_proto = out.File

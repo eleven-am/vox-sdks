@@ -46,3 +46,13 @@ or a subsequent read returns Closed. A non-OK server status remains an RPC error
 Give OnSession a deadline. Browser reads start after setup, so a browser
 disconnect alone cannot interrupt a pending hook. An upstream end closes
 the relay immediately and cancels the hook context.
+
+## Encoded speech
+
+Use `client.SynthesizeFile(ctx, "Hello", vox.MP3, vox.SpeechOptions{})` to collect MP3 bytes.
+Choose `vox.Opus` for Ogg Opus. The streaming method `SynthesizeEncoded`
+takes the same arguments and yields chunks with data, sample rate and a final flag.
+Append bytes in order because chunks may split frames. Only a successful RPC
+yields the final chunk. Discard partial output on failure. A server that sends
+PCM instead of the requested format raises a protocol error. The live check
+includes an MP3 header check.

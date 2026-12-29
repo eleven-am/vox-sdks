@@ -80,6 +80,17 @@ func (c *checks) voices(ctx context.Context) error {
 	return err
 }
 
+func (c *checks) mp3(ctx context.Context) error {
+	data, err := c.client.SynthesizeFile(ctx, "Hello.", vox.MP3, vox.SpeechOptions{})
+	if err != nil {
+		return err
+	}
+	if bytes.HasPrefix(data, []byte("ID3")) || len(data) >= 2 && data[0] == 0xff && data[1]&0xe0 == 0xe0 {
+		return nil
+	}
+	return errors.New("missing MP3 header")
+}
+
 func (c *checks) synthesize(ctx context.Context) error {
 	audio, err := c.client.SynthesizeAll(ctx, "This is a Vox SDK check.", vox.SpeechOptions{})
 	if err != nil {
@@ -217,7 +228,7 @@ func run() int {
 		fn   func(context.Context) error
 	}
 	steps := []step{
-		{"health", c.health}, {"models", c.models}, {"synthesize", c.synthesize}, {"transcribe", c.transcribe}, {"stream", c.stream}, {"converse", c.converse}, {"rtc", c.rtc}, {"voices", c.voices}}
+		{"health", c.health}, {"models", c.models}, {"synthesize", c.synthesize}, {"mp3", c.mp3}, {"transcribe", c.transcribe}, {"stream", c.stream}, {"converse", c.converse}, {"rtc", c.rtc}, {"voices", c.voices}}
 	if os.Getenv("VOX_LIVE_ADMIN") == "1" {
 		steps = append(steps, step{"admin", c.admin})
 	}
