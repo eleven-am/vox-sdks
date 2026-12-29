@@ -344,3 +344,64 @@ async fn invalid_opus_arguments_are_invalid_arguments() {
         "input: stream sample rate 4000; got {failure:?}, want InvalidArgument"
     );
 }
+
+#[tokio::test]
+async fn encoded_files_preserve_bytes_and_chunk_finality() {
+    use eleven_vox::EncodedFormat;
+    let vox = start().await;
+    let client = open_client(&vox);
+    for format in [EncodedFormat::Mp3, EncodedFormat::Opus] {
+        let bytes = client
+            .synthesize_file("hello", format, SynthesizeOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(bytes, [255, 0, 2], "{format:?}");
+        let mut stream = client
+            .synthesize_encoded("hello", format, SynthesizeOptions::default())
+            .await
+            .unwrap();
+        assert!(!stream.next().await.unwrap().unwrap().is_final);
+        assert!(stream.next().await.unwrap().unwrap().is_final);
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn encoded_files_reject_missing_or_mismatched_format_and_invalid_ends() {
+    let vox = start().await;
+    for input in ["old", "wrong", "missing", "extra"] {
+        let got = open_client(&vox)
+            .synthesize_file(
+                input,
+                eleven_vox::EncodedFormat::Mp3,
+                SynthesizeOptions::default(),
+            )
+            .await;
+        assert!(
+            matches!(got, Err(Error::Protocol(_))),
+            "{input}: got {got:?}, want Protocol"
+        );
+    }
+}
+
+#[tokio::test]
+async fn encoded_files_reject_late_rpc_errors() {
+    let vox = start().await;
+    let got = open_client(&vox)
+        .synthesize_file(
+            "late",
+            eleven_vox::EncodedFormat::Mp3,
+            SynthesizeOptions::default(),
+        )
+        .await;
+    assert!(
+        matches!(
+            got,
+            Err(Error::Rpc {
+                code: Code::Unavailable,
+                ..
+            })
+        ),
+        "late: got {got:?}, want Unavailable"
+    );
+}

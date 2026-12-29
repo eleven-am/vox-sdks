@@ -243,3 +243,13 @@ afterwards with `tools/audit-lock-dates.py`, which lists any crate published too
 `tools/replay-lock-pins.py` shows the lock contains no hand edit: it resolves a fresh lock,
 lowers the same crates with `cargo update --precise` and compares the result byte for byte
 with the committed `Cargo.lock`.
+
+## Encoded speech
+
+Use `client.synthesize_file("Hello", EncodedFormat::Mp3, SynthesizeOptions::default()).await?` to collect MP3 bytes.
+Choose `EncodedFormat::Opus` for Ogg Opus. The streaming method `synthesize_encoded`
+takes the same arguments and yields chunks with data, sample rate and a final flag.
+Append bytes in order because chunks may split frames. Only a successful RPC
+yields the final chunk. Discard partial output on failure. A server that sends
+PCM instead of the requested format raises a protocol error. The live check
+includes an MP3 header check.

@@ -74,6 +74,9 @@ pub use streaming::{
     DEFAULT_READY_TIMEOUT, FinalTranscript, StreamConfig, TranscriptionEvent, TranscriptionEvents,
     TranscriptionInput,
 };
-pub use synthesis::{AudioChunk, AudioStream, SynthesizeOptions, SynthesizedAudio};
+pub use synthesis::{
+    AudioChunk, AudioStream, EncodedChunk, EncodedFormat, EncodedStream, SynthesizeOptions,
+    SynthesizedAudio,
+};
 pub use transcription::{MAX_AUDIO_BYTES, Segment, TranscribeOptions, Transcript, Word};
 pub use voices::{CreateVoiceOptions, CreatedVoice, Voice};

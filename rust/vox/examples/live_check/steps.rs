@@ -20,6 +20,7 @@ pub async fn run_all(client: &Client) -> usize {
     let mut failures = 0;
     failures += report("health", health(client)).await;
     failures += report("list models", list_models(client)).await;
+    failures += report("mp3", mp3(client)).await;
     let audio = synthesize(client).await;
     failures += usize::from(audio.is_err());
     let audio = audio.ok();
@@ -44,6 +45,20 @@ pub async fn run_all(client: &Client) -> usize {
         .await;
     }
     failures
+}
+
+async fn mp3(client: &Client) -> Outcome {
+    let bytes = client
+        .synthesize_file(
+            PHRASE,
+            eleven_vox::EncodedFormat::Mp3,
+            SynthesizeOptions::default(),
+        )
+        .await?;
+    if !bytes.starts_with(b"ID3") && !matches!(bytes.as_slice(), [0xff, 0xe0..=0xff, ..]) {
+        return Err("missing MP3 header".into());
+    }
+    Ok(format!("{} bytes", bytes.len()))
 }
 
 async fn synthesize(client: &Client) -> Result<SynthesizedAudio, ()> {

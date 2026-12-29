@@ -175,6 +175,9 @@ impl synthesis_service_server::SynthesisService for FakeVox {
     ) -> Result<Response<Self::SynthesizeStream>, Status> {
         self.log.note("Synthesize", &request);
         let call = request.into_inner();
+        if call.format != SpeechFormat::Pcm as i32 {
+            return Ok(Response::new(Box::pin(tokio_stream::iter(encoded(&call)))));
+        }
         if call.voice == FAILING_VOICE {
             return Err(Status::internal("synthesis engine crashed"));
         }
@@ -191,11 +194,13 @@ impl synthesis_service_server::SynthesisService for FakeVox {
         };
         let chunks = vec![
             Ok(AudioChunk {
+                format: SpeechFormat::Pcm as i32,
                 audio: floats(&[0.5, -0.5, 2.0]),
                 sample_rate: first_rate,
                 is_final: false,
             }),
             Ok(AudioChunk {
+                format: SpeechFormat::Pcm as i32,
                 audio: floats(&[0.0]),
                 sample_rate: 24_000,
                 is_final: true,
@@ -303,4 +308,26 @@ fn floats(samples: &[f32]) -> Vec<u8> {
         .iter()
         .flat_map(|sample| sample.to_le_bytes())
         .collect()
+}
+
+fn encoded(request: &SynthesizeRequest) -> Vec<Result<AudioChunk, Status>> {
+    let first = AudioChunk {
+        audio: vec![255, 0],
+        sample_rate: 24000,
+        format: request.format,
+        is_final: false,
+    };
+    let last = AudioChunk {
+        audio: vec![2],
+        is_final: true,
+        ..first.clone()
+    };
+    match request.input.as_str() {
+        "old" => vec![Ok(AudioChunk { format: 0, ..first })],
+        "wrong" => vec![Ok(first), Ok(AudioChunk { format: 99, ..last })],
+        "extra" => vec![Ok(first), Ok(last.clone()), Ok(last)],
+        "missing" => vec![Ok(first)],
+        "late" => vec![Ok(first), Ok(last), Err(Status::unavailable("interrupted"))],
+        _ => vec![Ok(first), Ok(last)],
+    }
 }

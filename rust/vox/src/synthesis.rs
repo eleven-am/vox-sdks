@@ -55,11 +55,7 @@ impl Client {
     /// rate, a length that is not whole 32-bit floats or a non-finite sample. The stream ends
     /// after its first failure.
     pub async fn synthesize(&self, text: &str, options: SynthesizeOptions) -> Result<AudioStream> {
-        let request = self.request(synthesize_request(text, options)).await?;
-        let stream = SynthesisServiceClient::new(self.channel())
-            .synthesize(request)
-            .await?
-            .into_inner();
+        let stream = self.speech(text, options, proto::SpeechFormat::Pcm).await?;
         let chunks = stream
             .map(|chunk| chunk.map_err(Error::from_stream).and_then(chunk_from))
             .boxed();
@@ -91,9 +87,130 @@ impl Client {
     }
 }
 
-fn synthesize_request(text: &str, options: SynthesizeOptions) -> proto::SynthesizeRequest {
+/// Compressed speech containers supported by Vox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodedFormat {
+    /// MPEG audio.
+    Mp3,
+    /// Opus packets in an Ogg container.
+    Opus,
+}
+
+impl From<EncodedFormat> for proto::SpeechFormat {
+    fn from(value: EncodedFormat) -> Self {
+        match value {
+            EncodedFormat::Mp3 => Self::Mp3,
+            EncodedFormat::Opus => Self::Opus,
+        }
+    }
+}
+
+/// A fragment of a single encoded file. Frames can span chunks.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EncodedChunk {
+    /// Encoded bytes in their original order.
+    pub data: Vec<u8>,
+    /// Decoder sample rate in hertz.
+    pub sample_rate: u32,
+    /// True only after a successful RPC end.
+    pub is_final: bool,
+}
+
+/// A stream of MP3 or Ogg Opus bytes.
+pub type EncodedStream = BoxStream<'static, Result<EncodedChunk>>;
+
+impl Client {
+    async fn speech(
+        &self,
+        text: &str,
+        options: SynthesizeOptions,
+        format: proto::SpeechFormat,
+    ) -> Result<tonic::Streaming<proto::AudioChunk>> {
+        let request = self
+            .request(synthesize_request(text, options, format))
+            .await?;
+        Ok(SynthesisServiceClient::new(self.channel())
+            .synthesize(request)
+            .await?
+            .into_inner())
+    }
+
+    /// Stream one compressed file. Each reply must echo the requested format.
+    ///
+    /// Reports token and RPC errors, or a protocol error for a mismatched echo or invalid ending.
+    pub async fn synthesize_encoded(
+        &self,
+        text: &str,
+        format: EncodedFormat,
+        options: SynthesizeOptions,
+    ) -> Result<EncodedStream> {
+        let expected = proto::SpeechFormat::from(format);
+        let stream = self.speech(text, options, expected).await?;
+        Ok(
+            futures_util::stream::try_unfold(Some(stream), move |state| async move {
+                let Some(mut stream) = state else {
+                    return Ok(None);
+                };
+                let chunk = read_encoded(&mut stream, expected).await?;
+                let next = (!chunk.is_final).then_some(stream);
+                Ok(Some((chunk, next)))
+            })
+            .boxed(),
+        )
+    }
+
+    /// Collect a complete file. Propagate stream errors without returning partial bytes.
+    pub async fn synthesize_file(
+        &self,
+        text: &str,
+        format: EncodedFormat,
+        options: SynthesizeOptions,
+    ) -> Result<Vec<u8>> {
+        let mut stream = self.synthesize_encoded(text, format, options).await?;
+        let mut file = Vec::new();
+        while let Some(chunk) = stream.try_next().await? {
+            file.extend(chunk.data);
+        }
+        Ok(file)
+    }
+}
+
+async fn read_encoded(
+    stream: &mut tonic::Streaming<proto::AudioChunk>,
+    expected: proto::SpeechFormat,
+) -> Result<EncodedChunk> {
+    let chunk = stream
+        .message()
+        .await
+        .map_err(Error::from_stream)?
+        .ok_or_else(|| Error::Protocol("missing final audio chunk".into()))?;
+    if chunk.format != expected as i32 {
+        return Err(Error::Protocol("unexpected speech format".into()));
+    }
+    if chunk.is_final
+        && stream
+            .message()
+            .await
+            .map_err(Error::from_stream)?
+            .is_some()
+    {
+        return Err(Error::Protocol("audio after final chunk".into()));
+    }
+    Ok(EncodedChunk {
+        data: chunk.audio,
+        sample_rate: sample_rate(chunk.sample_rate)?,
+        is_final: chunk.is_final,
+    })
+}
+
+fn synthesize_request(
+    text: &str,
+    options: SynthesizeOptions,
+    format: proto::SpeechFormat,
+) -> proto::SynthesizeRequest {
     proto::SynthesizeRequest {
         model: options.model.unwrap_or_default(),
+        format: format as i32,
         input: text.to_owned(),
         voice: options.voice.unwrap_or_default(),
         speed: options.speed.unwrap_or_default(),
@@ -127,9 +244,12 @@ fn float32_to_pcm16(audio: &[u8]) -> Result<Vec<u8>> {
     Ok(pcm16)
 }
 
+fn sample_rate(rate: i32) -> Result<u32> {
+    u32::try_from(rate).map_err(|_| Error::Protocol(format!("negative sample rate {rate}")))
+}
+
 fn chunk_from(chunk: proto::AudioChunk) -> Result<AudioChunk> {
-    let sample_rate = u32::try_from(chunk.sample_rate)
-        .map_err(|_| Error::Protocol(format!("negative sample rate {}", chunk.sample_rate)))?;
+    let sample_rate = sample_rate(chunk.sample_rate)?;
     Ok(AudioChunk {
         pcm16: float32_to_pcm16(&chunk.audio)?,
         sample_rate,
