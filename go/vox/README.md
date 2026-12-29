@@ -1,6 +1,6 @@
 # Vox Go SDK
 
-Use Go 1.25.2 or newer. Import github.com/eleven-am/vox-sdks/go/vox.
+Use Go 1.26.0 or newer. Import github.com/eleven-am/vox-sdks/go/vox.
 NewClient takes an HTTP or HTTPS origin and a TokenSource func(context.Context)
 (string, error). Return a raw ISIS access token before every RPC. Only open
 loopback accepts nil. Use a cancellable context for each stream.

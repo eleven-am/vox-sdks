@@ -35,10 +35,11 @@ defmodule ElevenVox.MixProject do
     [
       {:grpc, "~> 1.0.2"},
       {:jason, "~> 1.4"},
-      {:mint, "~> 1.9 and >= 1.9.3"},
-      {:plug, "~> 1.20 and >= 1.20.3"},
-      {:hpax, "~> 1.0 and >= 1.0.4"},
-      {:protobuf, "~> 0.17"},
+      {:mint, "~> 1.12 and >= 1.12.2"},
+      {:plug, "~> 1.21"},
+      {:plug_crypto, "~> 2.2 and >= 2.2.1"},
+      {:hpax, "~> 1.1 and >= 1.1.1"},
+      {:protobuf, "~> 0.17.1"},
       {:websock_adapter, "~> 0.6"},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false}
     ]
