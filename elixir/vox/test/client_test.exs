@@ -9,6 +9,15 @@ defmodule ElevenVox.ClientTest do
     assert :ok = V.close(client)
   end
 
+  test "the fake ignores a half-close after sending unary trailers" do
+    {_, url} = V.Fake.start(self())
+    {:ok, client} = V.connect(url)
+    on_exit(fn -> V.close(client) end)
+
+    assert {:ok, %Vox.HealthResponse{}} = V.health(client)
+    assert_receive {:half_close, "Health", :ignored}, 1500
+  end
+
   test "unexpected unary exceptions reach the caller with the original stack" do
     {_, url} = V.Fake.start(self())
     {:ok, client} = V.connect(url)

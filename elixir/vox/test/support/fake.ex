@@ -44,7 +44,8 @@ defmodule ElevenVox.Fake do
           owner: owner,
           overrides: overrides,
           draining: nil,
-          held: MapSet.new()
+          held: MapSet.new(),
+          answered: MapSet.new()
         })
 
         send(owner, {:disconnected, self()})
@@ -82,20 +83,23 @@ defmodule ElevenVox.Fake do
     status = request(socket, id, {path, data}, state)
     if data == <<>>, do: send(state.owner, {:half_close, path, status})
 
-    cond do
-      status == :drop -> :gen_tcp.shutdown(socket, :write)
-      status == :hold -> :ok
-      status == :goaway -> goaway(socket, id)
-      match?({_, _}, status) -> failure(socket, id, status)
-      is_integer(status) -> headers(socket, id, 5, [{"grpc-status", to_string(status)}])
-      status == :done or (flags &&& 1) == 1 -> headers(socket, id, 5, [{"grpc-status", "0"}])
-      true -> :ok
-    end
-
     case status do
-      :goaway -> %{state | draining: id}
-      :hold -> %{state | held: MapSet.put(state.held, id)}
-      _ -> state
+      :ignored ->
+        state
+
+      :hold ->
+        %{state | held: MapSet.put(state.held, id)}
+
+      :goaway ->
+        goaway(socket, id)
+        %{state | draining: id}
+
+      :open when (flags &&& 1) == 0 ->
+        state
+
+      _ ->
+        finish(socket, id, status)
+        answered(state, id)
     end
   end
 
@@ -104,10 +108,10 @@ defmodule ElevenVox.Fake do
     send(state.owner, {:draining, self()})
 
     receive do
-      :end_drain -> headers(socket, id, 5, [{"grpc-status", "0"}])
+      :end_drain -> finish(socket, id, :done)
     end
 
-    %{state | draining: nil}
+    answered(%{state | draining: nil}, id)
   end
 
   defp handle(_, _, state), do: state
@@ -120,7 +124,11 @@ defmodule ElevenVox.Fake do
   end
 
   defp request(_, id, {_, <<>>}, state) do
-    if state.draining == id or MapSet.member?(state.held, id), do: :hold, else: :done
+    cond do
+      MapSet.member?(state.answered, id) -> :ignored
+      state.draining == id or MapSet.member?(state.held, id) -> :hold
+      true -> :done
+    end
   end
 
   defp request(socket, id, {path, <<0, n::32, body::binary-size(n)>>}, state) do
@@ -137,7 +145,15 @@ defmodule ElevenVox.Fake do
     status
   end
 
-  defp failure(socket, id, {status, message}),
+  defp answered(state, id), do: %{state | answered: MapSet.put(state.answered, id)}
+
+  defp finish(socket, _, :drop), do: :gen_tcp.shutdown(socket, :write)
+  defp finish(socket, id, status) when status in [:open, :done], do: finish(socket, id, 0)
+
+  defp finish(socket, id, status) when is_integer(status),
+    do: headers(socket, id, 5, [{"grpc-status", to_string(status)}])
+
+  defp finish(socket, id, {status, message}),
     do: headers(socket, id, 5, [{"grpc-status", to_string(status)}, {"grpc-message", message}])
 
   defp headers(socket, id, flags, list) do
