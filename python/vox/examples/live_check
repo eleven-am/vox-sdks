@@ -26,6 +26,21 @@ from eleven_vox.vox_pb2 import ConversationResponseDone
 ORIGIN = "https://vox.horus.maix.ovh"
 _FRAME_MS = 20
 _SAMPLE_BYTES = 2
+MPEG_SYNC_BYTE = 0xFF
+MPEG_SYNC_MASK = 0xE0
+
+
+class InvalidMP3(ValueError):
+    """The encoded response has no MP3 header."""
+
+
+def is_mp3(data: bytes) -> bool:
+    """Recognize an ID3 tag or an eleven-bit MPEG frame sync."""
+    return data.startswith(b"ID3") or (
+        len(data) >= 2
+        and data[0] == MPEG_SYNC_BYTE
+        and data[1] & MPEG_SYNC_MASK == MPEG_SYNC_MASK
+    )
 
 
 def fetch():
@@ -112,13 +127,8 @@ class Checks:
     async def mp3(self):
         """Check the format echo and an MP3 header."""
         data = await self.client.synthesize_file("Hello.", EncodedFormat.MP3)
-        if not (
-            data.startswith(b"ID3")
-            or len(data) >= 2
-            and data[0] == 255
-            and data[1] & 224 == 224
-        ):
-            raise EOFError
+        if not is_mp3(data):
+            raise InvalidMP3
 
     async def transcribe(self):
         """Exercise the transcribe step against Vox."""
@@ -180,6 +190,7 @@ def _reason(exc):
     if isinstance(exc, CommandRejected):
         return "Vox rejected the command: " + exc.code.name
     reasons = {
+        InvalidMP3: "missing MP3 header",
         ValueError: "unexpected transcription or value",
         TokenUnavailable: "check ISIS credentials and availability",
         EOFError: "missing audio or expected event",

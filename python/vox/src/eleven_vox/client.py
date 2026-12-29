@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import Enum
 from . import vox_pb2 as p, vox_pb2_grpc as g
-from .transport import Transport, TokenSource, MAX_TRANSCRIBE_BYTES
+from .transport import Transport, TokenSource, MAX_TRANSCRIBE_BYTES, _Stream
 from .errors import Protocol
 from typing import NamedTuple
 from collections.abc import AsyncIterator
@@ -67,7 +67,7 @@ class EncodedFormat(Enum):
 
 @dataclass(frozen=True)
 class EncodedChunk:
-    """Part of an MP3 or Ogg Opus file, possibly ending inside a frame."""
+    """Part of an MP3 or Ogg Opus file, with sample_rate in Hz. A chunk may split a frame."""
 
     data: bytes
     sample_rate: int
@@ -170,7 +170,7 @@ class Client:
 
     async def _synthesis(
         self, text: str, format: p.SpeechFormat, options: SpeechOptions
-    ):
+    ) -> _Stream:
         return await self._rpc.open(
             self._voices.Synthesize,
             p.SynthesizeRequest(
@@ -181,7 +181,13 @@ class Client:
     async def synthesize_encoded(
         self, text: str, format: EncodedFormat, **options: Unpack[SpeechOptions]
     ) -> AsyncIterator[EncodedChunk]:
-        """Stream encoded bytes. Only a successful RPC yields a final chunk."""
+        """Stream encoded bytes. Only a successful RPC yields a final chunk.
+
+        A format outside EncodedFormat or unsupported options raise ValueError.
+        A missing or mismatched format echo, missing final chunk or audio after
+        the final chunk raises Protocol. Token failures raise VoxError and RPC
+        failures raise Rpc, including failures after audio has arrived.
+        """
         if not isinstance(format, EncodedFormat):
             raise ValueError("expected MP3 or OPUS")
         call = await self._synthesis(text, format.value, options)
@@ -201,7 +207,13 @@ class Client:
     async def synthesize_file(
         self, text: str, format: EncodedFormat, **options: Unpack[SpeechOptions]
     ) -> bytes:
-        """Collect one complete encoded file, raising VoxError on a failed stream."""
+        """Collect a complete encoded file or fail without returning partial audio.
+
+        A format outside EncodedFormat or unsupported options raise ValueError.
+        A missing or mismatched format echo, missing final chunk or audio after
+        the final chunk raises Protocol. Token failures raise VoxError and RPC
+        failures raise Rpc, including failures after audio has arrived.
+        """
         data = bytearray()
         async for chunk in self.synthesize_encoded(text, format, **options):
             data.extend(chunk.data)

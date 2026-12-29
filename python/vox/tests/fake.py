@@ -7,6 +7,10 @@ import eleven_vox as v
 from eleven_vox import vox_pb2 as p, vox_pb2_grpc as g
 
 
+UNKNOWN_FORMAT = 99
+FIRST_ECHO = {"old": p.SPEECH_FORMAT_PCM, "swap": p.SPEECH_FORMAT_OPUS}
+
+
 class Server(
     g.HealthServiceServicer,
     g.ModelServiceServicer,
@@ -46,17 +50,19 @@ class Server(
         self.auth(c)
         if r.format:
             self.inputs.append(r)
+            if r.input == "empty":
+                return
             yield p.AudioChunk(
                 audio=b"\xff\x00",
                 sample_rate=24000,
-                format=0 if r.input == "old" else r.format,
+                format=FIRST_ECHO.get(r.input, r.format),
             )
             if r.input == "missing":
                 return
             last = p.AudioChunk(
                 audio=b"B",
                 sample_rate=24000,
-                format=99 if r.input == "wrong" else r.format,
+                format=UNKNOWN_FORMAT if r.input == "wrong" else r.format,
                 is_final=True,
             )
             yield last
