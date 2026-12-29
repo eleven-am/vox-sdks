@@ -152,7 +152,7 @@ impl<Message, Item: Incoming> Reader<Message, Item> {
                     Err(error) => return Some(Err(error)),
                 },
                 None => return None,
-                Some(Err(status)) => return Some(Err(Error::from_stream(status))),
+                Some(Err(status)) => return Some(Err(Error::from(status))),
             }
         }
     }

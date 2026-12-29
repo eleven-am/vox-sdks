@@ -133,11 +133,6 @@ impl Error {
             generation_id: None,
         }
     }
-
-    /// Converts stream failures with the same rules as unary calls and stream opens.
-    pub(crate) fn from_stream(status: tonic::Status) -> Self {
-        Self::from(status)
-    }
 }
 
 impl From<tonic::Status> for Error {
@@ -186,7 +181,7 @@ mod tests {
         ] {
             let want = status.code();
             let input = format!("{status:?}");
-            let got = Error::from_stream(status);
+            let got = Error::from(status);
             assert!(
                 matches!(got, Error::Rpc {code, ..} if code == want),
                 "input {input}, got {got:?}, want Rpc {want:?}"

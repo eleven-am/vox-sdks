@@ -210,7 +210,7 @@ impl Client {
             .filter_map(|message| async move {
                 match message {
                     Ok(message) => event_from(message).transpose(),
-                    Err(status) => Some(Err(Error::from_stream(status))),
+                    Err(status) => Some(Err(Error::from(status))),
                 }
             })
             .boxed();

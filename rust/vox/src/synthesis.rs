@@ -59,7 +59,7 @@ impl Client {
             .open_synthesis(text, options, proto::SpeechFormat::Pcm)
             .await?;
         let chunks = stream
-            .map(|chunk| chunk.map_err(Error::from_stream).and_then(chunk_from))
+            .map(|chunk| chunk.map_err(Error::from).and_then(chunk_from))
             .boxed();
         Ok(ending_at_first_failure(chunks))
     }
@@ -189,7 +189,7 @@ async fn read_encoded(
     let chunk = stream
         .message()
         .await
-        .map_err(Error::from_stream)?
+        .map_err(Error::from)?
         .ok_or_else(|| Error::Protocol("Vox sent no final audio chunk".to_owned()))?;
     if chunk.format != expected as i32 {
         return Err(Error::Protocol(format!(
@@ -208,7 +208,7 @@ async fn read_encoded(
 }
 
 async fn confirm_end(stream: &mut tonic::Streaming<proto::AudioChunk>) -> Result<()> {
-    match stream.message().await.map_err(Error::from_stream)? {
+    match stream.message().await.map_err(Error::from)? {
         None => Ok(()),
         Some(_) => Err(Error::Protocol(
             "Vox sent audio after the final chunk".to_owned(),
