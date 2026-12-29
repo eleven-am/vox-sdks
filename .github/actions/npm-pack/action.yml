@@ -1,9 +1,12 @@
 name: Pack npm package
-description: Build an npm package once and upload its tarball as the npm-tarball artifact
+description: Build an npm package once and upload its tarball as an artifact
 inputs:
   package-dir:
     description: Repository path of the package
     required: true
+  artifact-name:
+    description: Name of the uploaded tarball artifact; npm-publish downloads npm-tarball
+    default: npm-tarball
 runs:
   using: composite
   steps:
@@ -15,9 +18,10 @@ runs:
       run: |
         npm ci
         npm run build
+        mkdir -p "$RUNNER_TEMP/tarball"
         npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/tarball"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: npm-tarball
+        name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/tarball/*.tgz
         if-no-files-found: error
