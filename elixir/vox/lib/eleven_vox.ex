@@ -6,26 +6,8 @@ defmodule ElevenVox do
   A command write waiting more than five seconds cancels the call.
   Configure acknowledgements and response-start outcomes have their own waits.
 
-  ## Failures
-
-  A failure that carries a gRPC status is `kind: :rpc`, whoever raised it. grpc reports
-  a lost transport as UNAVAILABLE (14), so a dropped connection is `:rpc` 14 for unary
-  calls and streams alike. `:closed` is for ends the SDK observes itself: `close/1` on
-  the client or a call, a cancel, an owner exit, or an end with no status.
-
-  | Case | Result |
-  | --- | --- |
-  | Transport drop mid-unary or mid-stream | `:rpc` 14, later commands on the ended call are `:closed` |
-  | Shared channel redialing | `:rpc` 14, the client stays open |
-  | GOAWAY drain, request never sent | `:rpc` 14, safe to retry |
-  | GOAWAY on a stream's connection | `:rpc` 14 on `events/1` after the next write |
-  | Server UNAVAILABLE or other status | `:rpc` with the server's code and message |
-  | Busy transport | `:timeout` named `request` or `opening` |
-  | `close/1` on the client | open streams and later calls end `:closed` with "channel closed" |
-
-  Unary calls share one channel that grpc redials after a drop. Each session and
-  synthesis stream has its own connection and never reconnects. `connect/2` raises
-  `ArgumentError` when `config :grpc, pool_enabled: true`.
+  See [Failures and reconnects](readme.html#failures-and-reconnects) for transport
+  errors, cancellation and connection lifetimes.
   """
   alias ElevenVox.{Client, Audio, Session, Event}
   @opening_timeout 5_000

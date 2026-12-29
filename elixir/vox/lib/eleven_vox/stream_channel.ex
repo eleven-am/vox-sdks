@@ -1,6 +1,15 @@
 defmodule ElevenVox.StreamChannel do
-  @moduledoc """
-  One stream's private grpc connection.
+  @moduledoc false
+  alias ElevenVox.{Client, Outcome}
+
+  @enforce_keys [:channel, :source, :transport]
+  defstruct [:channel, :source, :transport]
+
+  @typedoc "A private connection and the transport process that serves its one stream."
+  @type t :: %__MODULE__{channel: %GRPC.Channel{}, source: (-> term()) | nil, transport: pid()}
+
+  @doc """
+  Dial a private connection for one stream, failing `:closed` once the client was closed.
 
   Each session or synthesis stream dials its own connection, so a drop or GOAWAY on one
   call cannot fail another, and disconnecting it ends the stream's HTTP/2 stream and
@@ -13,17 +22,6 @@ defmodule ElevenVox.StreamChannel do
   (see `stranded?/1`). If grpc's own connection manager crashes, it stops the transport
   with `:normal` and ends no response, and the call ends only by close, cancel or owner
   exit. grpc gives no public signal for that case.
-  """
-  alias ElevenVox.{Client, Outcome}
-
-  @enforce_keys [:channel, :source, :transport]
-  defstruct [:channel, :source, :transport]
-
-  @typedoc "A private connection and the transport process that serves its one stream."
-  @type t :: %__MODULE__{channel: %GRPC.Channel{}, source: (-> term()) | nil, transport: pid()}
-
-  @doc """
-  Dial a private connection for one stream, failing `:closed` once the client was closed.
 
   Reads the private grpc field `adapter_payload.conn_pid` of the returned channel: grpc 1.1
   has no public accessor for a channel's transport process, and its Stub, Connection and

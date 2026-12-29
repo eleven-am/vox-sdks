@@ -13,7 +13,7 @@ defmodule ElevenVox.SessionServer do
   def handle_call({:open, client, method, first, expected}, from, s) do
     case StreamChannel.connect(client) do
       {:ok, channel} ->
-        state = %{s | channel: channel, client: Client.watch(client)}
+        state = %{s | channel: channel, lifetime: Client.watch(client)}
         open_stream(state, method, first, {:opening, from, expected})
 
       failure ->
@@ -236,8 +236,8 @@ defmodule ElevenVox.SessionServer do
 
   def handle_info(:close_timeout, s), do: {:noreply, s}
 
-  def handle_info({:DOWN, ref, _, _, _}, %{client: ref} = s),
-    do: terminate_stream(s, Error.fail(:closed, "channel closed"))
+  def handle_info({:DOWN, ref, _, _, _}, %{lifetime: ref} = s),
+    do: terminate_stream(s, Client.closed())
 
   def handle_info({:DOWN, ref, _, _, reason}, %{transport: ref} = s) do
     if StreamChannel.stranded?(reason),
@@ -269,7 +269,7 @@ defmodule ElevenVox.SessionServer do
     reply_opening(s.phase, failure)
 
     notify_end(s.phase, reason)
-    if s.client, do: Process.demonitor(s.client, [:flush])
+    if s.lifetime, do: Process.demonitor(s.lifetime, [:flush])
     settled = SessionState.settle(s, failure || closed())
     if s.waiting, do: GenServer.reply(s.waiting, failure || :end)
     Enum.each(closers(s.phase), &GenServer.reply(&1, :ok))

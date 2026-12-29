@@ -3,6 +3,7 @@ defmodule ElevenVox.ResponseLifetimeTest do
   alias ElevenVox, as: V
   alias GRPC.Client.Adapters.Mint.StreamResponseProcess
 
+  @unavailable GRPC.Status.unavailable()
   @deadline 1500
   @first %Vox.ConverseClientMessage{msg: {:session_update, %Vox.ConversationSessionUpdate{}}}
 
@@ -11,7 +12,7 @@ defmodule ElevenVox.ResponseLifetimeTest do
     {_, url} = V.Fake.start(self(), routes)
     {:ok, client} = V.connect(url)
     on_exit(fn -> V.close(client) end)
-    %{client: client, baseline: responses()}
+    %{client: client, baseline: responses(), url: url}
   end
 
   test "an opener exit releases the response process", %{client: client, baseline: before} do
@@ -47,7 +48,7 @@ defmodule ElevenVox.ResponseLifetimeTest do
       end
     end
 
-    assert {:error, %V.Error{kind: :rpc, code: 14}} =
+    assert {:error, %V.Error{kind: :rpc, code: @unavailable}} =
              V.Session.open(client, method, @first,
                expected: :session_created,
                timeout: @deadline
@@ -91,13 +92,24 @@ defmodule ElevenVox.ResponseLifetimeTest do
     assert_released(watch, before)
   end
 
+  test "a normal transport exit leaves the reader in charge of delivering the status" do
+    transport = make_ref()
+    state = %V.SessionState{owner: make_ref(), transport: transport}
+
+    assert {:noreply, ^state} =
+             V.SessionServer.handle_info({:DOWN, transport, :process, self(), :normal}, state)
+  end
+
   test "a crashed stream transport ends the session as closed", %{
     client: client,
-    baseline: before
+    baseline: before,
+    url: url
   } do
+    connected = [:grpc, :client, :transport, :connected]
+    V.Probe.forward([connected], V.Probe.target(url))
     {:ok, call} = V.converse(client)
     watch = watch_response(before)
-    transport = :sys.get_state(V.Call.pid(call)).channel.transport
+    assert_receive {:telemetry, ^connected, %{transport_ref: transport}}, @deadline
     events = Task.async(fn -> assert_raise V.Error, fn -> Enum.to_list(V.events(call)) end end)
 
     ExUnit.CaptureLog.capture_log(fn ->
@@ -136,6 +148,22 @@ defmodule ElevenVox.ResponseLifetimeTest do
     {:ok, _call} = V.converse(client)
     watch = watch_response(before)
     assert :ok = V.close(client)
+    assert_released(watch, before)
+  end
+
+  test "closing the client interrupts a held unary RPC and releases its response worker" do
+    {_, url} = V.Fake.start(self(), %{"Health" => fn _ -> {[], :hold} end})
+    {:ok, client} = V.connect(url)
+    on_exit(fn -> V.close(client) end)
+    before = responses()
+    pending = Task.async(fn -> V.health(client) end)
+    assert_receive {:request, "Health", _}, @deadline
+    watch = watch_response(before)
+    assert :ok = V.close(client)
+
+    assert {:ok, {:error, %V.Error{kind: :closed, message: "channel closed"}}} =
+             Task.yield(pending, @deadline)
+
     assert_released(watch, before)
   end
 

@@ -50,7 +50,7 @@ defmodule ElevenVox.ContractTest do
     assert [{:final, %{text: "hi"}}] = Enum.to_list(V.events(call))
   end
 
-  for reply <- [{[], 14}, {[{:raw, <<255>>}], :done}] do
+  for reply <- [{[], GRPC.Status.unavailable()}, {[{:raw, <<255>>}], :done}] do
     test "default setup propagates terminal #{inspect(reply)} without sending close" do
       c =
         client(%{

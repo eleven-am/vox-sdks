@@ -1,6 +1,6 @@
 defmodule ElevenVox.SynthesisStream do
   @moduledoc false
-  alias ElevenVox.{Client, Error, Outcome, StreamChannel}
+  alias ElevenVox.{Client, Outcome, StreamChannel}
 
   @doc "Read one item per demand and interrupt blocked reads when the client closes or the stream's transport crashes."
   def stream(client, open, decode) do
@@ -10,7 +10,7 @@ defmodule ElevenVox.SynthesisStream do
   defp start(client, open, decode) do
     owner = self()
     ref = make_ref()
-    channel = Client.watch(client)
+    lifetime = Client.watch(client)
 
     {pid, reader} =
       spawn_monitor(fn ->
@@ -24,15 +24,15 @@ defmodule ElevenVox.SynthesisStream do
 
     guard = spawn(fn -> guard(client, owner, pid) end)
     send(pid, {ref, guard})
-    %{channel: channel, reader: reader, guard: guard, pid: pid, ref: ref}
+    %{lifetime: lifetime, reader: reader, guard: guard, pid: pid, ref: ref}
   end
 
   defp run(guard, recipient, open, decode) do
     ref = Process.monitor(guard)
 
     receive do
-      {^guard, {:ok, private}} ->
-        case StreamChannel.open(private, open) do
+      {^guard, {:ok, channel}} ->
+        case StreamChannel.open(channel, open) do
           {:ok, items} -> Enum.each(items, fn item -> deliver(recipient, decode.(item)) end)
           failure -> deliver(recipient, failure)
         end
@@ -41,24 +41,24 @@ defmodule ElevenVox.SynthesisStream do
         deliver(recipient, failure)
 
       {:DOWN, ^ref, _, _, _} ->
-        deliver(recipient, Error.fail(:closed, "channel closed"))
+        deliver(recipient, Client.closed())
     end
   end
 
   defp guard(client, owner, reader) do
     read = Process.monitor(reader)
     caller = Process.monitor(owner)
-    channel = Client.watch(client)
+    lifetime = Client.watch(client)
     result = StreamChannel.connect(client)
     send(reader, {self(), result})
 
-    with {:ok, private} <- result do
-      transport = StreamChannel.watch(private)
+    with {:ok, channel} <- result do
+      transport = StreamChannel.watch(channel)
 
       try do
-        await_end(transport, [caller, channel, read])
+        await_end(transport, [caller, lifetime, read])
       after
-        StreamChannel.close(private)
+        StreamChannel.close(channel)
         Process.exit(reader, :kill)
       end
     end
@@ -86,7 +86,7 @@ defmodule ElevenVox.SynthesisStream do
 
   defp next(:done), do: {:halt, :done}
 
-  defp next(%{channel: channel, reader: reader, ref: ref} = s) do
+  defp next(%{lifetime: lifetime, reader: reader, ref: ref} = s) do
     send(s.pid, {ref, :next})
 
     receive do
@@ -99,8 +99,8 @@ defmodule ElevenVox.SynthesisStream do
       {:DOWN, ^reader, _, _, :normal} ->
         {:halt, s}
 
-      {:DOWN, ^channel, _, _, _} ->
-        last(s, Error.fail(:closed, "channel closed"))
+      {:DOWN, ^lifetime, _, _, _} ->
+        last(s, Client.closed())
 
       {:DOWN, ^reader, _, _, _} ->
         last(s, Outcome.interrupted())
@@ -117,6 +117,6 @@ defmodule ElevenVox.SynthesisStream do
   defp stop(s) do
     send(s.guard, :stop)
     Process.demonitor(s.reader, [:flush])
-    Process.demonitor(s.channel, [:flush])
+    Process.demonitor(s.lifetime, [:flush])
   end
 end

@@ -5,7 +5,7 @@ defmodule ElevenVox.SessionState do
   @enforce_keys [:owner]
   defstruct [
     :owner,
-    :client,
+    :lifetime,
     :channel,
     :stream,
     :transport,

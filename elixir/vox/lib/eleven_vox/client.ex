@@ -6,7 +6,8 @@ defmodule ElevenVox.Client do
   @enforce_keys [:channel, :source, :lifetime]
   defstruct [:channel, :source, :endpoint, :lifetime]
 
-  @closed "channel closed"
+  @doc "The failure for work interrupted or refused by closing the client."
+  def closed, do: Error.fail(:closed, "channel closed")
 
   @doc """
   Connect to an origin using system roots. Only loopback permits no source.
@@ -36,7 +37,7 @@ defmodule ElevenVox.Client do
     end
   end
 
-  @doc "Open one grpc connection to the client's origin. Used for the shared channel and each stream."
+  @doc "Open the private connection for one stream at the client’s origin."
   def dial(%__MODULE__{endpoint: endpoint}), do: dial(endpoint, URI.parse(endpoint))
 
   defp dial(endpoint, url) do
@@ -89,7 +90,7 @@ defmodule ElevenVox.Client do
 
   @doc "Fail with a closed error once `close/1` has ended the client's lifetime."
   def ensure_open(%__MODULE__{lifetime: lifetime}),
-    do: if(Process.alive?(lifetime), do: :ok, else: Error.fail(:closed, @closed))
+    do: if(Process.alive?(lifetime), do: :ok, else: closed())
 
   @doc "Close a grpc channel and its connection manager. Closing a closed channel succeeds."
   def disconnect(channel) do
@@ -102,17 +103,16 @@ defmodule ElevenVox.Client do
   end
 
   @doc """
-  Close the shared channel, interrupting active unary calls, then end the lifetime.
+  End the client lifetime before disconnecting the shared channel.
   Open sessions and streams see the lifetime end. After this returns every check
   reports the client closed.
   """
   def close(%__MODULE__{channel: channel, lifetime: lifetime}) do
-    result = disconnect(channel)
     monitor = Process.monitor(lifetime)
     Process.exit(lifetime, :shutdown)
 
     receive do
-      {:DOWN, ^monitor, _, _, _} -> result
+      {:DOWN, ^monitor, _, _, _} -> disconnect(channel)
     end
   end
 
@@ -122,11 +122,41 @@ defmodule ElevenVox.Client do
 
     with :ok <- ensure_open(client),
          {:ok, token} <- authorize(client.source) do
-      Outcome.call(
-        fn -> client.channel |> method.(message, metadata(token)) |> Outcome.result(token) end,
-        token,
-        "request"
-      )
+      unary(client, fn ->
+        Outcome.call(
+          fn -> client.channel |> method.(message, metadata(token)) |> Outcome.result(token) end,
+          token,
+          "request"
+        )
+      end)
+    end
+  end
+
+  defp unary(client, invoke) do
+    lifetime = watch(client)
+
+    try do
+      with :ok <- ensure_open(client) do
+        {worker, monitor} = spawn_monitor(fn -> exit({:shutdown, invoke.()}) end)
+        await_reply(client, lifetime, worker, monitor)
+      end
+    after
+      Process.demonitor(lifetime, [:flush])
+    end
+  end
+
+  defp await_reply(client, lifetime, worker, monitor) do
+    receive do
+      {:DOWN, ^lifetime, :process, _, _} ->
+        Process.exit(worker, :kill)
+        Process.demonitor(monitor, [:flush])
+        closed()
+
+      {:DOWN, ^monitor, :process, _, {:shutdown, reply}} ->
+        with :ok <- ensure_open(client), do: reply
+
+      {:DOWN, ^monitor, :process, _, _} ->
+        Outcome.interrupted()
     end
   end
 

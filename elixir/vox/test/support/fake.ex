@@ -1,6 +1,9 @@
 defmodule ElevenVox.Fake do
   @moduledoc "Small in-process HTTP/2 gRPC test server for the generated Vox messages."
   import Bitwise
+  @ping 6
+  @goaway 7
+  @ack 1
 
   @doc """
   Serve loopback connections and report each request to the test process. A route answers
@@ -59,7 +62,7 @@ defmodule ElevenVox.Fake do
   defp read(socket, size), do: :gen_tcp.recv(socket, size)
 
   defp handle(socket, {4, 0, 0, _}, state) do
-    frame(socket, {4, 1, 0}, <<>>)
+    frame(socket, {4, @ack, 0}, <<>>)
     state
   end
 
@@ -92,8 +95,8 @@ defmodule ElevenVox.Fake do
     if status == :goaway, do: %{state | held: id}, else: state
   end
 
-  defp handle(socket, {6, flags, 0, _}, %{held: id} = state)
-       when id != nil and (flags &&& 1) == 1 do
+  defp handle(socket, {@ping, flags, 0, _}, %{held: id} = state)
+       when id != nil and (flags &&& @ack) == @ack do
     send(state.owner, {:draining, self()})
 
     receive do
@@ -107,8 +110,8 @@ defmodule ElevenVox.Fake do
 
   defp goaway(socket, id) do
     :gen_tcp.send(socket, [
-      encode_frame({7, 0, 0}, <<0::1, id::31, 0::32>>),
-      encode_frame({6, 0, 0}, <<0::64>>)
+      encode_frame({@goaway, 0, 0}, <<0::1, id::31, 0::32>>),
+      encode_frame({@ping, 0, 0}, <<0::64>>)
     ])
   end
 

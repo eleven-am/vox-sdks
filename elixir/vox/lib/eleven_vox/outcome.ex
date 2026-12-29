@@ -1,12 +1,5 @@
 defmodule ElevenVox.Outcome do
-  @moduledoc """
-  The one place that turns grpc outcomes into SDK results.
-
-  A failure that carries a gRPC status is an `:rpc` error, whoever built it, so a
-  lost transport (grpc reports it as UNAVAILABLE) is `:rpc` like a server status.
-  `:closed` is reserved for ends the SDK observes itself: an end with no status,
-  an exit of the call, or a close requested by the caller.
-  """
+  @moduledoc false
   alias ElevenVox.Error
 
   @transport_failure "transport failure"
@@ -20,7 +13,7 @@ defmodule ElevenVox.Outcome do
 
   @doc """
   Run a grpc call and translate what it raises or exits with. A raised `GRPC.RPCError`
-  is an `:rpc` error. A call that outlasts its wait is a `:timeout` named `what`. Any
+  is an `:rpc` error. An exit of the form `{:timeout, _}` becomes `:timeout` named `what`. Any
   other exit is an interrupted stream. The function translates its own return value.
   """
   def call(fun, token, what) do

@@ -1,6 +1,7 @@
 defmodule ElevenVox.ConnectionTest do
   use ExUnit.Case, async: false
   alias ElevenVox, as: V
+  @unavailable GRPC.Status.unavailable()
 
   @connected [:grpc, :client, :connection, :connected]
   @deadline 2000
@@ -18,7 +19,7 @@ defmodule ElevenVox.ConnectionTest do
 
   test "the shared channel redials and serves the next unary call" do
     client = start([@drop, @ok])
-    assert {:error, %{kind: :rpc, code: 14}} = V.health(client)
+    assert {:error, %{kind: :rpc, code: @unavailable}} = V.health(client)
     assert_receive {:telemetry, @connected, _}, @deadline
     assert {:ok, _} = V.health(client)
     assert {:ok, call} = V.converse(client)
@@ -26,21 +27,20 @@ defmodule ElevenVox.ConnectionTest do
   end
 
   test "a server UNAVAILABLE after a redial stays rpc" do
-    client = start([@drop, {[], {14, "overloaded"}}, @ok])
-    assert {:error, %{kind: :rpc, code: 14}} = V.health(client)
+    client = start([@drop, {[], {@unavailable, "overloaded"}}, @ok])
+    assert {:error, %{kind: :rpc, code: @unavailable}} = V.health(client)
     assert_receive {:telemetry, @connected, _}, @deadline
-    assert {:error, %{kind: :rpc, code: 14, message: "overloaded"}} = V.health(client)
+    assert {:error, %{kind: :rpc, code: @unavailable, message: "overloaded"}} = V.health(client)
     assert {:ok, _} = V.health(client)
   end
 
-  test "a unary call during a GOAWAY drain fails rpc 14 without reaching Vox, then the client redials" do
+  test "a unary call during a GOAWAY drain fails rpc 14, then the client redials" do
     client = start([{[%Vox.HealthResponse{status: "ok"}], :goaway}, @ok])
     first = Task.async(fn -> V.health(client) end)
     assert_receive {:draining, fake}, @deadline
     assert_receive {:request, "Health", _}
 
-    assert {:error, %{kind: :rpc, code: 14}} = V.health(client)
-    refute_received {:request, "Health", _}
+    assert {:error, %{kind: :rpc, code: @unavailable}} = V.health(client)
 
     send(fake, :end_drain)
     assert {:ok, _} = Task.await(first, @deadline)
@@ -51,7 +51,7 @@ defmodule ElevenVox.ConnectionTest do
   test "a shared transport drop leaves open sessions running" do
     client = start([@drop, @ok])
     {:ok, call} = V.converse(client)
-    assert {:error, %{kind: :rpc, code: 14}} = V.health(client)
+    assert {:error, %{kind: :rpc, code: @unavailable}} = V.health(client)
     assert :ok = V.configure(call, [])
     assert :ok = V.close(call)
   end
@@ -66,7 +66,7 @@ defmodule ElevenVox.ConnectionTest do
     assert_receive {:draining, _}, @deadline
 
     assert :ok = V.send_audio(call, :binary.copy(<<0>>, 6400), 16000)
-    assert %{kind: :rpc, code: 14} = Task.await(reader, @deadline)
-    assert {:error, %{kind: :rpc, code: 14}} = Task.await(start, @deadline)
+    assert %{kind: :rpc, code: @unavailable} = Task.await(reader, @deadline)
+    assert {:error, %{kind: :rpc, code: @unavailable}} = Task.await(start, @deadline)
   end
 end

@@ -14,6 +14,13 @@ defmodule ElevenVox.Probe do
   end
 
   @doc "A filter for events of the connections dialed to the loopback fake at this URL."
-  def target(url),
-    do: fn metadata -> inspect(metadata[:target]) =~ to_string(URI.parse(url).port) end
+  def target(url) do
+    port = URI.parse(url).port
+
+    fn
+      %{target: {_, ^port}} -> true
+      %{target: target} when is_binary(target) -> target == "ipv4:127.0.0.1:#{port}"
+      _ -> false
+    end
+  end
 end
