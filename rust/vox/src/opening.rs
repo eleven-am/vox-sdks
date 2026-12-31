@@ -65,7 +65,7 @@ impl Client {
             let message = stream
                 .message()
                 .await
-                .map_err(Error::from_stream)?
+                .map_err(Error::from)?
                 .ok_or(Error::Closed(CloseReason::Ended))?;
             if let Some(first) = (opening.decode_first)(message)? {
                 break first;

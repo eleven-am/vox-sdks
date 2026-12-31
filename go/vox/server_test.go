@@ -111,8 +111,7 @@ func (script scenario) fakeRequest(method string, s grpc.ServerStream) error {
 		r := new(pb.DeleteVoiceRequest)
 		return exchange(s, r, func() any { return &pb.DeleteVoiceResponse{Id: r.Id, Deleted: true} })
 	case "/vox.SynthesisService/Synthesize":
-		r := new(pb.SynthesizeRequest)
-		return exchange(s, r, func() any { return &pb.AudioChunk{Audio: []byte{0, 0, 0, 63}, SampleRate: 24000, IsFinal: true} })
+		return fakeSpeech(s)
 	case "/vox.TranscriptionService/Transcribe":
 		r := new(pb.TranscribeRequest)
 		return exchange(s, r, func() any {

@@ -56,3 +56,13 @@ Regenerate the bindings with `uv run --locked sh generate.sh`.
 For an authorized live check set VOX_LIVE_CLIENT_ID and VOX_LIVE_CLIENT_SECRET
 in the environment and run `uv run --locked --no-dev python examples/live_check`.
 Leave VOX_LIVE_ADMIN unset for the standard check.
+
+## Encoded speech
+
+Use `await client.synthesize_file("Hello", EncodedFormat.MP3)` to collect MP3 bytes.
+Choose `EncodedFormat.OPUS` for Ogg Opus. The streaming method `synthesize_encoded`
+takes the same arguments and yields chunks with data, sample rate and a final flag.
+Append bytes in order because chunks may split frames. Only a successful RPC
+yields the final chunk. Discard partial output on failure. A server that sends
+PCM instead of the requested format raises a protocol error. The live check
+includes an MP3 header check.

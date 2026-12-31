@@ -1,6 +1,6 @@
 [project]
 name = "eleven-vox"
-version = "0.1.0"
+version = "0.1.1"
 description = "Python SDK for Vox transcription, speech synthesis and conversation calls over gRPC"
 requires-python = ">=3.11"
 dependencies = ["grpcio>=1.80,<2","protobuf>=6.33.5,<7"]

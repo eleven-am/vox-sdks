@@ -177,3 +177,13 @@ npm run verify
 `src/generated/vox-descriptor.ts` is generated from `proto/vox.proto` by
 `npm run generate`; a test fails when it drifts. `npm run verify` builds, runs the tests and an example against the in-process fake server, and lists what it could not test. `examples/live-check.ts`
 exercises a live deployment and is never run by the test suite.
+
+## Encoded speech
+
+Use `await client.synthesizeFile("Hello", EncodedFormat.MP3)` to collect MP3 bytes.
+Choose `EncodedFormat.OPUS` for Ogg Opus. The streaming method `synthesizeEncoded`
+takes the same arguments and yields chunks with data, sample rate and a final flag.
+Append bytes in order because chunks may split frames. Only a successful RPC
+yields the final chunk. Discard partial output on failure. A server that sends
+PCM instead of the requested format raises a protocol error. The live check
+includes an MP3 header check.

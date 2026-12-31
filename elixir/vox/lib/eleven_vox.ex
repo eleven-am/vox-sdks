@@ -9,7 +9,7 @@ defmodule ElevenVox do
   See [Failures and reconnects](readme.html#failures-and-reconnects) for transport
   errors, cancellation and connection lifetimes.
   """
-  alias ElevenVox.{Client, Audio, Session, Event}
+  alias ElevenVox.{Client, Audio, Session, Event, Encoded}
   @opening_timeout 5_000
   @attach_timeout 10_000
   @response_timeout 10_000
@@ -135,18 +135,53 @@ defmodule ElevenVox do
   defp unwrap({:ok, chunk}), do: chunk
   defp unwrap({:error, error}), do: raise(error)
 
-  defp synthesis(client, text, opts) do
+  @typedoc "MP3 or Ogg Opus output."
+  @type encoded_format :: :mp3 | :opus
+
+  @doc """
+  Stream :data, :sample_rate and :is_final with the options of synthesize/3.
+  Unsupported formats (anything except :mp3 or :opus) and bad options raise ArgumentError.
+  Enumeration raises ElevenVox.Error on failure. Only a successful stream yields a final chunk.
+  """
+  @spec synthesize_encoded(client(), String.t(), encoded_format(), keyword()) ::
+          result(Enumerable.t())
+  def synthesize_encoded(client, text, format, opts \\ []) do
+    {:ok, Stream.map(encoded(client, text, format, opts), &unwrap/1)}
+  end
+
+  @doc """
+  Collect a complete MP3 or Ogg Opus file, discarding partial audio on error.
+  Returns {:error, %ElevenVox.Error{}} with :protocol for an invalid stream or :rpc
+  for a server failure. Unsupported formats and bad options raise ArgumentError.
+  """
+  @spec synthesize_file(client(), String.t(), encoded_format(), keyword()) :: result(binary())
+  def synthesize_file(client, text, format, opts \\ []) do
+    Encoded.collect(encoded(client, text, format, opts))
+  end
+
+  defp encoded(client, text, format, opts) do
+    wire = Encoded.format!(format)
+    msg = %{speech_request(text, opts) | format: wire}
+    speech_stream(client, msg, &Function.identity/1) |> Encoded.verify(wire)
+  end
+
+  defp synthesis(client, text, opts),
+    do: speech_stream(client, speech_request(text, opts), &chunk/1)
+
+  defp speech_request(text, opts) do
     validated = ElevenVox.Arguments.options!(opts, [:params, :model, :language, :voice, :speed])
     {params, opts} = Keyword.pop(validated, :params)
 
     req =
       struct!(Vox.SynthesizeRequest, opts)
 
-    msg = %{req | input: text, params: ElevenVox.Arguments.params(params)}
+    %{req | input: text, params: ElevenVox.Arguments.params(params)}
+  end
 
+  defp speech_stream(client, msg, decode) do
     ElevenVox.Arguments.encode!(msg)
     open = fn channel, opts -> Vox.SynthesisService.Stub.synthesize(channel, msg, opts) end
-    ElevenVox.SynthesisStream.stream(client, open, &chunk/1)
+    ElevenVox.SynthesisStream.stream(client, open, decode)
   end
 
   defp chunk({:error, _} = error), do: error

@@ -1,8 +1,8 @@
-use super::fake::{Running, start};
+use super::fake::{HELD_MODEL, Running, start};
 use super::open_client;
 use eleven_vox::{
-    CloseReason, ConversationCommands, Error, Event, IceCandidate, RtcCall, RtcEvent,
-    RtcSessionOptions, SessionConfig, StartOutcome,
+    ConversationCommands, Error, Event, IceCandidate, RtcCall, RtcEvent, RtcSessionOptions,
+    SessionConfig, StartOutcome,
 };
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -314,7 +314,34 @@ async fn tunnel(mut inbound: tokio::net::TcpStream, target: String) {
 }
 
 #[tokio::test]
-async fn a_broken_transport_gives_closed_to_a_pending_read() {
+async fn a_broken_transport_gives_rpc_unavailable_to_a_pending_unary_call() {
+    let vox = start().await;
+    let proxy = proxy_to(&vox).await;
+    let client = eleven_vox::Client::loopback(&proxy.endpoint).unwrap();
+    let call = tokio::spawn(async move { client.show_model(HELD_MODEL).await });
+    tokio::time::timeout(PATIENCE, async {
+        while vox.log.authorizations().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    proxy.task.abort();
+    let got = tokio::time::timeout(PATIENCE, call).await.unwrap().unwrap();
+    assert!(
+        matches!(
+            got,
+            Err(Error::Rpc {
+                code: Code::Unavailable,
+                ..
+            })
+        ),
+        "input: transport cut during ShowModel, got {got:?}, want Rpc Unavailable"
+    );
+}
+
+#[tokio::test]
+async fn a_broken_transport_gives_rpc_unavailable_to_a_pending_read() {
     let vox = start().await;
     let proxy = proxy_to(&vox).await;
     let client = eleven_vox::Client::loopback(&proxy.endpoint).unwrap();
@@ -326,8 +353,14 @@ async fn a_broken_transport_gives_closed_to_a_pending_read() {
     proxy.task.abort();
     let item = tokio::time::timeout(PATIENCE, read).await.unwrap().unwrap();
     assert!(
-        matches!(item, Some(Err(Error::Closed(CloseReason::Interrupted)))),
-        "input: transport cut while a read was pending; got {item:?}, want Closed(Interrupted)"
+        matches!(
+            item,
+            Some(Err(Error::Rpc {
+                code: Code::Unavailable,
+                ..
+            }))
+        ),
+        "input: transport cut while a read was pending; got {item:?}, want Rpc Unavailable"
     );
 }
 

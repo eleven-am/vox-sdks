@@ -32,6 +32,7 @@ export { Conversation } from "./conversation/converse.js";
 export type { CreateRtcSessionOptions, IceServer, RtcBootstrap } from "./rtc/bootstrap.js";
 export { RtcCall, type OfferOptions } from "./rtc/call.js";
 export type * from "./rtc/events.js";
+export { EncodedFormat } from "./speech/types.js";
 export type * from "./speech/types.js";
 export { StreamingTranscription, TranscriptionInput } from "./transcription/stream.js";
 export type * from "./transcription/types.js";

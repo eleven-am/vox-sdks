@@ -2,7 +2,9 @@ defmodule LiveCheck do
   @moduledoc "Operator-only Vox acceptance, using one recording synthesized by Vox."
   alias ElevenVox, as: V
   @issuer_timeout 10_000
-  @steps [:health, :models, :synthesize, :transcribe, :stream, :converse, :rtc, :voices]
+  @id3_tag "ID3"
+  @mpeg_frame_sync 0x7FF
+  @steps [:health, :models, :synthesize, :mp3, :transcribe, :stream, :converse, :rtc, :voices]
   @step_timeout 60_000
   @frame_ms 20
 
@@ -74,6 +76,7 @@ defmodule LiveCheck do
     end
   end
 
+  defp reason({:ok, :invalid_mp3}), do: "missing MP3 header"
   defp reason(nil), do: "timeout"
   defp reason({:ok, {:error, %V.Error{kind: :rpc, code: code}}}), do: "gRPC status #{code}"
   defp reason({:ok, {:error, %V.Error{kind: kind}}}), do: to_string(kind)
@@ -97,6 +100,15 @@ defmodule LiveCheck do
     with {:ok, pcm, rate} when byte_size(pcm) > 0 <-
            V.synthesize_all(s.client, "This is a Vox SDK check.") do
       {:ok, %{pcm: pcm, rate: rate, wav: wave(pcm, rate)}}
+    end
+  end
+
+  defp step(:mp3, s) do
+    case V.synthesize_file(s.client, "Hello.", :mp3) do
+      {:ok, <<@id3_tag, _::binary>>} -> {:ok, %{}}
+      {:ok, <<@mpeg_frame_sync::11, _::bitstring>>} -> {:ok, %{}}
+      {:ok, _} -> :invalid_mp3
+      failure -> failure
     end
   end
 

@@ -33,9 +33,10 @@ Failures are one `Error` type: `TokenUnavailable(failure)` (the source's own err
 `Timeout { what, generation_id }`, `InvalidArgument(detail)` and `Protocol(detail)`.
 `CommandRejected` is Vox's normal refusal of a call's opening `session_update` or `attach`, such
 as an unknown voice. `InvalidArgument` is a caller mistake: a malformed endpoint, a
-remote endpoint without a token source, audio over the limit, a nonzero sample rate outside 8-48 kHz, an invalid Opus packet, a blank SDP. `Closed` is every end of a
-stream the caller did not ask for; its `CloseReason` says whether the stream ended, the
-transport was interrupted or the event consumer stalled. In-call conversation `error` events are
+remote endpoint without a token source, audio over the limit, a nonzero sample rate outside 8-48 kHz, an invalid Opus packet, a blank SDP. `Rpc` preserves the gRPC status
+when a connection drops, normally `Unavailable`. `Closed` covers an ended stream,
+a forced cancellation after the close deadline (`Interrupted`) or a stalled event
+consumer. In-call conversation `error` events are
 `Event::Error` values, not `Err`. Messages of a variant this SDK does not know are
 skipped, so a newer Vox never ends a call. A protocol violation ends the stream it was read from
 after reporting `Protocol`; no later item follows it.
@@ -243,3 +244,14 @@ afterwards with `tools/audit-lock-dates.py`, which lists any crate published too
 `tools/replay-lock-pins.py` shows the lock contains no hand edit: it resolves a fresh lock,
 lowers the same crates with `cargo update --precise` and compares the result byte for byte
 with the committed `Cargo.lock`.
+
+## Encoded speech
+
+To collect MP3 bytes, call
+`client.synthesize_file("Hello", EncodedFormat::Mp3, SynthesizeOptions::default()).await?`.
+Choose `EncodedFormat::Opus` for Ogg Opus. The streaming method `synthesize_encoded`
+takes the same arguments and yields chunks with data, sample rate and a final flag.
+Append bytes in order because chunks may split frames. Only a successful RPC
+yields the final chunk. Discard partial output on failure. A server that sends
+PCM instead of the requested format raises a protocol error. The live check
+includes an MP3 header check.

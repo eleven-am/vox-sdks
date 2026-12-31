@@ -66,7 +66,15 @@ func (a *AudioStream) Recv() (*AudioChunk, error) {
 
 // Synthesize streams a single text request.
 func (c *Client) Synthesize(ctx context.Context, text string, o SpeechOptions) (*AudioStream, error) {
-	req := &pb.SynthesizeRequest{Input: text, Model: o.Model, Language: o.Language, Voice: o.Voice, Speed: o.Speed}
+	source, err := c.startSpeech(ctx, text, o, pb.SpeechFormat_SPEECH_FORMAT_PCM)
+	if err != nil {
+		return nil, err
+	}
+	return &AudioStream{source.stream, source.cancel}, nil
+}
+
+func (c *Client) startSpeech(ctx context.Context, text string, o SpeechOptions, format pb.SpeechFormat) (*sender, error) {
+	req := &pb.SynthesizeRequest{Format: format, Input: text, Model: o.Model, Language: o.Language, Voice: o.Voice, Speed: o.Speed}
 	if o.Params != nil {
 		v, err := structpb.NewStruct(o.Params)
 		if err != nil {
@@ -82,7 +90,7 @@ func (c *Client) Synthesize(ctx context.Context, text string, o SpeechOptions) (
 		s.cancel()
 		return nil, err
 	}
-	return &AudioStream{s.stream, s.cancel}, nil
+	return s, nil
 }
 
 // Audio contains signed little-endian PCM16 and its sample rate.

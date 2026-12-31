@@ -1,6 +1,6 @@
 {
   "name": "@eleven-am/vox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript SDK for Vox: transcription, speech synthesis, voice conversations and the WebRTC browser relay over gRPC",
   "license": "GPL-3.0",
   "repository": {
