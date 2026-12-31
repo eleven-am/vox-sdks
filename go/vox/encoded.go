@@ -18,11 +18,14 @@ const (
 	Opus EncodedFormat = EncodedFormat(pb.SpeechFormat_SPEECH_FORMAT_OPUS)
 )
 
-// EncodedChunk carries part of one file. Boundaries may split frames.
+// EncodedChunk carries part of one encoded audio file.
 type EncodedChunk struct {
-	Data       []byte
+	// Data holds encoded bytes in stream order. A chunk may split a frame.
+	Data []byte
+	// SampleRate is the decoder sample rate in Hz.
 	SampleRate int32
-	IsFinal    bool
+	// IsFinal is true only on the last chunk, which Recv returns after the RPC ends successfully.
+	IsFinal bool
 }
 
 type encodedState uint8
