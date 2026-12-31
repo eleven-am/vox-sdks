@@ -180,9 +180,6 @@ func TestAttachSessionAndSendMessages(t *testing.T) {
 		STTModel:      "stt",
 		TTSModel:      "tts",
 		Voice:         "voice",
-		TurnProfile:   "browser_default",
-		VADBackend:    "silero",
-		TurnDetector:  "livekit",
 		SpeechContext: &speechContext,
 	})
 	session.SendTextResponse("hello", nil, true)
@@ -194,9 +191,13 @@ func TestAttachSessionAndSendMessages(t *testing.T) {
 	if fake.channel.sent[0].event != "session.update" {
 		t.Fatalf("unexpected first event: %s", fake.channel.sent[0].event)
 	}
-	sessionPayload, ok := fake.channel.sent[0].payload["session"].(map[string]interface{})
-	if !ok || sessionPayload["speech_context"] != true {
-		t.Fatalf("unexpected session payload: %#v", fake.channel.sent[0].payload)
+	payload, err := json.Marshal(fake.channel.sent[0].payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"session":{"speech_context":true,"stt_model":"stt","tts_model":"tts","voice":"voice"}}`
+	if string(payload) != want {
+		t.Fatalf("session.update = %s, want %s", payload, want)
 	}
 	if fake.channel.sent[1].event != "response.replace_text" {
 		t.Fatalf("unexpected response event: %s", fake.channel.sent[1].event)

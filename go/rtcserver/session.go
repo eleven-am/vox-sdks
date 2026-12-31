@@ -386,20 +386,8 @@ func (s *ControlSession) Configure(config SessionConfig) {
 	if config.Voice != "" {
 		session["voice"] = config.Voice
 	}
-	if config.TurnProfile != "" {
-		session["turn_profile"] = config.TurnProfile
-	}
-	if config.VADBackend != "" {
-		session["vad_backend"] = config.VADBackend
-	}
-	if config.TurnDetector != "" {
-		session["turn_detector"] = config.TurnDetector
-	}
 	if config.SpeechContext != nil {
 		session["speech_context"] = *config.SpeechContext
-	}
-	for key, value := range config.Extra {
-		session[key] = value
 	}
 	s.SendControl("session.update", map[string]interface{}{"session": session})
 }

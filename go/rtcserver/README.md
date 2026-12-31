@@ -21,7 +21,6 @@ gateway := rtcserver.NewGateway(rtcserver.GatewayOptions{
 			STTModel:    "parakeet-stt:tdt-0.6b-v3",
 			TTSModel:    "kokoro-tts:v1.0",
 			Voice:       "af_heart",
-			TurnProfile: "browser_default",
 		})
 		return nil
 	},
@@ -63,7 +62,6 @@ session.Configure(rtcserver.SessionConfig{
 	STTModel: "parakeet-stt:tdt-0.6b-v3",
 	TTSModel: "kokoro-tts:v1.0",
 	Voice: "af_heart",
-	TurnProfile: "browser_default",
 	SpeechContext: &speechContext,
 })
 log.Printf("session: %s", bootstrap.SessionID)
